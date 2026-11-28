@@ -36,11 +36,14 @@ def recorte_del_nombre(
     *,
     zonas: tuple[tuple[float, float], ...] = (ARRIBA_DE_LA_FICHA,),
     zonas_de_la_siguiente: tuple[tuple[float, float], ...] = (PIE_DE_LAS_NOTAS,),
+    ppp: int = PPP,
 ) -> bytes | None:
     """Las ``zonas`` de la página ``ficha`` y las de la ``notas``, apiladas en un JPEG; ``None`` si no se puede.
 
     Sin zonas, las de la historia académica: arriba de la ficha y el pie de las
-    notas. Las demás habilidades pasan las de la regla de su nombre.
+    notas. Las demás habilidades pasan las de la regla de su nombre. La Revisión
+    por campo (2026-11-28) recorta igual la franja de cada dato y, si no se
+    conoce, la hoja entera a menos puntos (``ppp``).
     """
     try:
         import pymupdf
@@ -63,7 +66,7 @@ def recorte_del_nombre(
                 pagina = documento[numero - 1]
                 caja = pagina.rect
                 clip = pymupdf.Rect(caja.x0, caja.y0 + caja.height * arriba, caja.x1, caja.y0 + caja.height * abajo)
-                pix = pagina.get_pixmap(dpi=PPP, clip=clip)
+                pix = pagina.get_pixmap(dpi=ppp, clip=clip)
                 recortes.append(Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB"))
     except Exception:  # noqa: BLE001 - un PDF que no se deja abrir no tumba la pantalla
         logger.warning("no se pudo recortar el nombre de %s", pdf, exc_info=True)

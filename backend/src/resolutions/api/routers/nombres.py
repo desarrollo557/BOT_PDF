@@ -24,9 +24,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import re
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -35,22 +34,13 @@ from fastapi.responses import Response
 
 from ...adapters.renglon_del_nombre import recorte_del_nombre
 from ...application.revisor_de_nombres import EN_LA_COLA
-from ...domain.historia_academica import HISTORIA_ACADEMICA, Ficha
-from ...domain.padron import (
-    CONFIRMADO_POR_EL_OPERADOR,
-    CORREGIDO_POR_EL_OPERADOR,
-    Persona,
-    cedula_de_persona,
-    nombre_de_persona,
-)
+from ...domain.historia_academica import HISTORIA_ACADEMICA
 from ...domain.revision_de_nombres import (
     SE_LEYO_DISTINTO,
-    con_el_nombre_cambiado,
     por_mirar,
 )
 from ..contexto import Ctx
-from ..errores import explicar_fallo
-from ..identidad import Quien, exigir_identificado
+from ..identidad import Quien
 
 logger = logging.getLogger(__name__)
 
@@ -80,8 +70,13 @@ def filas_de_personas(report: dict) -> list:
 
 
 #: Lo del informe que se guarda para la Revisión de nombres: lo que lleva a las
-#: personas y lo que hace falta para corregirlas sin el trabajo en memoria.
-CLAVES_GUARDADAS = ("tipo", "document_type", "fuid", "inventario", "outputs", "inventario_actas", "filas_del_fuid")
+#: personas y lo que hace falta para corregirlas sin el trabajo en memoria. Y,
+#: desde la Revisión por campo (2026-11-28), de dónde salen las dudas de los
+#: demás datos: la cola y la integridad de los datos.
+CLAVES_GUARDADAS = (
+    "tipo", "document_type", "fuid", "inventario", "outputs", "inventario_actas", "filas_del_fuid",
+    "review_queue", "integridad_de_los_datos",
+)
 
 
 def guardar_los_por_revisar(ctx, job) -> None:
@@ -90,14 +85,20 @@ def guardar_los_por_revisar(ctx, job) -> None:
     Al terminar el trabajo y tras cada confirmación o corrección. Guarda dónde
     se entrega lo suyo (``donde_se_entrega``) mientras la corrida está en
     memoria, y lo conserva después: es lo que deja corregir el destino tras un
-    reinicio. Que falle no toca el trabajo.
+    reinicio. Que falle no toca el trabajo. Desde 2026-11-28 también el que
+    sólo tiene otros datos por mirar -- una cédula, una fecha, un folio --
+    (``datos.hay_datos_por_revisar``).
     """
     almacen = getattr(ctx, "nombres_por_revisar", None)
     report = getattr(job, "report", None)
     if almacen is None or not isinstance(report, dict):
         return
     try:
-        if not any(por_mirar(fila) for fila in filas_de_personas(report)):
+        from .datos import hay_datos_por_revisar
+
+        if not any(por_mirar(fila) for fila in filas_de_personas(report)) and not hay_datos_por_revisar(
+            {clave: report[clave] for clave in CLAVES_GUARDADAS if clave in report}
+        ):
             almacen.quitar(job.id)
             return
         informe = {clave: report[clave] for clave in CLAVES_GUARDADAS if clave in report}
@@ -215,6 +216,44 @@ async def renglon_del_nombre(ctx: Ctx, job_id: str, numero: int) -> Response:
     el pie de sus notas; el acta colectiva, la hoja entera donde está su lista.
     """
     job, fila, del_fuid = _trabajo_y_fila(ctx, job_id, numero)
+    imagen = await asyncio.to_thread(imagen_del_nombre, ctx, job, fila, del_fuid)
+    if imagen is None:
+        raise HTTPException(status_code=404, detail="No se pudo recortar el nombre de este PDF.")
+    return Response(content=imagen, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+def pdf_de_la_fila(ctx, job, fila: dict, del_fuid: bool, donde: int, *, historia: bool = False):
+    """El PDF donde se ve la fila, la hoja ``donde`` dentro de él y la que le sigue; ``None`` si no está.
+
+    El de la fila en las salidas del trabajo; si sólo se inventarió, el
+    original mientras siga ahí; si ya se limpiaron las salidas, el que se
+    entregó. La historia lleva su ficha primero; en las demás, la hoja va
+    donde estaba.
+    """
+    inicial = int(fila.get("pagina_inicial") or 1)
+    salida = _salida_de(job.report, _archivo_de(fila, del_fuid))
+    folios = int(fila.get("folios") or 1)
+    if salida and (ruta := _dentro_del_trabajo(ctx, job.id, salida)).is_file():
+        hoja = 1 if historia else max(1, donde - inicial + 1)
+        return ruta, hoja, (hoja + 1 if folios > hoja else None)
+    if job.source and Path(job.source).is_file():
+        # Sólo se inventarió: la hoja en el original, mientras siga ahí.
+        final = int(fila.get("pagina_final") or inicial + folios - 1)
+        return Path(job.source), donde, (donde + 1 if donde < final else None)
+    if (entregado := _en_el_destino(ctx, job, _archivo_de(fila, del_fuid), salida)) is not None:
+        # Las salidas del servicio ya se limpiaron: el PDF que se entregó.
+        hoja = 1 if historia else max(1, donde - inicial + 1)
+        return entregado, hoja, (hoja + 1 if folios > hoja else None)
+    return None
+
+
+def imagen_del_nombre(ctx, job, fila: dict, del_fuid: bool) -> bytes | None:
+    """El recorte de donde está escrito el nombre de la fila, con las zonas de la regla de su habilidad.
+
+    404 si su PDF ya no está; ``None`` si no se deja recortar. Lo usan el
+    renglón de la Revisión de nombres y la memoria de lecturas, que guarda el
+    recorte junto a la verdad (2026-11-28).
+    """
     regla = _regla_del_trabajo(job)
     revision = fila.get("revision_del_nombre") or {}
     inicial = int(fila.get("pagina_inicial") or 1)
@@ -225,30 +264,11 @@ async def renglon_del_nombre(ctx: Ctx, job_id: str, numero: int) -> Response:
         zonas = {"zonas": ((0.0, 1.0),), "zonas_de_la_siguiente": ()}
     elif regla is not None and not historia:
         zonas = {"zonas": regla.zonas, "zonas_de_la_siguiente": regla.zonas_de_la_siguiente}
-    salida = _salida_de(job.report, _archivo_de(fila, del_fuid))
-    folios = int(fila.get("folios") or 1)
-    pdf: Path | None = None
-    if salida and (ruta := _dentro_del_trabajo(ctx, job_id, salida)).is_file():
-        pdf = ruta
-        # La historia lleva su ficha primero; en las demás, la hoja va donde estaba.
-        hoja = 1 if historia else max(1, donde - inicial + 1)
-        siguiente = hoja + 1 if folios > hoja else None
-    elif job.source and Path(job.source).is_file():
-        # Sólo se inventarió: la hoja en el original, mientras siga ahí.
-        pdf, hoja = Path(job.source), donde
-        final = int(fila.get("pagina_final") or inicial + folios - 1)
-        siguiente = hoja + 1 if hoja < final else None
-    elif (entregado := _en_el_destino(ctx, job, _archivo_de(fila, del_fuid), salida)) is not None:
-        # Las salidas del servicio ya se limpiaron: el PDF que se entregó.
-        pdf = entregado
-        hoja = 1 if historia else max(1, donde - inicial + 1)
-        siguiente = hoja + 1 if folios > hoja else None
-    if pdf is None:
+    hallado = pdf_de_la_fila(ctx, job, fila, del_fuid, donde, historia=historia)
+    if hallado is None:
         raise HTTPException(status_code=404, detail="El PDF de esta persona ya no está en el servicio.")
-    imagen = await asyncio.to_thread(recorte_del_nombre, pdf, hoja, siguiente, **zonas)
-    if imagen is None:
-        raise HTTPException(status_code=404, detail="No se pudo recortar el nombre de este PDF.")
-    return Response(content=imagen, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+    pdf, hoja, siguiente = hallado
+    return recorte_del_nombre(pdf, hoja, siguiente, **zonas)
 
 
 def _en_el_destino(ctx, job, archivo: str | None, salida: str | None) -> Path | None:
@@ -283,219 +303,25 @@ def _en_el_destino(ctx, job, archivo: str | None, salida: str | None) -> Path | 
     return None
 
 
-def _nombre_nuevo_del_pdf(ctx, job_id, fila, viejo_nombre, viejo_archivo, viejo_salida, nuevo) -> str | None:
-    """Cómo se llama el PDF con el nombre corregido; ``None`` si su nombre no lleva el de la persona.
-
-    La historia académica, con el nombre que le pondría el bot (``_nombre_del_pdf``).
-    Las demás, cambiando el nombre dentro del de su PDF, en la forma en que lo
-    traiga: el PDF del acta colectiva no lleva el de ningún graduado, y no cambia.
-    """
-    if fila.get("tipo") == HISTORIA_ACADEMICA:
-        from ..worker.historias import _nombre_del_pdf
-
-        prefijo = viejo_archivo.split("_", 1)[0]
-        orden = int(prefijo) if prefijo.isdigit() else 0
-        ficha = Ficha(nombre=nuevo, cedula=fila.get("cedula"), tarjeta=fila.get("tarjeta"), libreta=fila.get("libreta"))
-        ruta_vieja = _dentro_del_trabajo(ctx, job_id, viejo_salida) if viejo_salida else None
-        return _nombre_del_pdf(
-            orden,
-            ficha,
-            carpeta=ruta_vieja.parent if ruta_vieja else None,
-            paginas=(int(fila.get("pagina_inicial") or 0), int(fila.get("pagina_final") or 0)),
-        )
-    return con_el_nombre_cambiado(viejo_archivo, viejo_nombre, nuevo)
-
-
 @router.put("/api/jobs/{job_id}/nombres/{numero}")
 async def corregir_nombre(ctx: Ctx, job_id: str, numero: int, payload: dict, quien: Quien) -> dict[str, object]:
     """Confirma o corrige el nombre de la persona de la fila ``numero``; todo lo que lo lleva se mueve junto.
 
     El mismo nombre que ya tenía es una confirmación: sale de la cola y va al
-    padrón. Uno distinto es una corrección.
+    padrón. Uno distinto es una corrección. Por dentro es la Revisión por campo
+    (2026-11-28, ``datos.aplicar_el_dato`` con el campo «nombre»), que además
+    deja la verdad en la memoria de lecturas del agente que aprende.
     """
-    exigir_identificado(quien)
-    job, fila, del_fuid = _trabajo_y_fila(ctx, job_id, numero)
-    fila_vieja = dict(fila)
-    nuevo = nombre_de_persona(str(payload.get("nombre") or ""))
-    if nuevo is None:
-        raise HTTPException(
-            status_code=422,
-            detail="Escriba el nombre completo: al menos dos palabras de tres letras.",
-        )
-    report = job.report
-    viejo_nombre = fila.get("nombre")
-    viejo_archivo = _archivo_de(fila, del_fuid)
-    viejo_asunto = fila.get("asunto")
-    viejo_salida = _salida_de(report, viejo_archivo)
-    avisos: list[str] = []
-    confirmacion = nuevo == viejo_nombre
-    revision = {**(fila.get("revision_del_nombre") or {})}
-    revision["estado"] = CONFIRMADO_POR_EL_OPERADOR if confirmacion else CORREGIDO_POR_EL_OPERADOR
-    if not confirmacion:
-        revision.setdefault("leido", viejo_nombre)
+    from .datos import aplicar_el_dato
 
-    nuevo_archivo, nuevo_salida = viejo_archivo, viejo_salida
-    if not confirmacion and viejo_archivo:
-        nuevo_archivo = (
-            _nombre_nuevo_del_pdf(ctx, job_id, fila, viejo_nombre, viejo_archivo, viejo_salida, nuevo) or viejo_archivo
-        )
-        if viejo_salida and nuevo_archivo != viejo_archivo:
-            ruta_vieja = _dentro_del_trabajo(ctx, job_id, viejo_salida)
-            nuevo_salida = str(Path(viejo_salida).with_name(nuevo_archivo).as_posix())
-            ruta_nueva = _dentro_del_trabajo(ctx, job_id, nuevo_salida)
-            if ruta_nueva.exists():
-                raise HTTPException(status_code=409, detail=f"Ya hay un PDF que se llama «{nuevo_archivo}».")
-            if ruta_vieja.exists():
-                try:
-                    os.replace(ruta_vieja, ruta_nueva)
-                except OSError as error:
-                    raise HTTPException(
-                        status_code=409, detail=f"No se pudo renombrar el PDF: {explicar_fallo(error)}"
-                    ) from None
-    nuevo_asunto = (con_el_nombre_cambiado(viejo_asunto, viejo_nombre, nuevo) or viejo_asunto) if viejo_asunto else None
+    hecho = await aplicar_el_dato(ctx, job_id, numero, "nombre", str(payload.get("nombre") or ""), quien)
+    return {
+        "nombre": hecho["valor"],
+        "archivo_generado": hecho["archivo"],
+        "estado": hecho["estado"],
+        "avisos": hecho["avisos"],
+    }
 
-    # La fila y el informe que ve la pantalla.
-    fila["nombre"] = nuevo
-    fila["revision_del_nombre"] = revision
-    if nuevo_asunto is not None:
-        fila["asunto"] = nuevo_asunto
-    if del_fuid:
-        # Una fila del formato: su archivo va en sus notas, y nada de la
-        # revisión se escribe en ellas -- el FUID va al cliente sin notas de
-        # revisión --.
-        if viejo_archivo and nuevo_archivo != viejo_archivo:
-            fila["notas"] = str(fila.get("notas") or "").replace(f"Archivo: {viejo_archivo}", f"Archivo: {nuevo_archivo}")
-    else:
-        fila["archivo_generado"] = nuevo_archivo
-    if not confirmacion and not del_fuid:
-        nota = f"nombre corregido por el operador; se leyó «{viejo_nombre}»"
-        fila["observaciones"] = "; ".join(parte for parte in (fila.get("observaciones"), nota) if parte)
-    if not confirmacion and nuevo_salida != viejo_salida:
-        report["outputs"] = [nuevo_salida if salida == viejo_salida else salida for salida in report.get("outputs") or []]
-        for grupo in report.get("groups") or []:
-            if isinstance(grupo, dict) and grupo.get("code") == viejo_archivo:
-                grupo["code"] = nuevo_archivo
-        for item in (report.get("inventory") or {}).get("items") or []:
-            if isinstance(item, dict) and Path(str(item.get("file_name") or "")).name == viejo_archivo:
-                item["file_name"] = str(Path(str(item["file_name"])).with_name(nuevo_archivo).as_posix())
-    pagina_de_la_cola = revision.get("pagina_de_la_ficha") or fila.get("pagina_inicial")
-    report["review_queue"] = [
-        entrada
-        for entrada in report.get("review_queue") or []
-        if not (
-            entrada.get("page") == pagina_de_la_cola
-            and any(duda in str(entrada.get("reason") or "") for duda in DUDAS_DEL_NOMBRE)
-        )
-    ]
-
-    # El FUID del trabajo, junto a sus PDF: el de un diploma o una matrícula,
-    # con su plantilla y sólo la fila de la persona cambiada.
-    if not confirmacion and del_fuid and report.get("fuid") and viejo_asunto and nuevo_asunto != viejo_asunto:
-        try:
-            from ..retomar import corregir_el_asunto
-
-            ruta_del_fuid = _dentro_del_trabajo(ctx, job_id, str(report["fuid"]))
-            if not await asyncio.to_thread(
-                corregir_el_asunto,
-                ruta_del_fuid,
-                viejo_asunto,
-                nuevo_asunto,
-                orden=fila.get("orden"),
-            ):
-                avisos.append("el FUID del trabajo no trae la fila de esta persona: no se cambió")
-        except Exception as error:  # noqa: BLE001 - el nombre ya está corregido; se dice qué faltó
-            avisos.append(f"no se pudo reescribir el FUID del trabajo: {explicar_fallo(error)}")
-    if not confirmacion and not del_fuid and report.get("inventario"):
-        try:
-            from ...adapters.fuid_de_la_entrega import escribir_fuid
-
-            destino = _dentro_del_trabajo(ctx, job_id, str(report["inventario"]))
-            await asyncio.to_thread(escribir_fuid, report.get("inventario_actas") or [], destino, oficina=job.oficina)
-        except Exception as error:  # noqa: BLE001 - el nombre ya está corregido; se dice qué faltó
-            avisos.append(f"no se pudo reescribir el FUID del trabajo: {explicar_fallo(error)}")
-
-    # El destino de la corrida: el PDF, la constancia y los FUID de la carpeta.
-    # Por la corrida si sigue en memoria; si no -- tras un reinicio --, por el
-    # disco, con lo que se guardó de dónde se entrega.
-    con_la_corrida = ctx.folders is not None and ctx.folders.tiene_la_corrida(job)
-    de_una_corrida = (getattr(job, "origen", None) or {}).get("tipo") == "carpeta"
-    if not confirmacion and not con_la_corrida and de_una_corrida:
-        from ..correccion_en_el_destino import corregir_en_el_destino
-
-        avisos += await asyncio.to_thread(
-            corregir_en_el_destino,
-            getattr(job, "en_el_destino", None) or _guardado_en_el_destino(ctx, job.id),
-            int(fila.get("pagina_inicial") or 0),
-            {
-                "nombre": viejo_nombre,
-                "archivo": viejo_archivo,
-                "salida": viejo_salida,
-                "asunto": viejo_asunto,
-                "asunto_del_fuid": _asunto_en_el_fuid(fila_vieja, del_fuid),
-            },
-            {
-                "nombre": nuevo,
-                "archivo": nuevo_archivo,
-                "salida": nuevo_salida,
-                "asunto": nuevo_asunto,
-                "asunto_del_fuid": _asunto_en_el_fuid(fila, del_fuid),
-                "revision_del_nombre": revision,
-            },
-        )
-    elif not confirmacion and con_la_corrida and del_fuid:
-        avisos += await asyncio.to_thread(
-            ctx.folders.corregir_nombre_del_fuid,
-            job,
-            int(fila.get("pagina_inicial") or 0),
-            {"nombre": viejo_nombre, "asunto": viejo_asunto, "archivo": viejo_archivo},
-            {
-                "nombre": nuevo,
-                "asunto": nuevo_asunto,
-                "archivo": nuevo_archivo,
-                "notas": fila.get("notas"),
-                "revision_del_nombre": revision,
-            },
-        )
-    elif not confirmacion and con_la_corrida:
-        avisos += await asyncio.to_thread(
-            ctx.folders.corregir_nombre,
-            job,
-            int(fila.get("pagina_inicial") or 0),
-            {"nombre": viejo_nombre, "archivo_generado": viejo_archivo, "salida": viejo_salida},
-            {
-                "nombre": nuevo,
-                "archivo_generado": nuevo_archivo,
-                "salida": nuevo_salida,
-                "revision_del_nombre": revision,
-                **({"asunto": nuevo_asunto} if nuevo_asunto is not None else {}),
-            },
-        )
-
-    # Lo que dijo una persona, al padrón: la próxima vez esa cédula ya trae su nombre.
-    if ctx.padron is not None:
-        try:
-            ctx.padron.anotar([
-                Persona(
-                    nuevo,
-                    cedula_de_persona(fila.get("cedula")),
-                    revision["estado"],
-                    job.filename,
-                    date.today().isoformat(),
-                )
-            ])
-        except Exception:  # noqa: BLE001 - la corrección ya se hizo
-            logger.warning("no se pudo anotar en el padrón el nombre de %s", job.filename, exc_info=True)
-
-    if not getattr(job, "guardado", False):
-        ctx.registry.publish(job)
-    # Lo que queda por mirar de este trabajo, en disco: sin nada, se quita.
-    await asyncio.to_thread(guardar_los_por_revisar, ctx, job)
-    logger.info(
-        "%s: nombre de la fila %s %s por %s: «%s» → «%s»",
-        job.filename, numero, "confirmado" if confirmacion else "corregido", quien.nombre if quien else "?",
-        viejo_nombre, nuevo,
-    )
-    return {"nombre": nuevo, "archivo_generado": nuevo_archivo, "estado": revision["estado"], "avisos": avisos}
 
 
 def _guardado_en_el_destino(ctx, job_id: str) -> dict | None:

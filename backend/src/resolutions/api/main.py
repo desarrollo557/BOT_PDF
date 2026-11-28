@@ -28,6 +28,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..adapters import red_smb
 from ..adapters.ledger import InventoryLedger
+from ..adapters.memoria_de_lecturas import MemoriaDeLecturas
 from ..adapters.mysql_inventory import (
     InventoryUnavailable,
     MySQLInventory,
@@ -48,6 +49,7 @@ from .registro_en_consola import configurar, configurar_worker
 from .routers import (
     archivo,
     carpetas,
+    datos,
     eventos,
     fuid,
     lotes,
@@ -124,6 +126,7 @@ def _arrancar() -> Contexto:
         padron=PadronEnArchivo(settings.padron_path),
         nombres_por_revisar=NombresPorRevisarEnDisco(settings.nombres_por_revisar_dir),
         re_por_revisar=NombresPorRevisarEnDisco(settings.re_por_revisar_dir),
+        memoria=MemoriaDeLecturas(settings.memoria_de_lecturas_path),
     )
 
 
@@ -383,6 +386,7 @@ for router in (
     fuid.router,
     mantenimiento.router,
     nombres.router,
+    datos.router,
     radicados.router,
     eventos.router,
     usuarios.router,

@@ -20,7 +20,12 @@ import type {
   UsuarioApi,
   FuidTabla,
   NombreGuardado,
-  ReDecididoGuardado
+  ReDecididoGuardado,
+  CampoDelDato,
+  CorreccionDelDato,
+  DatoGuardado,
+  DatoPorRevisar,
+  DatosPorRevisar
 } from './types';
 
 const BASE = '/api';
@@ -648,8 +653,11 @@ export async function documentFuidStatus(jobId: string): Promise<FuidStatus> {
  * Raised alongside `API_REVISION` in the service whenever a screen starts
  * depending on a new endpoint. A service older than this is not broken, it is
  * stale, and saying which is the difference between a restart and a bug hunt.
+ *
+ * 29 (2026-11-28): la Revisión por campo -- `datos-por-revisar`, el recorte y
+ * el PUT de cada dato --, la fase 1 del agente que aprende.
  */
-export const REQUIRED_API_REVISION = 28;
+export const REQUIRED_API_REVISION = 29;
 
 export interface Health {
   status: string;
@@ -802,6 +810,48 @@ export function corregirNombre(
   nombre: string
 ): Promise<{ nombre: string; archivo_generado: string | null; estado: string; avisos: string[] }> {
   return send(`${BASE}/jobs/${jobId}/nombres/${numero}`, 'PUT', { nombre });
+}
+
+/**
+ * Los datos que la máquina no aseguró en un trabajo -- nombre, cédula, fecha,
+ * número del acta, folio y RE -- para confirmarlos o corregirlos viendo su
+ * recorte (2026-11-28, el agente que aprende). Una respuesta sin `datos` es
+ * una lista vacía; un rechazo es `ApiError`, y la Revisión vuelve entonces a
+ * los nombres de antes (`datos.ts`).
+ */
+export async function fetchDatosPorRevisar(jobId: string): Promise<DatoPorRevisar[]> {
+  const response = await pedir(`${BASE}/jobs/${encodeURIComponent(jobId)}/datos-por-revisar`, {
+    headers: attribution()
+  });
+  if (!response.ok) throw new ApiError(await detailOf(response));
+  const cuerpo = (await response.json().catch(() => null)) as Partial<DatosPorRevisar> | null;
+  return Array.isArray(cuerpo?.datos) ? cuerpo.datos : [];
+}
+
+/**
+ * La zona del papel donde está el dato `n` de `campo`: el renglón del nombre,
+ * la franja que conocen sus lectores o, sin ella, la página entera.
+ */
+export function recorteDelDatoUrl(jobId: string, n: number, campo: CampoDelDato): string {
+  return `${BASE}/jobs/${encodeURIComponent(jobId)}/datos/${n}/${encodeURIComponent(campo)}/recorte.jpg`;
+}
+
+/**
+ * Confirma (`confirmar: true`) o corrige el dato `n` de `campo` (2026-11-28).
+ * El servicio lo aplica a la fila, al PDF, al FUID, al destino y a la
+ * constancia, y lo anota en la memoria del agente: cada corrección enseña.
+ */
+export function corregirDato(
+  jobId: string,
+  n: number,
+  campo: CampoDelDato,
+  correccion: CorreccionDelDato
+): Promise<DatoGuardado> {
+  return send(
+    `${BASE}/jobs/${encodeURIComponent(jobId)}/datos/${n}/${encodeURIComponent(campo)}`,
+    'PUT',
+    correccion
+  );
 }
 
 /** La hoja donde está el sello del RE por confirmar, para leerlo sin abrir el PDF (2026-11-18). */

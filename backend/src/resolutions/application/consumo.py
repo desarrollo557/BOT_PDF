@@ -26,10 +26,13 @@ paralelo y ocho lectores anotando a la vez sin candado perderían cuentas.
 
 from __future__ import annotations
 
+import logging
 import threading
 from dataclasses import dataclass, field
 
 from . import latido
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -81,6 +84,17 @@ class Consumo:
     #: había comido el crédito era que el proveedor contestara "sin presupuesto"
     #: en mitad del libro siguiente.
     tope_de_paginas: int | None = None
+    #: Cuántos tokens de chat -- de entrada y de salida, de todos los modelos
+    #: de chat del trabajo -- puede gastar como máximo este trabajo (2026-11-28).
+    #:
+    #: ``None`` es sin tope, como el de páginas. Pasado el tope no se le
+    #: pregunta nada más a un chat (``sin_cupo_de_chat``), se cuenta cada
+    #: pregunta que no se hizo y el trabajo lo avisa; lo que dependía de ella
+    #: queda como lo dejaron la regla y el OCR, y lo dudoso va a Revisión. Una
+    #: respuesta ya guardada en la caché no se paga y sí se da.
+    tope_de_tokens_de_chat: int | None = None
+    #: Cuántas preguntas a un chat no se hicieron por el tope de tokens.
+    chats_sin_pedir: int = 0
     #: Páginas que fueron al OCR de pago porque **el local falló** -- no
     #: arrancó, se le acabó el tiempo --, no porque leyera poco. Es gasto por
     #: un problema del equipo, y el operador tiene que verlo (2026-10-27).
@@ -103,6 +117,45 @@ class Consumo:
     def _paginas_facturadas(self) -> int:
         """El total facturado hasta ahora. Sin candado: lo pone quien llama."""
         return sum(uno.paginas_facturadas for uno in self._por_proveedor.values())
+
+    def _tokens_de_chat(self) -> int:
+        """Los tokens de entrada y de salida de todos los chats hasta ahora. Sin candado: lo pone quien llama."""
+        return sum(uno.tokens_entrada + uno.tokens_salida for uno in self._por_proveedor.values())
+
+    @property
+    def tope_de_tokens_alcanzado(self) -> bool:
+        """Si este trabajo ya gastó todos los tokens de chat que se le autorizaron."""
+        if self.tope_de_tokens_de_chat is None:
+            return False
+        with self._candado:
+            return self._tokens_de_chat() >= self.tope_de_tokens_de_chat
+
+    def sin_cupo_de_chat(self, proveedor: str) -> bool:
+        """Si a un chat ya no se le puede preguntar en este trabajo; si es así, la pregunta cuenta como no hecha.
+
+        La pregunta y la cuenta van bajo el mismo candado: ocho lectores a la
+        vez no se pasan juntos del tope por haber preguntado antes de anotar.
+        La primera que se queda sin preguntar lo dice en el registro, una vez
+        por trabajo y no una por chat.
+        """
+        if self.tope_de_tokens_de_chat is None:
+            return False
+        with self._candado:
+            if self._tokens_de_chat() < self.tope_de_tokens_de_chat:
+                return False
+            self.chats_sin_pedir += 1
+            primera = self.chats_sin_pedir == 1
+            gastados = self._tokens_de_chat()
+        if primera:
+            logger.warning(
+                "se alcanzó el tope de %s tokens de chat de este trabajo (%s gastados): %s y los demás "
+                "chats no se preguntan más",
+                self.tope_de_tokens_de_chat,
+                gastados,
+                proveedor,
+            )
+        latido.pulso()
+        return True
 
     def _de(self, proveedor: str) -> ConsumoDeProveedor:
         return self._por_proveedor.setdefault(proveedor, ConsumoDeProveedor())
@@ -173,6 +226,7 @@ class Consumo:
                 total.rechazos += c.rechazos
                 total.fallos += c.fallos
             fallido = self.ocr_local_fallido
+            sin_pedir = self.chats_sin_pedir
             coste = (
                 round(total.paginas_facturadas * self.precio_por_pagina, 4)
                 if self.precio_por_pagina is not None
@@ -185,7 +239,22 @@ class Consumo:
             "coste_estimado": coste,
             "moneda": self.moneda,
             "ocr_local_fallido": fallido,
+            # El tope de tokens de chat y lo que no se preguntó por él (2026-11-28).
+            "tope_de_tokens_de_chat": self.tope_de_tokens_de_chat,
+            "chats_sin_pedir": sin_pedir,
         }
+
+    def aviso_del_tope_de_chat(self) -> str | None:
+        """Lo que el informe del trabajo dice si el tope de tokens de chat dejó preguntas sin hacer; ``None`` si no."""
+        with self._candado:
+            sin_pedir = self.chats_sin_pedir
+        if not sin_pedir:
+            return None
+        return (
+            f"Se alcanzó el tope de {self.tope_de_tokens_de_chat} tokens de chat de este trabajo: "
+            f"{sin_pedir} pregunta(s) a la IA no se hicieron; lo que dependía de ellas quedó como lo leyó "
+            "el OCR y lo dudoso va a Revisión. Suba RESOLUTIONS_TOPE_TOKENS_DE_CHAT si hace falta."
+        )
 
 
 def anotar_uso_anthropic(consumo: Consumo | None, proveedor: str, message) -> None:

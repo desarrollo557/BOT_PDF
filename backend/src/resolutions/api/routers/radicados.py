@@ -10,6 +10,10 @@ escribe el que ve en el papel.
 Corregir mueve todo junto: el PDF y el informe del trabajo, su índice y, con
 la corrida abierta, el PDF entregado en la carpeta del NIC, su constancia, el
 índice del NIC y los generales (``FolderRunner.corregir_re``).
+
+Y lo que el operador confirma o escribe es una verdad para el agente que
+aprende (2026-11-28): queda en la memoria de lecturas con lo que se había leído,
+lo que leyó cada lector y la hoja del sello (``domain/aprendizaje.py``).
 """
 
 from __future__ import annotations
@@ -25,8 +29,20 @@ from types import SimpleNamespace
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 
+from ...domain.aprendizaje import (
+    OPERADOR_CONFIRMO,
+    OPERADOR_CORRIGIO,
+    RE,
+    Verdad,
+    libro_de,
+)
 from ...domain.evidencia import Estado, Hallazgo
-from ...domain.nombre_oficial import con_su_re, con_su_re_en_la_ruta, es_re
+from ...domain.nombre_oficial import (
+    con_su_re,
+    con_su_re_en_la_ruta,
+    es_re,
+    re_del_archivo,
+)
 from ...domain.sello import OFICINAS_QUE_RADICAN
 from ..contexto import Ctx
 from ..identidad import Quien, exigir_identificado
@@ -189,21 +205,31 @@ async def hoja_del_re(ctx: Ctx, job_id: str, pagina: int) -> Response:
     dentro del trabajo, en su puesto.
     """
     job = _trabajo(ctx, job_id)
+    imagen = await asyncio.to_thread(imagen_de_la_hoja, ctx, job, pagina)
+    if imagen is None:
+        raise HTTPException(status_code=404, detail="No se pudo dibujar esa hoja.")
+    return Response(content=imagen, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+def imagen_de_la_hoja(ctx, job, pagina: int) -> bytes | None:
+    """La hoja ``pagina`` del trabajo en JPEG: del original si sigue, si no del PDF de su documento.
+
+    404 si el PDF ya no está; ``None`` si no se deja dibujar. La usan la hoja
+    de la Revisión del RE, el recorte de la Revisión por campo y la memoria de
+    lecturas, que la guarda junto a la verdad del RE (2026-11-28).
+    """
     pdf, numero = None, pagina
     if job.source and Path(job.source).is_file():
         pdf = Path(job.source)
     else:
         item = _documento(job.report, pagina)
         hojas = list(item.get("orden") or item.get("page_numbers") or [])
-        salida = _dentro_del_trabajo(ctx, job_id, str(item.get("file_name") or ""))
+        salida = _dentro_del_trabajo(ctx, job.id, str(item.get("file_name") or ""))
         if salida.is_file() and pagina in hojas:
             pdf, numero = salida, hojas.index(pagina) + 1
     if pdf is None:
         raise HTTPException(status_code=404, detail="El PDF de esta hoja ya no está en el servicio.")
-    imagen = await asyncio.to_thread(_la_hoja, pdf, numero)
-    if imagen is None:
-        raise HTTPException(status_code=404, detail="No se pudo dibujar esa hoja.")
-    return Response(content=imagen, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+    return _la_hoja(pdf, numero)
 
 
 def _avisos_del_re(radicado: str) -> list[str]:
@@ -276,7 +302,9 @@ async def corregir_re(ctx: Ctx, job_id: str, pagina: int, payload: dict, quien: 
         return await _corregir_re(ctx, job_id, pagina, radicado, usuario)
 
 
-async def _corregir_re(ctx, job_id: str, pagina: int, radicado: str, usuario) -> dict[str, object]:
+async def _corregir_re(
+    ctx, job_id: str, pagina: int, radicado: str, usuario, *, numero: int | None = None
+) -> dict[str, object]:
     job = _trabajo(ctx, job_id)
     report = job.report
     item = _documento(report, pagina)
@@ -284,6 +312,10 @@ async def _corregir_re(ctx, job_id: str, pagina: int, radicado: str, usuario) ->
     viejo = str(item.get("file_name") or "")
     nuevo = con_su_re_en_la_ruta(viejo, radicado)
     avisos = _avisos_del_re(radicado)
+    # Lo que se había leído, antes de tocar nada: es lo que enseña.
+    leido, lecturas = _lo_leido_del_re(report, item, viejo)
+    if numero is None:
+        numero = next((n for n, otro in enumerate(_items(report), start=1) if otro is item), None)
 
     if nuevo != viejo:
         antes, despues = _dentro_del_trabajo(ctx, job_id, viejo), _dentro_del_trabajo(ctx, job_id, nuevo)
@@ -363,7 +395,66 @@ async def _corregir_re(ctx, job_id: str, pagina: int, radicado: str, usuario) ->
         if hasattr(ctx.registry, "publish"):
             ctx.registry.publish(job)
         await asyncio.to_thread(guardar_los_re_decididos, ctx, job)
-    return {"re": radicado, "archivo": nuevo, "avisos": avisos}
+    estado = await _anotar_la_verdad(ctx, job, item, primera, radicado, leido, lecturas, numero)
+    return {"re": radicado, "archivo": nuevo, "avisos": avisos, "estado": estado}
+
+
+def _lo_leido_del_re(report: dict, item: dict, archivo: str) -> tuple[str | None, dict[str, str]]:
+    """El RE que la máquina había dejado o propuesto para el documento, y lo que leyó cada lector."""
+    hojas = list(item.get("page_numbers") or [])
+    evidencia = (report.get("evidencia") or {}).get("re") or {}
+    hallazgo = next((evidencia[str(hoja)] for hoja in hojas if isinstance(evidencia.get(str(hoja)), dict)), {})
+    decisiones = [
+        decision
+        for decision in report.get("decisiones_del_agente") or []
+        if isinstance(decision, dict) and set(decision.get("paginas") or [decision.get("page")]) & set(hojas)
+    ]
+    candidatos = [str(c.get("valor")) for c in hallazgo.get("candidatos") or [] if isinstance(c, dict) and c.get("valor")]
+    lecturas: dict[str, str] = {}
+    if hallazgo.get("valor_original"):
+        lecturas[", ".join(hallazgo.get("lectores") or []) or "lectura"] = str(hallazgo["valor_original"])
+    for posicion, valor in enumerate(dict.fromkeys(candidatos), start=1):
+        lecturas[f"candidato {posicion}"] = valor
+    leido = (
+        re_del_archivo(Path(archivo).name)
+        or next((str(d["valor"]) for d in decisiones if d.get("valor")), None)
+        or (str(hallazgo["valor"]) if hallazgo.get("valor") else None)
+        or next(iter(candidatos), None)
+    )
+    return leido, lecturas
+
+
+async def _anotar_la_verdad(ctx, job, item: dict, pagina: int, radicado: str, leido, lecturas, numero) -> str:
+    """El RE que dijo el operador, a la memoria de lecturas con la hoja del sello; devuelve cómo quedó."""
+    from ..retomar import tipo_del_informe
+
+    confirmado = leido == radicado
+    estado = CONFIRMADO if confirmado else "corregido por el operador"
+    memoria = getattr(ctx, "memoria", None)
+    if memoria is None:
+        return estado
+
+    def la_hoja() -> bytes | None:
+        try:
+            return imagen_de_la_hoja(ctx, job, pagina)
+        except Exception:  # noqa: BLE001 - sin la hoja, la verdad vale igual
+            return None
+
+    report = job.report
+    verdad = Verdad(
+        campo=RE,
+        valor=radicado,
+        fuente=OPERADOR_CONFIRMO if confirmado else OPERADOR_CORRIGIO,
+        leido=leido if leido and not confirmado else None,
+        lecturas=lecturas,
+        habilidad=str(report.get("tipo") or "") or tipo_del_informe(report) or "correspondencia",
+        libro=libro_de(getattr(job, "filename", None)),
+        pagina=pagina,
+        fila=str(numero) if numero is not None else Path(str(item.get("file_name") or "")).name or None,
+        fecha=datetime.now(UTC).isoformat(timespec="seconds"),
+    )
+    await asyncio.to_thread(memoria.anotar, verdad, await asyncio.to_thread(la_hoja))
+    return estado
 
 
 def por_auditar(decision: object) -> bool:

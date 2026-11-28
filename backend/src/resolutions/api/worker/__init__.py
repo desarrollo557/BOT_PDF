@@ -123,6 +123,9 @@ def _process_document_job(payload: dict) -> dict:
         # cada adaptador: lo que se limita es lo que **el trabajo** gasta, y un
         # tope por adaptador se multiplicaría por los que hubiera.
         tope_de_paginas=ajustes.get("tope_paginas_ocr"),
+        # Y el de tokens de chat, por lo mismo: es lo que gasta el trabajo
+        # entre todos sus chats (2026-11-28).
+        tope_de_tokens_de_chat=ajustes.get("tope_tokens_de_chat"),
     )
     payload["consumo"] = consumo
     # El latido del trabajo (2026-11-27): cada petición que vuelve, cada
@@ -149,6 +152,9 @@ def _process_document_job(payload: dict) -> dict:
                 f"Tesseract falló en {consumo.ocr_local_fallido} lectura(s) y se leyeron con el OCR "
                 "de pago. Revise que Tesseract esté instalado y que el equipo no esté saturado."
             )
+        if aviso := consumo.aviso_del_tope_de_chat():
+            # Lo que no se le preguntó a la IA por el tope de tokens: que se vea.
+            report.setdefault("notices", []).append(aviso)
         # Y cómo se eligió la ruta, cuando hubo que reconocer el documento: el
         # mismo lugar para las cuatro rutas, igual que el consumo.
         if "reconocimiento" in payload:

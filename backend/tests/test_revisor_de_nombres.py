@@ -76,8 +76,13 @@ def test_lo_que_nada_confirma_va_a_revision_con_sus_lecturas():
 
 def test_lo_del_operador_manda_y_sin_nombre_no_hay_dato():
     votado = nombre_por_consenso(CAMPO)
+    # El mismo estudiante leído con otras letras: lo del operador, confirmado (no vuelve a la Revisión).
     decision = decidir_el_nombre(votado, CAMPO, del_operador="CAMPO TORREGROZA ETILVIA LEONOR")
-    assert (decision.estado, decision.nombre) == (CORREGIDO, "CAMPO TORREGROZA ETILVIA LEONOR")
+    assert (decision.estado, decision.nombre) == (CONFIRMADO, "CAMPO TORREGROZA ETILVIA LEONOR")
+    # Leído tan mal que no se le parece (2026-11-28): manda igual, pero a la vista de la Revisión.
+    decision = decidir_el_nombre(votado, CAMPO, del_operador="GOMEZ RODRIGUEZ VALIA ESTHER")
+    assert (decision.estado, decision.nombre) == (CORREGIDO, "GOMEZ RODRIGUEZ VALIA ESTHER")
+    assert "no se le parece" in decision.motivo
     assert decidir_el_nombre(nombre_por_consenso([]), []).estado == SIN_DATO
 
 

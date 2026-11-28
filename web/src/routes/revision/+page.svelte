@@ -1,14 +1,34 @@
 <script lang="ts">
   import { pendientes, resueltos } from '$lib/pendientes';
-  import { downloadUrl, fetchNombresGuardados, fetchReDecididos } from '$lib/api';
+  import {
+    downloadUrl,
+    fetchDatosPorRevisar,
+    fetchNombresGuardados,
+    fetchReDecididos,
+    withConcurrency
+  } from '$lib/api';
   import EncabezadoDePagina from '$lib/components/EncabezadoDePagina.svelte';
   import Icono from '$lib/components/Icono.svelte';
   import { jobStore } from '$lib/jobs.svelte';
-  import NombreAMirar from '$lib/components/NombreAMirar.svelte';
+  import DatoAMirar from '$lib/components/DatoAMirar.svelte';
   import ReAMirar from '$lib/components/ReAMirar.svelte';
+  import {
+    agruparPorLibro,
+    camposPresentes,
+    claveDelDato,
+    contarPorCampo,
+    datosDeLaRevision,
+    filtrarPorCampo,
+    primeros,
+    radicadosQueFaltan,
+    rotuloDelCampo,
+    trabajosAConsultar,
+    type DatoDelTrabajo,
+    type RespuestasDeDatos
+  } from '$lib/datos';
   import { nombresPorMirar, radicadosPorMirar, reDecididosPorAuditar, whereItLanded } from '$lib/revision';
   import { enlaceAlDocumento } from '$lib/navegacion.svelte';
-  import type { Job, NombreGuardado, ReDecididoGuardado } from '$lib/types';
+  import type { DatoPorRevisar, Job, NombreGuardado, ReDecididoGuardado } from '$lib/types';
 
   /**
    * The queue of what the machine refused to guess at.
@@ -40,7 +60,7 @@
       match: /^revisor de nombres|se leyó distinto en cada zona/i,
       label: 'Revisor de nombres',
       advice:
-        'Nombres que las lecturas no confirmaron. Se miran arriba, en «Nombres por confirmar», con la imagen del renglón: confirmar o corregir quita la página de esta lista.'
+        'Nombres que las lecturas no confirmaron. Se miran arriba, en «Datos por confirmar», con la imagen del renglón: confirmar o corregir quita la página de esta lista.'
     },
     {
       key: 'revisor-de-re',
@@ -160,8 +180,63 @@
     void pedirLosGuardados();
   });
   const nombres = $derived(nombresPorMirar(jobStore.reviewable, guardados));
+
+  /**
+   * Los datos por confirmar de cada trabajo -- nombre, cédula, fecha, número
+   * del acta, folio y RE -- (2026-11-28, el agente que aprende). Se piden uno
+   * por trabajo, cuatro a la vez, y sólo se vuelven a pedir cuando cambia lo
+   * que el trabajo tiene por revisar (`firma`) o tras guardar uno de los suyos.
+   * Un trabajo cuyo servicio no los da (anterior a la revisión 29) enseña sus
+   * nombres como antes: los nombres siguen funcionando con cualquier servicio.
+   */
+  const trabajos = $derived(trabajosAConsultar(jobStore.reviewable, guardados));
+  let respuestas = $state<RespuestasDeDatos>({});
+  /** La firma con que se pidió cada trabajo: no es estado de la pantalla, sólo memoria de lo pedido. */
+  const pedidos = new Map<string, string>();
+  /** El turno de la última petición de cada trabajo: una respuesta vieja no pisa una nueva. */
+  const turnos = new Map<string, number>();
+
+  async function pedirLosDatos(jobId: string) {
+    const turno = (turnos.get(jobId) ?? 0) + 1;
+    turnos.set(jobId, turno);
+    let lista: DatoPorRevisar[] | null;
+    try {
+      lista = await fetchDatosPorRevisar(jobId);
+    } catch {
+      // Un servicio anterior a la revisión 29, o un fallo: sus nombres, como antes.
+      lista = null;
+    }
+    if (turnos.get(jobId) === turno) respuestas[jobId] = lista;
+  }
+
+  $effect(() => {
+    const nuevos = trabajos.filter((trabajo) => pedidos.get(trabajo.jobId) !== trabajo.firma);
+    if (!nuevos.length) return;
+    for (const trabajo of nuevos) pedidos.set(trabajo.jobId, trabajo.firma);
+    void withConcurrency(nuevos, 4, (trabajo) => pedirLosDatos(trabajo.jobId));
+  });
+
+  /** Tras guardar un dato: su trabajo otra vez y, si era de los guardados en disco, la lista guardada. */
+  function trasGuardar(item: DatoDelTrabajo) {
+    void pedirLosDatos(item.jobId);
+    if (item.guardado) void pedirLosGuardados();
+  }
+
+  const datos = $derived(datosDeLaRevision(trabajos, respuestas, nombres));
+  const cuentaPorCampo = $derived(contarPorCampo(datos));
+  const campos = $derived(camposPresentes(datos));
+  let campoElegido = $state('todos');
+  /** Si el campo elegido se quedó sin datos, se vuelve a «Todos». */
+  const campoVisto = $derived(campoElegido === 'todos' || cuentaPorCampo[campoElegido] ? campoElegido : 'todos');
+  const libros = $derived(agruparPorLibro(filtrarPorCampo(datos, campoVisto)));
+  /** Cuántos se enseñan a la vez: cada uno trae su imagen. */
+  const DATOS_A_LA_VEZ = 24;
+  let datosVisibles = $state(DATOS_A_LA_VEZ);
+  const enPantalla = $derived(primeros(libros, datosVisibles));
+  const totalVisto = $derived(libros.reduce((suma, libro) => suma + libro.total, 0));
+
   /** Los RE que la máquina sólo propone (2026-11-18): se confirman viendo la hoja del sello. */
-  const radicados = $derived(radicadosPorMirar(jobStore.reviewable));
+  const radicados = $derived(radicadosQueFaltan(radicadosPorMirar(jobStore.reviewable), datos));
   let radicadosVisibles = $state(24);
   /**
    * Los RE que el agente decidió con confianza baja (2026-11-23): se auditan por
@@ -178,9 +253,6 @@
   });
   const reDecididos = $derived(reDecididosPorAuditar(jobStore.finished, reGuardados));
   let reDecididosVisibles = $state(24);
-  /** Cuántos se enseñan a la vez: cada uno trae su imagen. */
-  const NOMBRES_A_LA_VEZ = 24;
-  let nombresVisibles = $state(NOMBRES_A_LA_VEZ);
 
 </script>
 
@@ -205,25 +277,75 @@
   </section>
 {/if}
 
-{#if nombres.length}
-  <section class="nombres-por-mirar">
-    <h2 class="caps band">
-      Nombres por confirmar (<span class="tabular">{nombres.length}</span>)
+{#if datos.length}
+  <section class="nombres-por-mirar" aria-labelledby="datos-por-confirmar">
+    <h2 class="caps band" id="datos-por-confirmar">
+      Datos por confirmar (<span class="tabular">{datos.length}</span>)
     </h2>
     <p class="advice">
-      Personas (historias, nóminas, certificados, actas de grado, diplomas, matrículas) cuyo nombre la máquina no
-      pudo asegurar: las lecturas no coincidieron o la IA lo cambió. Mire el renglón y pulse «Está bien», o
-      escríbalo bien y pulse «Corregir». Al corregir cambian a la vez el nombre del PDF, el FUID y la entrega, y el
-      nombre queda en el padrón de la Universidad para la próxima vez que aparezca esa cédula.
+      Nombres, cédulas, fechas, números de acta, folios y RE que la máquina no pudo asegurar: las lecturas no
+      coincidieron, no se leyeron o la máquina los corrigió. Van por libro y, dentro, por dato, con las dudas
+      primero. Mire el recorte, pulse la lectura buena o escríbala, y pulse «Confirmar» o «Corregir». Cambian a la
+      vez la fila, el PDF, el FUID y la entrega, y lo que usted diga queda para que el agente aprenda a leer esa
+      letra.
     </p>
-    <div class="grid-de-nombres">
-      {#each nombres.slice(0, nombresVisibles) as { jobId, documento, fila, numero, guardado } (`${jobId}-${numero}`)}
-        <NombreAMirar {jobId} {documento} {fila} {numero} onguardado={guardado ? pedirLosGuardados : undefined} />
-      {/each}
-    </div>
-    {#if nombres.length > nombresVisibles}
-      <button class="btn btn-tonal btn-sm mas" onclick={() => (nombresVisibles += NOMBRES_A_LA_VEZ)}>
-        Ver {Math.min(NOMBRES_A_LA_VEZ, nombres.length - nombresVisibles)} más
+
+    {#if campos.length > 1}
+      <!-- Los filtros por dato son el control segmentado común, como los de la cola. -->
+      <div class="segmented filters" role="tablist" aria-label="Dato">
+        <button
+          role="tab"
+          aria-selected={campoVisto === 'todos'}
+          class:current={campoVisto === 'todos'}
+          onclick={() => (campoElegido = 'todos')}
+        >
+          Todos <b class="tabular">{datos.length}</b>
+        </button>
+        {#each campos as campo (campo)}
+          <button
+            role="tab"
+            aria-selected={campoVisto === campo}
+            class:current={campoVisto === campo}
+            onclick={() => (campoElegido = campo)}
+          >
+            {rotuloDelCampo(campo)} <b class="tabular">{cuentaPorCampo[campo]}</b>
+          </button>
+        {/each}
+      </div>
+    {/if}
+
+    {#each enPantalla as libro (libro.jobId)}
+      <section class="libro" aria-label={`Datos por confirmar de ${libro.documento}`}>
+        <header class="doc">
+          <a class="name" href={enlaceAlDocumento(libro.jobId, 'revision')} title={libro.documento}>
+            {libro.documento}
+          </a>
+          <span class="pill {libro.dudas ? 'pill-warn' : 'pill-neutral'} tabular count">
+            {libro.total}
+            {libro.total === 1 ? 'dato' : 'datos'}{libro.dudas ? ` · ${libro.dudas} sin confirmar` : ''}
+          </span>
+        </header>
+        {#each libro.campos as grupo (grupo.campo)}
+          <h3 class="caps campo-del-libro">
+            {grupo.rotulo} <span class="tabular">({grupo.datos.length})</span>
+          </h3>
+          <div class="grid-de-nombres">
+            {#each grupo.datos as item (claveDelDato(item))}
+              <DatoAMirar
+                jobId={item.jobId}
+                documento={item.documento}
+                dato={item.dato}
+                viejo={item.viejo}
+                onguardado={() => trasGuardar(item)}
+              />
+            {/each}
+          </div>
+        {/each}
+      </section>
+    {/each}
+    {#if totalVisto > datosVisibles}
+      <button class="btn btn-tonal btn-sm mas" onclick={() => (datosVisibles += DATOS_A_LA_VEZ)}>
+        Ver {Math.min(DATOS_A_LA_VEZ, totalVisto - datosVisibles)} más
       </button>
     {/if}
   </section>
@@ -296,8 +418,8 @@
   </details>
 {/if}
 
-{#if !items.length && nombres.length}
-  <!-- Sólo hay nombres por confirmar: la cola de siempre está vacía. -->
+{#if !items.length && datos.length}
+  <!-- Sólo hay datos por confirmar: la cola de siempre está vacía. -->
 {:else if !items.length}
   <div class="empty-state">
     <strong>No hay nada pendiente de revisión.</strong>
@@ -411,6 +533,25 @@
   }
   .mas {
     margin-top: 0.8rem;
+  }
+  /* Un libro de la Revisión por campo: su nombre arriba y sus datos, campo por campo. */
+  .libro {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    margin-bottom: 1.2rem;
+  }
+  .libro + .libro {
+    border-top: 1px solid var(--rule);
+    padding-top: 0.9rem;
+  }
+  .libro .doc {
+    border-bottom: none;
+    padding-bottom: 0;
+  }
+  .campo-del-libro {
+    margin: 0.2rem 0 0;
+    color: var(--ink-2);
   }
   .failed ul {
     display: flex;

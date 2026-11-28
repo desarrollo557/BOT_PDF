@@ -6607,7 +6607,10 @@ class FolderRunner:
         ``viejo`` y ``nuevo`` traen «nombre», «archivo_generado» y «salida» (la
         ruta del PDF dentro del trabajo, que es la misma dentro del espejo).
         Devuelve lo que no se pudo hacer, para decírselo al operador. Fuera de
-        una corrida de carpeta, nada.
+        una corrida de carpeta, nada. Desde la Revisión por campo (2026-11-28),
+        ``nuevo`` puede traer «datos»: las demás claves de la fila que cambian
+        -- la cédula, la fecha, el número del acta, el folio --, que van igual a
+        su fila en la corrida y en la constancia.
         """
         avisos: list[str] = []
         run = self._runs.get(str((job.origen or {}).get("id") or ""))
@@ -6629,6 +6632,7 @@ class FolderRunner:
                         for campo in ("revision_del_nombre", "asunto"):
                             if campo in nuevo:
                                 fila[campo] = nuevo[campo]
+                        fila.update(nuevo.get("datos") or {})
                         origen, carpeta = Path(clave), str(fila.get("carpeta") or "")
                         break
                 if origen is not None:
@@ -6665,6 +6669,7 @@ class FolderRunner:
                     fila["archivo_generado"] = nuevo.get("archivo_generado")
                     if "asunto" in nuevo:
                         fila["asunto"] = nuevo["asunto"]
+                    fila.update(nuevo.get("datos") or {})
             try:
                 with run.cerrojo:
                     constancias.escribir(ruta, constancia)

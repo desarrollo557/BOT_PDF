@@ -36,7 +36,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, timedelta
 
 from .acta_consejo import ActaDeConsejo, ActasDelPdf, TramoDeActa
 from .fechas import MESES, fecha_de_la_pagina
@@ -2207,10 +2207,37 @@ def lecturas_del_nombre(texto: str) -> tuple[str | None, str | None]:
     return _nombre_de_arriba(texto), del_texto
 
 
+@dataclass(frozen=True, slots=True)
+class VotoDelManuscrito:
+    """Lo que dejan las tres lecturas del nombre de un acta manuscrita."""
+
+    nombre: str | None
+    #: Por qué revisarlo en el papel, con las tres lecturas; ``None`` si quedó confirmado.
+    duda: str | None = None
+    #: Las palabras del nombre que quedaron en empate: las que la Revisión tiene
+    #: que mirar (``NombreVotado.sin_confirmar``). Hasta el 2026-11-28 el empate
+    #: quedaba sólo en observaciones y el nombre no llegaba a la Revisión.
+    sin_confirmar: tuple[str, ...] = ()
+    #: Las lecturas que votaron, en su orden -- arriba, en el texto, ampliada --,
+    #: sin las que faltan: las que ve el juez del nombre y la Revisión.
+    lecturas: tuple[str, ...] = ()
+
+
 def nombre_de_tres_lecturas(
     arriba: str | None, del_texto: str | None, ampliado: str | None, conocidas: Collection[str] = ()
 ) -> tuple[str | None, str | None]:
     """El nombre que confirman las lecturas de un acta manuscrita, y por qué revisarlo si no lo confirman.
+
+    Lo mismo que ``voto_de_tres_lecturas``, en el par de siempre.
+    """
+    voto = voto_de_tres_lecturas(arriba, del_texto, ampliado, conocidas)
+    return voto.nombre, voto.duda
+
+
+def voto_de_tres_lecturas(
+    arriba: str | None, del_texto: str | None, ampliado: str | None, conocidas: Collection[str] = ()
+) -> VotoDelManuscrito:
+    """El nombre que confirman las lecturas de un acta manuscrita, por qué revisarlo y qué palabras no se confirman.
 
     Palabra por palabra, la del renglón ampliado vale por dos -- se lee sola y
     más grande -- y las de la página, una cada una. Una palabra queda si suma
@@ -2218,14 +2245,16 @@ def nombre_de_tres_lecturas(
     conocidos, y si ninguna lo está, la de arriba, y el nombre va a revisión con
     las tres lecturas: «Espiulla», «Espinella» o Espriella (UPD3860000, 1925)
     no lo decide nadie sin el papel delante. Lo que no se confirma no se da
-    por seguro.
+    por seguro: sus palabras van en ``sin_confirmar`` (2026-11-28).
     """
+    leidas = tuple(lectura for lectura in (arriba, del_texto, ampliado) if lectura)
     base = _nombre_confirmado(arriba, del_texto) or ampliado
     if not base:
-        return None, None
+        return VotoDelManuscrito(None, lecturas=leidas)
     lecturas = [(arriba, 1.0), (del_texto, 1.0), (ampliado, 2.0)]
     elegidas: list[str] = []
     dudosas: list[str] = []
+    sin_confirmar: list[str] = []
     for palabra in base.split():
         votos: dict[str, float] = {}
         for lectura, peso in lecturas:
@@ -2254,17 +2283,78 @@ def nombre_de_tres_lecturas(
             continue
         elegidas.append(palabra)
         dudosas.append("/".join(sorted(empatadas)))
+        sin_confirmar.append(palabra)
     nombre = " ".join(elegidas)
     if not dudosas:
-        return nombre, None
-    leidas = "; ".join(
+        return VotoDelManuscrito(nombre, lecturas=leidas)
+    donde_se_leyo = "; ".join(
         f"{donde}: {lectura}"
         for donde, lectura in (("arriba", arriba), ("en el texto", del_texto), ("ampliado", ampliado))
         if lectura
     )
-    return nombre, (
-        f"nombre por confirmar en el papel ({', '.join(dudosas)}): la letra a mano se leyó distinto — {leidas}"
+    return VotoDelManuscrito(
+        nombre,
+        f"nombre por confirmar en el papel ({', '.join(dudosas)}): la letra a mano se leyó distinto — {donde_se_leyo}",
+        tuple(sin_confirmar),
+        leidas,
     )
+
+
+# -- lo que se saca del renglón de arriba ya pagado, y la fecha en el orden del libro --
+
+
+def ordinal_del_renglon(texto: str | None) -> str | None:
+    """Cuál preparatorio dice el renglón de arriba del acta, leído ampliado: «QUINTO EXAMEN PREPARATORIO DE GRADO».
+
+    «(5º Preparatorio)», «3er Preparatorio», «el quinto preparatorio»: el
+    renglón que ``_renglon_del_nombre`` ya pagó para confirmar el nombre trae
+    también el ordinal, que a página entera la IA a veces no lee -- quince
+    actas de la 3362 quedaban sin decir cuál preparatorio (2026-11-04) --.
+    ``None`` si el renglón no lo dice: no se adivina.
+    """
+    if not texto:
+        return None
+    plano = _plano_del_examen(texto)
+    cual = _PREPARATORIO.search(plano)
+    if cual:
+        return f"{cual.group(1)} EXAMEN PREPARATORIO DE GRADO"
+    de_arriba = _PREPARATORIO_DE_ARRIBA.search(plano)
+    if de_arriba and de_arriba.group(1) in _ORDINALES:
+        return f"{_ORDINALES[de_arriba.group(1)]} EXAMEN PREPARATORIO DE GRADO"
+    return None
+
+
+def dice_cual_preparatorio(titulo: str | None) -> bool:
+    """Si el título de un preparatorio dice cuál es: «QUINTO EXAMEN PREPARATORIO DE GRADO» sí, «EXAMEN PREPARATORIO» no."""
+    return titulo_del_examen(PREPARATORIO, titulo) is not None and "PREPARATORI" in _plano(titulo or "")
+
+
+#: Cuánto puede ir la fecha de un acta antes de la anterior o después de la
+#: siguiente del libro sin darla por mal leída. El libro de exámenes va casi en
+#: orden -- el 22, el 21, el 25 de marzo (UPD3859999) --: varios exámenes por
+#: día y por semana, en cualquier orden entre ellos. Un mes o un día mal leídos
+#: -- «Marzo» leído «Mayo», «22» leído «2» -- caen fuera. No está medido sobre
+#: el papel: una semana es el orden en que el libro no se fía (2026-11-28).
+HOLGURA_DEL_ORDEN_DEL_LIBRO = timedelta(days=7)
+
+
+def casa_con_el_orden(fecha: date, anterior: date, siguiente: date) -> bool:
+    """Si la fecha cabe entre la del acta anterior y la de la siguiente del libro, con su holgura."""
+    return anterior - HOLGURA_DEL_ORDEN_DEL_LIBRO <= fecha <= siguiente + HOLGURA_DEL_ORDEN_DEL_LIBRO
+
+
+def fecha_fuera_del_orden(leida: date | None, anterior: date | None, siguiente: date | None) -> bool:
+    """Si la fecha de un acta no casa con el orden del libro: fuera de las de sus vecinas, que sí van en orden.
+
+    Un día o un mes mal leídos entre vecinas del mismo año -- el 21-08-1926
+    entre el 20 y el 25 de marzo de 1926 -- o una fecha antes de la anterior o
+    después de la siguiente, más allá de ``HOLGURA_DEL_ORDEN_DEL_LIBRO``. Sin
+    las dos vecinas no se sabe cuál de las dos se leyó mal, y con las vecinas
+    fuera de orden entre sí, tampoco: no se dice nada.
+    """
+    if leida is None or anterior is None or siguiente is None or anterior > siguiente:
+        return False
+    return not casa_con_el_orden(leida, anterior, siguiente)
 
 
 # -- el libro de actas colectivas manuscrito ---------------------------------------

@@ -43,6 +43,10 @@ def corregir_en_el_destino(
     «salida» (su ruta dentro del trabajo, la misma en el espejo de las actas),
     «asunto» (el de su fila) y «asunto_del_fuid» (como va escrito en el FUID);
     ``nuevo``, además, «revision_del_nombre» y, en una fila del FUID, «notas».
+    Desde la Revisión por campo (2026-11-28), ``nuevo`` puede traer «datos»:
+    las demás claves de la fila que cambian (cédula, fecha, número, folio), que
+    van a su fila de la constancia. El FUID entregado sólo se corrige por su
+    asunto: sin la corrida, una celda de otro dato no se cambia.
     """
     if not donde:
         return ["no se guardó dónde se entregó este documento: el destino no se corrigió"]
@@ -139,5 +143,6 @@ def _en_la_constancia(constancia, pagina: int, viejo: Mapping[str, object], nuev
             fila["revision_del_nombre"] = nuevo.get("revision_del_nombre")
             if nuevo.get("asunto"):
                 fila["asunto"] = nuevo["asunto"]
+            fila.update(nuevo.get("datos") or {})
             cambio = True
     return cambio

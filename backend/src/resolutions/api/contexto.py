@@ -21,6 +21,7 @@ from typing import Annotated, Any
 from fastapi import Depends, Request
 
 from ..adapters.ledger import InventoryLedger
+from ..adapters.memoria_de_lecturas import MemoriaDeLecturas
 from ..adapters.nombres_por_revisar import NombresPorRevisarEnDisco
 from ..adapters.padron_jsonl import PadronEnArchivo
 from ..application.usuarios import Usuarios
@@ -80,6 +81,10 @@ class Contexto:
     #: Los RE que el agente decidió, en disco (2026-11-23): mismo almacén, otra
     #: carpeta. Sin él, el «Confirmar» del RE vive en memoria.
     re_por_revisar: NombresPorRevisarEnDisco | None = None
+    #: La memoria de lecturas del agente que aprende (2026-11-28): cada dato
+    #: que el operador corrige o confirma en la Revisión queda como verdad. Sin
+    #: ella -- en las pruebas que no la ponen --, no se anota nada.
+    memoria: MemoriaDeLecturas | None = None
 
 
 def contexto_de(request: Request) -> Contexto:

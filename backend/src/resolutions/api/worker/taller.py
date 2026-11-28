@@ -107,6 +107,7 @@ class Taller:
                 else Consumo(
                     precio_por_pagina=settings.get("precio_ocr_por_pagina"),
                     tope_de_paginas=settings.get("tope_paginas_ocr"),
+                    tope_de_tokens_de_chat=settings.get("tope_tokens_de_chat"),
                 )
             ),
         )
@@ -372,9 +373,15 @@ class Taller:
         if not llave:
             return None
 
-        from ...adapters.mistral_resumen import MistralResumidor
+        from ...adapters.mistral_resumen import PROVEEDOR, MistralResumidor
 
-        return MistralResumidor(api_key=llave, consumo=self.consumo, turnos=self.turnos_de_ia, antes_de_pedir=self.control.check)
+        return MistralResumidor(
+            api_key=llave,
+            consumo=self.consumo,
+            turnos=self.turnos_de_ia,
+            antes_de_pedir=self.control.check,
+            proveedor=PROVEEDOR,
+        )
 
     def nombrador(self):
         """Quien nombra con la IA un documento que nada supo nombrar, si se pidió la IA.
@@ -401,6 +408,7 @@ class Taller:
             turnos=self.turnos_de_ia,
             instrucciones=instrucciones_para_nombrar(),
             encabezado="Texto del documento",
+            proveedor="mistral-nombrador",
         )
 
     def lector_del_estudiante(self):
@@ -426,6 +434,7 @@ class Taller:
             turnos=self.turnos_de_ia,
             instrucciones=INSTRUCCIONES_DEL_ESTUDIANTE,
             encabezado="Texto de la ficha",
+            proveedor="mistral-lector-del-estudiante",
         )
 
     def corrector_de_nombres(self):
@@ -453,6 +462,7 @@ class Taller:
             turnos=self.turnos_de_ia,
             instrucciones=INSTRUCCIONES_PARA_CORREGIR_EL_NOMBRE,
             encabezado="Lecturas del nombre",
+            proveedor="mistral-corrector-de-nombres",
         )
 
     def juez_del_nombre(self):
@@ -484,6 +494,7 @@ class Taller:
             instrucciones=INSTRUCCIONES_PARA_MIRAR_EL_NOMBRE,
             encabezado="Lecturas del OCR",
             antes_de_pedir=self.control.check,
+            proveedor="mistral-juez-del-nombre",
         )
 
     def transcriptor_de_sellos(self):
@@ -514,6 +525,7 @@ class Taller:
             instrucciones=INSTRUCCIONES_PARA_TRANSCRIBIR_EL_SELLO,
             encabezado="Lo que el OCR leyó de la cabecera",
             antes_de_pedir=self.control.check,
+            proveedor="mistral-transcriptor-de-sellos",
         )
 
     def buscador_de_re(self):
@@ -540,6 +552,7 @@ class Taller:
             instrucciones=INSTRUCCIONES_PARA_BUSCAR_EL_RE,
             encabezado="Lo que el OCR leyó de la hoja",
             antes_de_pedir=self.control.check,
+            proveedor="mistral-buscador-de-re",
         )
 
     def juez_de_candidatos_del_re(self):
@@ -566,6 +579,7 @@ class Taller:
             instrucciones=INSTRUCCIONES_PARA_ELEGIR_EL_RE,
             encabezado="Los RE leídos",
             antes_de_pedir=self.control.check,
+            proveedor="mistral-juez-del-re",
         )
 
     def juez_de_anexos(self):
@@ -597,6 +611,7 @@ class Taller:
             instrucciones=INSTRUCCIONES_PARA_UBICAR_EL_ANEXO,
             encabezado=ENCABEZADO_DE_LAS_OPCIONES,
             antes_de_pedir=self.control.check,
+            proveedor="mistral-juez-de-anexos",
         )
 
     def lector_de_fechas_a_la_vista(self):
@@ -624,6 +639,7 @@ class Taller:
             instrucciones=INSTRUCCIONES_PARA_LA_FECHA_A_LA_VISTA,
             encabezado="Pedido",
             antes_de_pedir=self.control.check,
+            proveedor="mistral-fechas-a-la-vista",
         )
 
     def lector_del_acta_de_grado(self):
@@ -650,6 +666,7 @@ class Taller:
             turnos=self.turnos_de_ia,
             instrucciones=INSTRUCCIONES_DEL_ACTA_DE_GRADO,
             encabezado="Texto del acta de grado",
+            proveedor="mistral-acta-de-grado",
         )
 
     def lector_de_actas_colectivas(self):
@@ -678,6 +695,7 @@ class Taller:
             turnos=self.turnos_de_ia,
             instrucciones=INSTRUCCIONES_DEL_ACTA_COLECTIVA,
             encabezado="Texto del acta de grado colectiva",
+            proveedor="mistral-acta-colectiva",
         )
 
     def verificador_de_fichas(self):
@@ -705,6 +723,7 @@ class Taller:
             turnos=self.turnos_de_ia,
             instrucciones=INSTRUCCIONES_PARA_VERIFICAR,
             encabezado="Texto de la ficha del estudiante",
+            proveedor="mistral-verificador-de-fichas",
         )
 
     def lector_de_folios(self):

@@ -531,6 +531,65 @@ export interface RevisionDelNombre {
   padron?: string[];
 }
 
+/**
+ * Los campos que la Revisión deja confirmar o corregir viendo su recorte
+ * (2026-11-28, el agente que aprende, fase 1): lo que el operador enseña.
+ * Son las claves del servicio; en pantalla se nombran en su lenguaje
+ * (`rotuloDelCampo` en `datos.ts`).
+ */
+export type CampoDelDato = 'nombre' | 'cedula' | 'fecha' | 'numero' | 'folio' | 're';
+
+/** Lo que leyó un lector de un dato: quién lo leyó y qué. */
+export interface LecturaDelDato {
+  motor: string;
+  texto: string;
+}
+
+/**
+ * Un dato que la máquina no aseguró, como lo da `GET /api/jobs/{id}/datos-por-revisar`
+ * (2026-11-28). Con `n` y `campo` se pide su recorte y se confirma o corrige.
+ */
+export interface DatoPorRevisar {
+  /** Su número en el trabajo: lo pone el servicio y la pantalla sólo lo devuelve. */
+  n: number;
+  campo: CampoDelDato;
+  pagina: number | null;
+  /** Lo que quedó leído; `null` si no se leyó nada. */
+  leido: string | null;
+  /** Cada lectura, con el lector que la dio. */
+  lecturas: LecturaDelDato[];
+  /** Lo que contestó la IA mirando el recorte, si se le preguntó. */
+  ia: string | null;
+  /** Otras formas posibles: las personas del padrón, los RE del trámite… */
+  candidatos: string[];
+  /** Por qué está aquí, en una frase. */
+  motivo: string;
+  /** El PDF en que quedó, si se escribió. */
+  archivo: string | null;
+}
+
+/** La respuesta entera de `GET /api/jobs/{id}/datos-por-revisar`. */
+export interface DatosPorRevisar {
+  datos: DatoPorRevisar[];
+}
+
+/** El cuerpo de `PUT /api/jobs/{id}/datos/{n}/{campo}`: el valor y si es una confirmación. */
+export interface CorreccionDelDato {
+  valor: string;
+  confirmar: boolean;
+}
+
+/**
+ * Lo que contesta el PUT de un dato. El contrato de la fase 1 no lo fija, así
+ * que todo es opcional y la pantalla sólo lee los `avisos`, como con el nombre.
+ */
+export interface DatoGuardado {
+  valor?: string;
+  estado?: string;
+  archivo?: string | null;
+  avisos?: string[];
+}
+
 /** Lo que devuelve un trabajo de inventario, que no escribe ningún PDF. */
 export interface InventoryReport {
   document: string;

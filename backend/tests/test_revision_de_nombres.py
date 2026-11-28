@@ -494,10 +494,18 @@ def test_sin_el_trabajo_en_memoria_la_revision_sigue(client, administrador, tmp_
     respuesta = client.put(f"/api/jobs/{job.id}/nombres/1", json={"nombre": NUEVO}, headers=administrador)
     assert respuesta.status_code == 200, respuesta.text
     assert (main.contexto.settings.output_dir / job.id / "UPD1" / PDF_NUEVO).is_file()
-    # Ya no queda nadie por mirar: se quita, y el padrón tiene a la persona.
+    # Ya no queda nadie por mirar, y el padrón tiene a la persona.
     assert client.get("/api/nombres-por-revisar").json() == []
-    assert main.contexto.nombres_por_revisar.leer(job.id) is None
     assert main.contexto.padron.personas()[0].nombre == NUEVO
+    # Pero sí la cédula, que su cola dice dudosa (la Revisión por campo, 2026-11-28):
+    # el trabajo sigue guardado y la lista general lo enseña.
+    (guardado,) = client.get("/api/datos-por-revisar").json()["trabajos"]
+    assert [(d["n"], d["campo"]) for d in guardado["datos"]] == [(1, "cedula")]
+    respuesta = client.put(f"/api/jobs/{job.id}/datos/1/cedula", json={"valor": "", "confirmar": True}, headers=administrador)
+    assert respuesta.status_code == 200, respuesta.text
+    # Ya no queda nada por mirar: se quita.
+    assert main.contexto.nombres_por_revisar.leer(job.id) is None
+    assert client.get("/api/datos-por-revisar").json() == {"trabajos": []}
 
 
 def test_tras_un_reinicio_la_correccion_llega_al_destino_por_el_disco(tmp_path, monkeypatch):

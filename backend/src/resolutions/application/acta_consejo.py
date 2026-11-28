@@ -89,10 +89,12 @@ from ..domain.acta_grado import (
     asunto_del_examen,
     asunto_del_graduado,
     calificaciones_del_alumno,
+    casa_con_el_orden,
     cedulas_con_zoom,
     completar_acta,
     con_la_franja,
     datos_de_la_ia,
+    dice_cual_preparatorio,
     es_acta_abreviada,
     es_acta_colectiva,
     es_acta_de_examen,
@@ -102,6 +104,7 @@ from ..domain.acta_grado import (
     es_un_titulo,
     estudiantes_declarados,
     fecha_de_grado,
+    fecha_fuera_del_orden,
     folio_del_texto,
     folios_de_la_foliacion,
     graduados_de_la_lista,
@@ -112,11 +115,11 @@ from ..domain.acta_grado import (
     leer_acta_de_grado,
     mejor_lectura,
     necesita_zoom,
-    nombre_de_tres_lecturas,
     numero_en_el_encabezado,
     numero_y_rango,
     numeros_de_los_graduados,
     orden_del_libro,
+    ordinal_del_renglon,
     paginas_compartidas,
     puestos_de_la_lista,
     rango_reparado,
@@ -125,6 +128,7 @@ from ..domain.acta_grado import (
     rotulo_del_acta_colectiva,
     sin_quien_firma,
     titulo_del_examen,
+    voto_de_tres_lecturas,
 )
 from ..domain.acta_grado import (
     FINAL as EXAMEN_FINAL,
@@ -254,6 +258,19 @@ DPI_DE_LA_FRANJA_DEL_NOMBRE = 400
 #: A cuánto mira la IA la franja del graduado: la letra se lee y la imagen no
 #: pasa de dos mil puntos de ancho (el revisor de nombres, 2026-11-17).
 DPI_DE_LA_FRANJA_PARA_MIRAR = 200
+#: Qué franja de la hoja mira el juez del nombre: la del graduado del acta a
+#: máquina -- «al estudiante … portador», del 20 al 70 % --, y la del examen
+#: manuscrito de 1924-1971, del 0 al 40 %: el nombre de arriba y «del alumno
+#: …». Con la del 20 al 70 % el juez del examen no veía el nombre de arriba
+#: (2026-11-28).
+FRANJA_DEL_GRADUADO = Band(0.0, 0.2, 1.0, 0.7)
+FRANJA_DEL_EXAMEN = Band(0.0, 0.0, 1.0, 0.4)
+#: Los renglones del acta manuscrita donde va su fecha, leídos ampliados:
+#: arriba, y si no, abajo con la hoja girada -- la escaneada de cabeza --.
+RENGLONES_DE_LA_FECHA = ((Band(0.0, 0.05, 1.0, 0.25), False), (Band(0.0, 0.75, 1.0, 0.95), True))
+#: Cómo empieza la observación de la fecha que no casa con el orden del libro
+#: y la relectura no confirma: la busca la Revisión por campo (2026-11-28).
+FECHA_FUERA_DEL_ORDEN = "la fecha no casa con el orden del libro"
 #: Y la hoja entera del acta colectiva, donde la IA busca al graduado en su lista.
 DPI_DE_LA_HOJA_PARA_MIRAR = 150
 #: Las franjas de la lista de un acta colectiva, releídas con zoom para sus
@@ -924,6 +941,16 @@ class _Lectura:
     sin_terminar: bool = False
     #: El texto de sus hojas, de lo que no es un graduado (2026-11-27).
     paginas: list[str] = field(default_factory=list)
+    #: Del nombre manuscrito, las palabras que el voto de tres lecturas dejó en
+    #: empate: las que la Revisión tiene que mirar (2026-11-28; antes el empate
+    #: quedaba en observaciones y el nombre no llegaba a la Revisión).
+    palabras_sin_confirmar: tuple[str, ...] = ()
+    #: Y las lecturas que votaron -- arriba, en el texto, ampliada --: las que
+    #: ve el juez del nombre al mirar la franja, y la Revisión.
+    lecturas_del_manuscrito: tuple[str, ...] = ()
+    #: Si la fecha salió ya de los renglones ampliados (``_fechas_manuscritas``):
+    #: releerla no diría nada nuevo.
+    fecha_de_la_relectura: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1211,9 +1238,12 @@ class InventariarActa:
             self._nombres_por_consenso(source, paginas, lecturas)
             self._nombres_manuscritos(source, lecturas)
             self._releer_los_nombres_dudosos(source, lecturas)
-            self._revisar_los_nombres(source, lecturas)
+            self._revisar_los_nombres(source, lecturas, paginas)
             self._fechas_manuscritas(source, lecturas)
             _los_examenes(lecturas)
+            # Después de que las vecinas corrijan el año: lo que aún no casa
+            # con el orden del libro se relee ampliado (2026-11-28).
+            self._fechas_fuera_del_orden(source, lecturas)
             self._report(
                 ProgressEvent(
                     stage=Stage.IDENTIFYING,
@@ -2398,10 +2428,13 @@ class InventariarActa:
         El acta lo escribe dos veces a mano -- arriba como título y en «del
         alumno …» --; si las dos coinciden y el diccionario conoce cada
         palabra, está confirmado. Si no, se lee una tercera vez el renglón de
-        arriba, recortado y ampliado, y se vota (``nombre_de_tres_lecturas``).
+        arriba, recortado y ampliado, y se vota (``voto_de_tres_lecturas``).
         Lo que no se confirma va a revisión con las tres lecturas: el operador
         pidió cero errores, y con letra de 1925 eso es no dar por seguro lo que
         no lo es (UPD3860000: «Espiulla», «Espinella», en el papel Espriella).
+        Desde el 2026-11-28 las palabras en empate quedan sin confirmar
+        (``palabras_sin_confirmar``) y el revisor de nombres las manda a la
+        Revisión; antes el nombre se daba por bueno y sólo lo decía la nota.
         """
         if not self._manuscrito or self._relector_de_pago is None:
             return
@@ -2429,13 +2462,16 @@ class InventariarActa:
                 # no confirma cada palabra, se relee la franja del medio
                 # ampliada y se vota (el operador, 2026-11-13: «releer el
                 # renglón del nombre»). Lo que no se confirma va a revisión.
+                sin_confirmar: tuple[str, ...] = ()
                 if leido and not all(clave(p) in conocidas for p in leido.split()):
                     ampliado = self._franja_del_nombre(source, lectura, leido)
-                    votado, duda = nombre_de_tres_lecturas(None, leido, ampliado, conocidas)
-                    if votado:
-                        leido = nombre_limpio(votado, lectura.acta.titulo, conocidas) or leido
-                    if duda:
-                        lectura.razonado.append(duda)
+                    voto = voto_de_tres_lecturas(None, leido, ampliado, conocidas)
+                    if voto.nombre:
+                        leido = nombre_limpio(voto.nombre, lectura.acta.titulo, conocidas) or leido
+                    if voto.duda:
+                        lectura.razonado.append(voto.duda)
+                    sin_confirmar = voto.sin_confirmar
+                    lectura.lecturas_del_manuscrito = voto.lecturas
                 if leido and len(leido.split()) >= 2 and clave(leido) != clave(lectura.acta.nombre or ""):
                     if lectura.acta.nombre:
                         lectura.razonado.append(
@@ -2444,6 +2480,11 @@ class InventariarActa:
                         )
                     lectura.acta = replace(lectura.acta, nombre=leido)
                     lectura.nombre_dudoso = False
+                if sin_confirmar and clave(leido or "") == clave(lectura.acta.nombre or ""):
+                    # El empate de las lecturas va a la Revisión con ellas, no
+                    # sólo a observaciones (2026-11-28).
+                    lectura.nombre_dudoso = True
+                    lectura.palabras_sin_confirmar = sin_confirmar
                 continue
             # Las notas del voto general no valen aquí: éste decide el nombre.
             lectura.razonado = [
@@ -2452,6 +2493,7 @@ class InventariarActa:
             if arriba and arriba == del_texto and all(clave(p) in conocidas for p in arriba.split()):
                 lectura.acta = replace(lectura.acta, nombre=arriba)
                 lectura.nombre_dudoso = False
+                lectura.lecturas_del_manuscrito = (arriba,)
                 continue
             pendientes.append((lectura, arriba, del_texto))
         with hilos(LECTURAS_A_LA_VEZ) as proveedor:
@@ -2462,16 +2504,23 @@ class InventariarActa:
             for hechas, (lectura, arriba, del_texto, futuro) in enumerate(vuelo, start=1):
                 aguardar(futuro, self._control)
                 try:
-                    ampliado = futuro.result()
+                    ampliado, renglon = futuro.result()
                 except Exception:  # noqa: BLE001 - se vota con las dos que hay
                     logger.warning("no se pudo leer ampliado el nombre de un acta", exc_info=True)
-                    ampliado = None
-                nombre, duda = nombre_de_tres_lecturas(arriba, del_texto, ampliado, conocidas)
-                if nombre:
-                    lectura.acta = replace(lectura.acta, nombre=nombre)
-                lectura.nombre_dudoso = False
-                if duda:
-                    lectura.razonado.append(duda)
+                    ampliado, renglon = None, ""
+                voto = voto_de_tres_lecturas(arriba, del_texto, ampliado, conocidas)
+                if voto.nombre:
+                    lectura.acta = replace(lectura.acta, nombre=voto.nombre)
+                # Este voto decide el nombre: lo que deja en empate va a la
+                # Revisión con las tres lecturas -- también al juez que mira la
+                # franja --, no sólo a observaciones (2026-11-28).
+                lectura.nombre_dudoso = bool(voto.sin_confirmar)
+                lectura.palabras_sin_confirmar = voto.sin_confirmar
+                lectura.lecturas_del_manuscrito = voto.lecturas
+                if voto.duda:
+                    lectura.razonado.append(voto.duda)
+                # El renglón ya pagado dice también cuál preparatorio fue.
+                self._con_el_ordinal_del_renglon(lectura, renglon)
                 self._report(
                     ProgressEvent(
                         stage=Stage.VERIFYING,
@@ -2503,21 +2552,101 @@ class InventariarActa:
         ]
         for lectura in sin_fecha:
             self._control.check()
-            pagina = lectura.tramo.desde + (lectura.acta.pagina or 1) - 1
-            for banda, girar in ((Band(0.0, 0.05, 1.0, 0.25), False), (Band(0.0, 0.75, 1.0, 0.95), True)):
-                try:
-                    texto = self._relector_de_pago.read(_renglon(source, pagina, banda, DPI_DEL_RENGLON_DEL_NOMBRE, girar)).text or ""
-                except Exception:  # noqa: BLE001 - se queda sin fecha, y lo dice
-                    logger.warning("no se pudo leer ampliada la fecha de la página %s", pagina, exc_info=True)
-                    break
-                fecha = fecha_de_grado(texto)
-                if fecha is not None:
-                    lectura.acta = replace(lectura.acta, fecha=fecha)
-                    lectura.razonado.append(
-                        "la fecha se leyó en los renglones ampliados del acta (a página entera no se entendía): "
-                        "revísela en el papel"
-                    )
-                    break
+            fecha = self._fecha_ampliada(source, lectura)
+            if fecha is not None:
+                lectura.acta = replace(lectura.acta, fecha=fecha)
+                lectura.fecha_de_la_relectura = True
+                lectura.razonado.append(
+                    "la fecha se leyó en los renglones ampliados del acta (a página entera no se entendía): "
+                    "revísela en el papel"
+                )
+
+    def _fecha_ampliada(self, source: PageSource, lectura: _Lectura) -> date | None:
+        """La fecha del acta manuscrita leída en sus renglones ampliados; ``None`` si tampoco así se lee.
+
+        Arriba, y si ahí no está, abajo con la hoja girada (``RENGLONES_DE_LA_FECHA``):
+        una página pagada por renglón leído.
+        """
+        pagina = lectura.tramo.desde + (lectura.acta.pagina or 1) - 1
+        for banda, girar in RENGLONES_DE_LA_FECHA:
+            try:
+                texto = self._relector_de_pago.read(_renglon(source, pagina, banda, DPI_DEL_RENGLON_DEL_NOMBRE, girar)).text or ""
+            except Exception:  # noqa: BLE001 - se queda sin fecha, y lo dice
+                logger.warning("no se pudo leer ampliada la fecha de la página %s", pagina, exc_info=True)
+                return None
+            fecha = fecha_de_grado(texto)
+            if fecha is not None:
+                return fecha
+        return None
+
+    def _fechas_fuera_del_orden(self, source: PageSource, lecturas: list[_Lectura]) -> None:
+        """La fecha manuscrita que no casa con el orden del libro, releída ampliada: se cambia sólo si la relectura lo confirma.
+
+        La fecha que la IA leyó a página entera puede estar presente y mal: un
+        mes o un día cambiados -- el 21-08-1926 entre el 20 y el 25 de marzo de
+        1926 -- no los corregía nadie (``_los_examenes`` corrige sólo el año a
+        dos o más de las vecinas). Si cae fuera de las de su anterior y su
+        siguiente (``fecha_fuera_del_orden``), se leen ampliados sus renglones,
+        como ``_fechas_manuscritas``: una página pagada por acta así.
+
+        * Si la relectura lee otra fecha y ésa casa con el libro, se cambia, y
+          se dice.
+        * Si no -- lee la misma, otra que tampoco casa, o nada --, la fecha se
+          deja como se leyó y va a la Revisión (``FECHA_FUERA_DEL_ORDEN`` en
+          observaciones): el libro puede ir de verdad fuera de orden, y el
+          mismo motor sobre otro recorte no es una segunda opinión.
+        """
+        if not self._manuscrito or self._relector_de_pago is None:
+            return
+        posiciones = [
+            indice
+            for indice, lectura in enumerate(lecturas)
+            if not lectura.tramo.ceremonia
+            and lectura.acta.rotulo == ROTULO_DE_GRADO
+            and lectura.del_libro is None
+            and not lectura.colectiva
+        ]
+        fechas = [lecturas[indice].acta.fecha for indice in posiciones]
+        fuera = [
+            (orden, *_vecinas_con_fecha(fechas, orden))
+            for orden in range(len(fechas))
+            if fecha_fuera_del_orden(fechas[orden], *_vecinas_con_fecha(fechas, orden))
+        ]
+        for hechas, (orden, anterior, siguiente) in enumerate(fuera, start=1):
+            self._control.check()
+            lectura = lecturas[posiciones[orden]]
+            leida = lectura.acta.fecha
+            # La que ya salió de los renglones ampliados no se paga otra vez: diría lo mismo.
+            releida = leida if lectura.fecha_de_la_relectura else self._fecha_ampliada(source, lectura)
+            entre = f"entre el {anterior:%d-%m-%Y} y el {siguiente:%d-%m-%Y} de las actas vecinas"
+            if releida is not None and releida != leida and casa_con_el_orden(releida, anterior, siguiente):
+                lectura.acta = replace(lectura.acta, fecha=releida)
+                lectura.fecha_de_la_relectura = True
+                lectura.razonado.append(
+                    f"la fecha: a página entera se leyó {leida:%d-%m-%Y}, que no casa con el orden del libro "
+                    f"({entre}); la relectura ampliada de sus renglones lee {releida:%d-%m-%Y}, que sí casa, "
+                    "y se dejó ésa"
+                )
+            else:
+                dijo = (
+                    "no la leyó"
+                    if releida is None
+                    else "leyó la misma"
+                    if releida == leida
+                    else f"leyó {releida:%d-%m-%Y}, que tampoco casa"
+                )
+                lectura.razonado.append(
+                    f"{FECHA_FUERA_DEL_ORDEN}: se leyó {leida:%d-%m-%Y} {entre}, y la relectura ampliada {dijo}; "
+                    "se dejó como se leyó: revísela en el papel"
+                )
+            self._report(
+                ProgressEvent(
+                    stage=Stage.VERIFYING,
+                    done=hechas,
+                    total=len(fuera),
+                    detail=f"releyendo {len(fuera)} fecha(s) que no casan con el orden del libro",
+                )
+            )
 
     def _releer_los_nombres_dudosos(self, source: PageSource, lecturas: list[_Lectura]) -> None:
         """El nombre en que el OCR y la IA no coinciden, releído en su franja ampliada y votado.
@@ -2558,30 +2687,42 @@ class InventariarActa:
                 )
                 lectura.nombre_dudoso = True
                 continue
-            votado, duda = nombre_de_tres_lecturas(None, acta.nombre, ampliado, conocidas)
-            votado = nombre_limpio(votado, acta.titulo, conocidas) if votado else None
+            voto = voto_de_tres_lecturas(None, acta.nombre, ampliado, conocidas)
+            votado = nombre_limpio(voto.nombre, acta.titulo, conocidas) if voto.nombre else None
             if votado and clave(votado) != clave(acta.nombre):
                 lectura.razonado.append(
                     f"el nombre: la página dio «{acta.nombre}» y su franja ampliada «{ampliado}»; se votó «{votado}»"
                 )
                 lectura.acta = replace(acta, nombre=votado)
-            if duda:
-                lectura.razonado.append(duda)
+            if voto.duda:
+                lectura.razonado.append(voto.duda)
+                # Lo que el voto no confirma va de verdad a la Revisión, con las
+                # dos lecturas: hasta el 2026-11-28 sólo lo decía la nota.
+                lectura.nombre_dudoso = True
+                lectura.palabras_sin_confirmar = voto.sin_confirmar
+                lectura.lecturas_del_manuscrito = voto.lecturas
 
-    def _revisar_los_nombres(self, source: PageSource, lecturas: list[_Lectura]) -> None:
+    def _revisar_los_nombres(self, source: PageSource, lecturas: list[_Lectura], paginas: Sequence[str] = ()) -> None:
         """El nombre de cada graduado, con el revisor de nombres común a todas las habilidades.
 
         El operador, 2026-11-17: «centralizarlas y conectarlas a todas las
         habilidades». El voto ya lo hizo el acta (``consenso``, con sus pesos y
         sus relecturas): el revisor común lo recibe votado y pone lo demás. La
         IA mira la franja del graduado -- del 20 al 70 % de su hoja, donde va
-        «al estudiante … portador» -- con todas sus lecturas y los candidatos
-        del padrón al lado, a todos los graduados, y sólo se acepta una
-        corrección de letras o una elección entre lecturas. Lo que no se
-        confirma va a la cola de Revisión, que hasta hoy no recibía las dudas
-        del nombre del acta, sólo sus observaciones.
+        «al estudiante … portador»; en el examen manuscrito, del 0 al 40 %, con
+        el nombre de arriba y «del alumno …» (2026-11-28) -- con todas sus
+        lecturas y los candidatos del padrón al lado, a todos los graduados, y
+        sólo se acepta una corrección de letras o una elección entre lecturas.
+        Lo que no se confirma va a la cola de Revisión, que hasta hoy no recibía
+        las dudas del nombre del acta, sólo sus observaciones.
+
+        Los candidatos salen también del padrón del propio libro (2026-11-28,
+        ``personas_del_libro``): su lista impresa, sus actas colectivas y los
+        graduados de sus actas ya confirmados. Y lo que el operador ya dio para
+        una cédula manda, como en las demás habilidades.
         """
         from ..domain.historia_medicina import NombreVotado
+        from ..domain.padron import IndiceDelPadron
         from .revisor_de_nombres import A_REVISION, PorRevisar, revisar_los_nombres
 
         graduados = [
@@ -2595,26 +2736,38 @@ class InventariarActa:
         colectivas = [(indice, lectura) for indice, lectura in enumerate(lecturas) if lectura.colectiva and lectura.graduados]
         if not graduados and not colectivas:
             return
-        conocidas = nombres_conocidos() | (self._padron.palabras if self._padron is not None else frozenset())
+        # El padrón de la Universidad y el del propio libro (2026-11-28).
+        padron = IndiceDelPadron([*getattr(self._padron, "personas", []), *personas_del_libro(lecturas, paginas)])
+        conocidas = nombres_conocidos() | padron.palabras
         personas = []
         for indice, lectura in graduados:
             acta = lectura.acta
             pagina = lectura.tramo.desde + (acta.pagina or 1) - 1
             lecturas_del_nombre = [
                 acta.nombre,
+                # Del manuscrito, sus tres lecturas -- arriba, en el texto,
+                # ampliada --: el juez las ve todas (2026-11-28).
+                *lectura.lecturas_del_manuscrito,
                 lectura.nombre_leido,
                 *(zona_del_nombre(texto, titulo=acta.titulo, conocidas=conocidas) for texto, _peso in lectura.textos),
             ]
-            # Lo que el voto del acta no confirmó, palabra por palabra.
-            sin_confirmar = tuple(palabras_de(acta.nombre)) if lectura.nombre_dudoso else ()
+            # Lo que el voto del acta no confirmó, palabra por palabra: del
+            # manuscrito, las que quedaron en empate entre sus tres lecturas.
+            sin_confirmar = (
+                (lectura.palabras_sin_confirmar or tuple(palabras_de(acta.nombre))) if lectura.nombre_dudoso else ()
+            )
+            # El examen manuscrito lleva el nombre arriba y en «del alumno …»:
+            # el juez mira del 0 al 40 % de la hoja, no la franja del graduado.
+            franja = FRANJA_DEL_EXAMEN if acta.examen is not None else FRANJA_DEL_GRADUADO
             personas.append(
                 PorRevisar(
                     indice,
                     [nombre for nombre in lecturas_del_nombre if nombre],
                     cedula=acta.cedula,
-                    imagen=(lambda pagina=pagina: self._franja_para_mirar(source, pagina)),
+                    imagen=(lambda pagina=pagina, franja=franja: self._franja_para_mirar(source, pagina, franja)),
                     pagina=pagina,
                     votado=NombreVotado(acta.nombre, lectura.nombre_leido or acta.nombre, sin_confirmar),
+                    origen=en_el_libro(indice),
                 )
             )
         # Las actas colectivas: cada graduado de su lista, mirado en la hoja del
@@ -2631,6 +2784,7 @@ class InventariarActa:
                         cedula=graduado.cedula,
                         imagen=(lambda pagina=pagina: self._hoja_para_mirar(source, pagina)),
                         pagina=pagina,
+                        origen=en_el_libro((indice, graduado.orden)),
                     )
                 )
         if not personas:
@@ -2639,7 +2793,7 @@ class InventariarActa:
             ProgressEvent(stage=Stage.VERIFYING, detail=f"asegurando el nombre de {len(personas)} graduado(s)")
         )
         revisados = revisar_los_nombres(
-            personas, conocidas=conocidas, padron=self._padron, juez=self._juez_del_nombre, control=self._control,
+            personas, conocidas=conocidas, padron=padron, juez=self._juez_del_nombre, control=self._control,
         )
         for de_quien, revisado in revisados.items():
             if isinstance(de_quien, tuple):
@@ -2702,15 +2856,19 @@ class InventariarActa:
             logger.debug("no se pudo recortar la hoja %s del acta colectiva", pagina, exc_info=True)
             return None
 
-    def _franja_para_mirar(self, source: PageSource, pagina: int) -> bytes | None:
-        """La franja del graduado -- del 20 al 70 % de su hoja --, en JPEG, para la IA que mira el nombre."""
+    def _franja_para_mirar(self, source: PageSource, pagina: int, franja: Band = FRANJA_DEL_GRADUADO) -> bytes | None:
+        """La franja de la hoja donde está el nombre, en JPEG, para la IA que lo mira.
+
+        La del graduado -- del 20 al 70 % --, o la que se le pida: la del examen
+        manuscrito, del 0 al 40 % (``FRANJA_DEL_EXAMEN``).
+        """
         if self._juez_del_nombre is None:
             return None
         try:
-            return source.render(pagina, Band(0.0, 0.2, 1.0, 0.7), DPI_DE_LA_FRANJA_PARA_MIRAR, formato="jpeg")
+            return source.render(pagina, franja, DPI_DE_LA_FRANJA_PARA_MIRAR, formato="jpeg")
         except TypeError:
             # Una fuente que no sabe de formatos: el PNG de siempre.
-            return source.render(pagina, Band(0.0, 0.2, 1.0, 0.7), DPI_DE_LA_FRANJA_PARA_MIRAR)
+            return source.render(pagina, franja, DPI_DE_LA_FRANJA_PARA_MIRAR)
         except Exception:  # noqa: BLE001 - sin imagen, el nombre queda votado
             logger.debug("no se pudo recortar la franja del graduado de la página %s", pagina, exc_info=True)
             return None
@@ -2737,22 +2895,58 @@ class InventariarActa:
             return leido
         return None
 
-    def _renglon_del_nombre(self, source: PageSource, lectura: _Lectura, referencia: str) -> str | None:
-        """El nombre del renglón de arriba del acta, recortado, ampliado y leído por la IA.
+    def _renglon_del_nombre(self, source: PageSource, lectura: _Lectura, referencia: str) -> tuple[str | None, str]:
+        """El nombre del renglón de arriba del acta, recortado, ampliado y leído por la IA, y el texto de ese renglón.
 
         Arriba; y si ahí no está -- la hoja escaneada de cabeza --, abajo, con
-        la imagen girada. Vale si comparte alguna palabra con lo leído en la página.
+        la imagen girada. Vale si comparte alguna palabra con lo leído en la
+        página. El texto es el del renglón donde se encontró el nombre o, si no
+        se encontró, el de arriba: trae también «(5º Preparatorio)», que ya
+        está pagado (``_con_el_ordinal_del_renglon``, 2026-11-28).
         """
         from ..domain.acta_grado import _nombre_de_arriba
 
         pagina = lectura.tramo.desde + (lectura.acta.pagina or 1) - 1
         palabras = set(referencia.split())
+        textos: list[str] = []
         for banda, girar in ((Band(0.1, 0.0, 0.9, 0.1), False), (Band(0.1, 0.9, 0.9, 1.0), True)):
             imagen = _renglon(source, pagina, banda, DPI_DEL_RENGLON_DEL_NOMBRE, girar)
-            leido = _nombre_de_arriba(self._relector_de_pago.read(imagen).text or "")
+            texto = self._relector_de_pago.read(imagen).text or ""
+            textos.append(texto)
+            leido = _nombre_de_arriba(texto)
             if leido and palabras & set(leido.split()):
-                return leido
-        return None
+                return leido, texto
+        return None, textos[0] if textos else ""
+
+    @staticmethod
+    def _con_el_ordinal_del_renglon(lectura: _Lectura, renglon: str) -> None:
+        """El preparatorio que no dice cuál, con el ordinal del renglón de arriba ya pagado.
+
+        «(5º Preparatorio)» va arriba, junto al nombre, y a página entera la IA
+        a veces no lo lee: quince actas de la 3362 quedaban sin decir cuál
+        preparatorio (2026-11-04). El renglón ampliado que se pagó para el
+        nombre lo trae (``ordinal_del_renglon``). Sólo en el examen que es
+        preparatorio o que no dice cuál; el final y el que ya dice cuál, no.
+        """
+        acta = lectura.acta
+        if acta.examen not in (EXAMEN_PREPARATORIO, EXAMEN_SIN_DECIR) or dice_cual_preparatorio(acta.titulo):
+            return
+        titulo = ordinal_del_renglon(renglon)
+        if titulo is None:
+            return
+        # Las dudas del título leído se van con él, como en ``_los_examenes``.
+        viejas, nuevas = dudas_de(acta.nombre, acta.titulo), dudas_de(acta.nombre, titulo)
+        dudas = tuple(d for d in acta.dudas if d not in viejas or d in nuevas)
+        lectura.acta = replace(
+            acta,
+            examen=EXAMEN_PREPARATORIO,
+            titulo=titulo,
+            dudas=(*dudas, *(d for d in nuevas if d not in dudas)),
+        )
+        lectura.razonado.append(
+            f"cuál preparatorio: la página entera no lo dejaba leer; el renglón de arriba, leído ampliado, "
+            f"dice «{titulo}»"
+        )
 
     def _leer_el_libro_con_la_ia(
         self, source: PageSource, total: int, solo: Sequence[int] | None = None
@@ -3499,6 +3693,69 @@ def _palabras_del_libro(
     return del_libro
 
 
+#: De dónde sale una persona del padrón del propio libro (2026-11-28): la lista
+#: impresa de su ceremonia, o un acta del mismo libro que la nombra.
+DE_LA_LISTA_DEL_LIBRO = "lista del mismo libro"
+DE_UN_ACTA_DEL_LIBRO = "acta del mismo libro"
+
+
+def en_el_libro(clave: object) -> str:
+    """El documento con que va al padrón del libro la persona de la clave ``clave``: su propia lectura no es candidata de sí misma."""
+    return f"este libro · {clave}"
+
+
+def personas_del_libro(lecturas: Sequence[_Lectura], paginas: Sequence[str] = ()) -> list:
+    """Las personas que el propio libro nombra: el padrón del libro, candidatas del revisor de nombres.
+
+    El operador (2026-11-28) eligió que el agente aprenda también del padrón
+    por libro, como ya hacía el libro de calificaciones con la lista de su
+    promoción (``historias (worker)``). En un libro de actas de grado son:
+
+    * **la lista impresa de la ceremonia**, renglón a renglón: va a máquina y
+      sale limpia;
+    * **los graduados de cada acta colectiva**, con su cédula;
+    * **el graduado de cada acta cuyo nombre quedó confirmado**: el mismo
+      alumno aparece en varias actas del libro -- sus preparatorios, su grado
+      --, y la que se leyó bien enseña a la que no. La dudosa no entra.
+
+    Lo leído en el libro también pudo leerse mal: como todo lo que no es del
+    operador, sólo es candidato -- se le enseña a la IA que mira la hoja y
+    desempata el voto --; nunca corrige por su cuenta.
+    """
+    from ..domain.padron import Persona, cedula_de_persona, nombre_de_persona
+
+    personas = []
+    for indice, lectura in enumerate(lecturas):
+        if lectura.tramo.ceremonia:
+            for hoja in paginas[lectura.tramo.desde - 1 : lectura.tramo.hasta]:
+                for renglon in hoja.splitlines():
+                    if not renglon.strip() or renglon.upper() != renglon:
+                        continue
+                    nombre = nombre_de_persona(renglon)
+                    if nombre and all(parece_palabra_de_nombre(p) for p in nombre.split() if len(p) >= 3):
+                        personas.append(Persona(nombre, None, DE_LA_LISTA_DEL_LIBRO, en_el_libro("lista")))
+            continue
+        if lectura.acta.rotulo != ROTULO_DE_GRADO:
+            continue
+        if lectura.colectiva:
+            for graduado in lectura.graduados:
+                if nombre := nombre_de_persona(graduado.nombre):
+                    personas.append(
+                        Persona(
+                            nombre,
+                            cedula_de_persona(graduado.cedula),
+                            DE_UN_ACTA_DEL_LIBRO,
+                            en_el_libro((indice, graduado.orden)),
+                        )
+                    )
+            continue
+        if not lectura.nombre_dudoso and (nombre := nombre_de_persona(lectura.acta.nombre)):
+            personas.append(
+                Persona(nombre, cedula_de_persona(lectura.acta.cedula), DE_UN_ACTA_DEL_LIBRO, en_el_libro(indice))
+            )
+    return personas
+
+
 #: A cuánto se amplía la zona de la cédula para leerla otra vez.
 DPI_DE_LA_ZONA = 400
 #: Cuánto se toma por encima de «portador» y por debajo de «juramento»: la
@@ -3620,6 +3877,13 @@ def _fecha_suelta(fechas: Sequence[date | None], orden: int) -> bool:
     if leida is None or anterior is None or siguiente is None:
         return False
     return all(abs(vecina.year - leida.year) >= SALTO_DE_ANIO_DE_UN_EXAMEN for vecina in (anterior, siguiente))
+
+
+def _vecinas_con_fecha(fechas: Sequence[date | None], orden: int) -> tuple[date | None, date | None]:
+    """La fecha del acta anterior y la de la siguiente del libro, las más cercanas que la tienen."""
+    anterior = next((fecha for fecha in reversed(fechas[:orden]) if fecha is not None), None)
+    siguiente = next((fecha for fecha in fechas[orden + 1 :] if fecha is not None), None)
+    return anterior, siguiente
 
 
 def _con_el_anio_de_las_vecinas(leida: date, anterior: date, siguiente: date) -> date | None:

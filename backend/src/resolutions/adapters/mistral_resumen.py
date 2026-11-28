@@ -35,7 +35,9 @@ logger = logging.getLogger(__name__)
 ENDPOINT = "https://api.mistral.ai/v1/chat/completions"
 
 #: Con qué nombre aparece en el consumo del trabajo, aparte del OCR de pago:
-#: aquél cuenta páginas y éste tokens, y sumarlos no tendría sentido.
+#: aquél cuenta páginas y éste tokens, y sumarlos no tendría sentido. Es el del
+#: resumen del acta; cada otro papel del chat -- el juez del nombre, el lector
+#: del acta de grado… -- se anota con el suyo (``proveedor=``, 2026-11-28).
 PROVEEDOR = "mistral-resumen"
 
 #: Cortes con la petición sin mandar: urllib envuelve en ``URLError`` sólo lo
@@ -109,8 +111,13 @@ class MistralResumidor:
         instrucciones: str = INSTRUCCIONES,
         encabezado: str = "Texto del acta",
         antes_de_pedir: Callable[[], None] | None = None,
+        proveedor: str = PROVEEDOR,
     ) -> None:
         self._api_key = api_key
+        #: Con qué nombre se anota en el consumo: el papel que hace este chat
+        #: -- «mistral-juez-del-nombre», «mistral-acta-de-grado» --. Todo como
+        #: «mistral-resumen» no dejaba saber qué papel gastaba (2026-11-28).
+        self._proveedor = proveedor
         #: El control del trabajo: ``Cancelled`` si el operador lo detuvo. Se
         #: pregunta antes de cada petición de pago (2026-11-09).
         self._antes_de_pedir = antes_de_pedir
@@ -146,6 +153,12 @@ class MistralResumidor:
         )
         if (guardado := cache_de_lecturas.leer(llave)) is not None:
             return guardado
+        # Pasado el tope de tokens de chat del trabajo no se pregunta más: lo
+        # guardado sí se da, porque no se paga (2026-11-28).
+        if self._consumo is not None and self._consumo.sin_cupo_de_chat(self._proveedor):
+            raise ResumenNoDisponible(
+                f"se alcanzó el tope de {self._consumo.tope_de_tokens_de_chat} tokens de chat de este trabajo"
+            )
         respuesta = self._resumir_sin_cache(texto, imagen)
         cache_de_lecturas.guardar(llave, respuesta)
         return respuesta
@@ -186,7 +199,7 @@ class MistralResumidor:
                 if error.code == 429 or error.code >= 500:
                     if intento < self._config.reintentos:
                         if self._consumo is not None:
-                            self._consumo.rechazo(PROVEEDOR)
+                            self._consumo.rechazo(self._proveedor)
                         self._esperar(self._espera(intento))
                         continue
                     self._fallo()
@@ -229,7 +242,7 @@ class MistralResumidor:
                     continue
                 raise self._sin_respuesta(error, intento + 1) from error
 
-            anotar_uso_json(self._consumo, PROVEEDOR, payload)
+            anotar_uso_json(self._consumo, self._proveedor, payload)
             resumen = sin_cortes(_texto_de(payload).strip(), cortado=_cortado(payload))
             if not resumen:
                 raise ResumenNoDisponible("Mistral devolvió un resumen vacío")
@@ -263,7 +276,7 @@ class MistralResumidor:
 
     def _fallo(self) -> None:
         if self._consumo is not None:
-            self._consumo.fallo(PROVEEDOR)
+            self._consumo.fallo(self._proveedor)
 
     def _sin_respuesta(self, error: BaseException, intentos: int) -> ResumenNoDisponible:
         """El fallo, ya contado, de un corte que no se repite más.

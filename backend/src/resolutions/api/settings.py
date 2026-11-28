@@ -190,6 +190,17 @@ class Settings:
     #: -- sólo que nombrados por su folio o su orden en vez de por su cédula.
     tope_paginas_ocr: int | None = None
 
+    #: Cuántos tokens de chat -- de entrada y de salida, de todos los chats --
+    #: como máximo puede gastar **un trabajo** (2026-11-28).
+    #:
+    #: ``None`` es sin tope, como el de páginas, que es lo que había. El OCR de
+    #: pago tenía su tope y los chats no: el juez del nombre, el lector del acta
+    #: de grado, el del sello… pagan por token y un libro de cientos de actas
+    #: los llama cientos de veces. Pasado el tope no se pregunta más a ningún
+    #: chat del resumidor de Mistral, lo que dependía de ellos queda como lo
+    #: leyó el OCR y el informe lo avisa (``application/consumo.py``).
+    tope_tokens_de_chat: int | None = None
+
     #: Uploads are streamed to disk in chunks and never held in memory, so this
     #: bounds disk use rather than RAM. Four gigabytes covers a full archive box
     #: scanned at 300 dpi; set it higher when the scanner disagrees.
@@ -222,6 +233,11 @@ class Settings:
     #: (2026-11-23): el operador los audita y los cambia aunque el bot se haya
     #: reiniciado.
     re_por_revisar_dir: Path = DEFAULT_ROOT / "re-por-revisar"
+    #: La memoria de lecturas del agente que aprende (2026-11-28): cada dato que
+    #: el operador corrige o confirma, con lo que se había leído y su recorte.
+    #: Junto al padrón y por lo mismo: tiene que sobrevivir a reiniciar y a
+    #: borrar las salidas.
+    memoria_de_lecturas_path: Path = DEFAULT_ROOT / "aprendizaje.sqlite3"
 
     #: La plantilla oficial del FUID. Vacío significa la que viaja con el
     #: programa; se pone una ruta cuando la Universidad publique otra versión
@@ -284,6 +300,7 @@ class Settings:
             mistral_api_key=os.environ.get("MISTRAL_API_KEY") or None,
             precio_ocr_por_pagina=_float_opcional("RESOLUTIONS_PRECIO_OCR_POR_PAGINA"),
             tope_paginas_ocr=_int_opcional("RESOLUTIONS_TOPE_PAGINAS_OCR"),
+            tope_tokens_de_chat=_int_opcional("RESOLUTIONS_TOPE_TOKENS_DE_CHAT"),
             max_upload_bytes=_int("RESOLUTIONS_MAX_UPLOAD_BYTES", 4 * 1024 * 1024 * 1024),
             ledger_path=Path(
                 os.environ.get("RESOLUTIONS_LEDGER", DEFAULT_ROOT / "inventory.jsonl")
@@ -296,6 +313,9 @@ class Settings:
                 os.environ.get("RESOLUTIONS_NOMBRES_POR_REVISAR", DEFAULT_ROOT / "nombres-por-revisar")
             ),
             re_por_revisar_dir=Path(os.environ.get("RESOLUTIONS_RE_POR_REVISAR", DEFAULT_ROOT / "re-por-revisar")),
+            memoria_de_lecturas_path=Path(
+                os.environ.get("RESOLUTIONS_MEMORIA_DE_LECTURAS", DEFAULT_ROOT / "aprendizaje.sqlite3")
+            ),
             sweep_seconds=_float("RESOLUTIONS_SWEEP_SECONDS", 30.0),
             fuid_template=os.environ.get("RESOLUTIONS_FUID_TEMPLATE") or None,
             fuid_caja=os.environ.get("RESOLUTIONS_FUID_CAJA", ""),
@@ -312,6 +332,7 @@ class Settings:
         self.padron_path.parent.mkdir(parents=True, exist_ok=True)
         self.nombres_por_revisar_dir.mkdir(parents=True, exist_ok=True)
         self.re_por_revisar_dir.mkdir(parents=True, exist_ok=True)
+        self.memoria_de_lecturas_path.parent.mkdir(parents=True, exist_ok=True)
 
     def as_worker_payload(self) -> dict[str, object]:
         """Only what a worker process needs, and nothing that cannot be pickled."""
@@ -326,6 +347,7 @@ class Settings:
             "mistral_api_key": self.mistral_api_key,
             "precio_ocr_por_pagina": self.precio_ocr_por_pagina,
             "tope_paginas_ocr": self.tope_paginas_ocr,
+            "tope_tokens_de_chat": self.tope_tokens_de_chat,
             "fuid_template": self.fuid_template,
             "fuid_caja": self.fuid_caja,
             "fuid_otro": self.fuid_otro,

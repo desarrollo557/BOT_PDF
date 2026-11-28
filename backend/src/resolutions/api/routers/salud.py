@@ -20,7 +20,7 @@ router = APIRouter()
 #: running across an update answers 404 to every new route and 405 to every new
 #: method -- which reads as a broken request rather than as a stale service.
 #: The screen compares this against what it was built for and says so plainly.
-API_REVISION = 28
+API_REVISION = 29
 
 #: What this revision can do, so the screen can name what is missing rather than
 #: only that something is.
@@ -124,6 +124,13 @@ API_FEATURES = (
     # también contra lo declarado y a mitad de corrida, con el aviso y
     # ``reconocimiento.declarado`` en su informe (2026-11-27).
     "clasificador-por-pdf",
+    # La Revisión por campo del agente que aprende (2026-11-28): los datos
+    # dudosos de cada trabajo -- nombre, cédula, fecha, número del acta, folio
+    # y RE -- con su recorte, y confirmarlos o corregirlos uno a uno
+    # (GET /api/jobs/{id}/datos-por-revisar, GET …/datos/{n}/{campo}/recorte.jpg,
+    # PUT …/datos/{n}/{campo} y GET /api/datos-por-revisar). Lo que el operador
+    # dice queda en la memoria de lecturas. La pantalla exige la revisión 29.
+    "datos-por-revisar",
 )
 
 @router.get("/api/health")

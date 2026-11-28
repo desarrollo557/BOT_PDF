@@ -53,6 +53,10 @@ class Persona:
     #: El documento donde se leyó o se corrigió, para quien quiera comprobarlo.
     documento: str | None = None
     fecha: str | None = None
+    #: Lo que se había leído cuando el operador lo corrigió (2026-11-28): de ahí
+    #: aprende el agente qué letras confunde cada mano. Las líneas de antes no
+    #: lo traen y se leen igual.
+    leido: str | None = None
 
     @property
     def del_operador(self) -> bool:
@@ -75,6 +79,7 @@ class Persona:
             fuente=str(datos.get("fuente") or ""),
             documento=str(datos["documento"]) if datos.get("documento") else None,
             fecha=str(datos["fecha"]) if datos.get("fecha") else None,
+            leido=(str(datos["leido"]).strip() or None) if datos.get("leido") else None,
         )
 
 
@@ -192,6 +197,22 @@ class IndiceDelPadron:
         if del_operador:
             return del_operador[-1]
         return suyas[-1] if len({persona.nombre for persona in suyas}) == 1 else None
+
+    def del_operador(self, cedula: str | None) -> Persona | None:
+        """La última persona que el operador corrigió o confirmó con esa cédula, se parezca o no a lo leído.
+
+        El operador, 2026-11-28: lo que él miró manda en todas las habilidades.
+        La letra a mano puede leerse tan mal que el nombre ya no se parece al
+        suyo («REARMEN SIGRIA» por CARMEN SOFIA), y entonces ``por_la_cedula``,
+        que exige el mismo estudiante, no lo encontraba: aquí basta la cédula.
+        Quien lo usa decide qué hacer si el nombre leído no se le parece
+        (``revision_de_nombres.decidir_el_nombre``).
+        """
+        cifras = cedula_de_persona(cedula)
+        if not cifras:
+            return None
+        suyas = [persona for persona in self._por_cedula.get(cifras, []) if persona.del_operador]
+        return suyas[-1] if suyas else None
 
     def parecidos(self, nombre: str | None, cuantos: int = CANDIDATOS_PARA_LA_IA) -> list[Persona]:
         """Las personas del padrón que pueden ser el mismo estudiante, de la más parecida a la menos.

@@ -21,6 +21,12 @@ De lo barato a lo caro:
 4. **Lo que ni así se confirma** va a Revisión con todas sus lecturas, donde lo
    mira una persona con la imagen delante.
 
+Antes que todo eso, **lo que el operador ya dio para esa cédula manda**, en
+todas las habilidades (2026-11-28; hasta entonces sólo en las historias): la
+persona del padrón que él corrigió o confirmó se reconoce por su cédula aunque
+lo leído no se le parezca, y a esa persona no se le relee ni se le pregunta a
+la IA -- no se paga lo que una persona ya miró --.
+
 Medido en las fichas de Enfermería (UPD3859718, 29 contra el papel): de 16 a 25
 nombres exactos.
 """
@@ -33,7 +39,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 
 from ..domain.historia_medicina import NombreVotado, nombre_por_consenso
-from ..domain.padron import IndiceDelPadron, para_la_ia
+from ..domain.padron import CANDIDATOS_PARA_LA_IA, IndiceDelPadron, para_la_ia
 from ..domain.revision_de_nombres import (
     A_REVISION,
     CONFIRMADO,
@@ -68,6 +74,10 @@ class PorRevisar:
     #: grado, con ``consenso``): el revisor no lo vuelve a votar ni lo relee, y
     #: pone lo demás -- la IA que mira, el padrón, la decisión, la cola --.
     votado: NombreVotado | None = None
+    #: De qué documento del padrón sale esta misma persona, si el padrón trae
+    #: lo leído en su propio libro (el padrón por libro, 2026-11-28): su propia
+    #: lectura no es candidata de sí misma.
+    origen: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,12 +145,16 @@ def revisar_los_nombres(
     votados = {
         clave: por_clave[clave].votado or nombre_por_consenso(lecturas[clave], conocidas) for clave in lecturas
     }
+    # Lo que el operador ya dio para esa cédula: manda, y no se paga otra mirada.
+    del_operador = _del_operador(personas, padron)
 
     # Lo que ya votó la habilidad no se vuelve a mirar aquí: lo hizo ella.
     dudosos = [
         clave
         for clave, votado in votados.items()
-        if por_clave[clave].votado is None and (votado.sin_confirmar or not votado.nombre)
+        if por_clave[clave].votado is None
+        and (votado.sin_confirmar or not votado.nombre)
+        and clave not in del_operador
     ]
     if dudosos and releer is not None:
         try:
@@ -158,21 +172,32 @@ def revisar_los_nombres(
     candidatos: dict[Hashable, list] = {}
     if padron is not None and len(padron):
         for clave, votado in votados.items():
-            suyos = padron.parecidos(votado.nombre)
-            cedula = por_clave[clave].cedula
-            if (misma := padron.por_la_cedula(votado.nombre, cedula)) is not None and misma not in suyos:
+            persona = por_clave[clave]
+            suyos = [
+                otra
+                for otra in padron.parecidos(votado.nombre, CANDIDATOS_PARA_LA_IA + 1)
+                if not (persona.origen and otra.documento == persona.origen)
+            ][:CANDIDATOS_PARA_LA_IA]
+            if (misma := padron.por_la_cedula(votado.nombre, persona.cedula)) is not None and misma not in suyos:
                 suyos = [misma, *suyos]
             if suyos:
                 candidatos[clave] = suyos
 
-    miradas = _mirar(personas, votados, lecturas, candidatos, juez, control, lectores, documento) if juez else {}
+    a_mirar = [persona for persona in personas if persona.clave not in del_operador]
+    miradas = _mirar(a_mirar, votados, lecturas, candidatos, juez, control, lectores, documento) if juez else {}
 
     revisados: dict[Hashable, NombreRevisado] = {}
     for clave, votado in votados.items():
         persona = por_clave[clave]
         suyas = lecturas[clave]
         corregida = None
-        if votado.nombre and clave not in miradas and votado.sin_confirmar and corrector is not None:
+        if (
+            votado.nombre
+            and clave not in miradas
+            and clave not in del_operador
+            and votado.sin_confirmar
+            and corrector is not None
+        ):
             todas = [votado.nombre, *[lectura for lectura in suyas if lectura != votado.nombre]]
             try:
                 respuesta = corrector.resumir("\n".join(f"- {lectura}" for lectura in todas if lectura))
@@ -189,6 +214,7 @@ def revisar_los_nombres(
             mirada=miradas.get(clave),
             candidatos=nombres_de_candidatos,
             corregida=corregida,
+            del_operador=del_operador.get(clave),
             a_revision=a_revision,
         )
         revisados[clave] = NombreRevisado(
@@ -204,6 +230,22 @@ def revisar_los_nombres(
             por_la_ia=decision.por_la_ia,
         )
     return revisados
+
+
+def _del_operador(personas: Sequence[PorRevisar], padron: IndiceDelPadron | None) -> dict[Hashable, str]:
+    """El nombre que el operador corrigió o confirmó para la cédula de cada persona, por su clave.
+
+    Por la cédula sola (``IndiceDelPadron.del_operador``): lo que una persona
+    miró en el papel manda aunque lo leído no se le parezca. Lo decide
+    ``decidir_el_nombre``, que lo deja a la vista si no se parece en nada.
+    """
+    if padron is None or not len(padron) or not hasattr(padron, "del_operador"):
+        return {}
+    suyos: dict[Hashable, str] = {}
+    for persona in personas:
+        if persona.cedula and (del_operador := padron.del_operador(persona.cedula)) is not None:
+            suyos[persona.clave] = del_operador.nombre
+    return suyos
 
 
 def zona_para_mirar(source, pagina: int, regla, *, dpi: int = 200) -> bytes | None:

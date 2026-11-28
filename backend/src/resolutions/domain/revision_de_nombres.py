@@ -23,7 +23,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from .historia_academica import plano
-from .historia_medicina import NombreVotado, corregir_con_la_ia, nombre_mirado
+from .historia_medicina import (
+    NombreVotado,
+    corregir_con_la_ia,
+    mismo_estudiante,
+    nombre_mirado,
+)
 
 #: Cómo está escrito el nombre: a mano, el OCR se equivoca igual en todas sus
 #: lecturas (CORTEZ en la página y en el renglón), y la IA tiene que mirarlos todos.
@@ -105,7 +110,10 @@ def decidir_el_nombre(
     """El nombre que queda y su estado, con lo que dijeron las lecturas, la IA y el padrón.
 
     * Lo que el operador ya dio para esa persona (``del_operador``) manda: lo
-      miró una persona.
+      miró una persona. Queda confirmado -- no vuelve a la Revisión -- si es
+      lo leído o el mismo estudiante leído con otras letras; si no se le parece
+      en nada (2026-11-28: se reconoce por la cédula), se pone igual, pero
+      como corregido: la Revisión lo enseña para un vistazo, sin cola.
     * Lo que la IA vio en el renglón (``mirada``) vale si es una corrección de
       letras de lo leído o de un candidato del padrón (``nombre_mirado``); si
       dice lo mismo, lo confirma. Sin imagen, lo que corrigió comparando las
@@ -118,8 +126,16 @@ def decidir_el_nombre(
     if not final:
         return Decision(SIN_DATO, None)
     if del_operador:
-        estado = CORREGIDO if del_operador != leido else CONFIRMADO
-        return Decision(estado, del_operador, motivo="el nombre que dio el operador para esa cédula")
+        motivo = "el nombre que dio el operador para esa cédula"
+        if dice_lo_mismo(del_operador, final) or dice_lo_mismo(del_operador, leido):
+            return Decision(CONFIRMADO, del_operador, motivo=motivo)
+        if mismo_estudiante(leido or final, del_operador):
+            return Decision(CONFIRMADO, del_operador, motivo=f"{motivo}; se leyó «{leido or final}»")
+        return Decision(
+            CORREGIDO,
+            del_operador,
+            motivo=f"{motivo}; se leyó «{leido or final}», que no se le parece: mírelo en el papel",
+        )
     por_la_ia = False
     if mirada is not None:
         todas = [final, *[lectura for lectura in lecturas if lectura and lectura != final], *candidatos]
