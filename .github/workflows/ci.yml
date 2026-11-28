@@ -30,6 +30,9 @@ jobs:
   backend:
     name: Backend (pytest)
     runs-on: ubuntu-latest
+    # Ninguna espera sin tope, tampoco aquí (2026-11-28): una prueba colgada
+    # dejó este trabajo dos horas sin decir nada. Dura 15 minutos.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -52,7 +55,9 @@ jobs:
           ruff check .
       - name: Pruebas
         working-directory: backend
-        run: pytest -q
+        # Una prueba que pasa de 5 minutos deja en el registro dónde está cada
+        # hilo: así se sabe qué se colgó sin tener que adivinarlo.
+        run: pytest -q -o faulthandler_timeout=300
 
   frontend:
     name: Front (check, pruebas, build)
