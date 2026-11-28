@@ -840,8 +840,9 @@ class TestElFuidDeLaCarpeta:
         # El FUID oficial, una fila por graduado y una por acta de consejo.
         fuid = load_workbook(del_fuid).active
         assert fuid["P1"].value == "CÓDIGO: FO-GD-008"
-        # Sin nombre leído, el acta: el mismo texto que su PDF, en mayúsculas (2026-11-05).
-        assert fuid["C14"].value == "ACTA DE GRADO NO. 1"
+        # Sin nombre leído, lo que identifica el acta: el mismo texto que su PDF, en
+        # mayúsculas (2026-11-05); su número, su fecha y, sin cédula, sus páginas (2026-11-28).
+        assert fuid["C14"].value == "ACTA NO. 1 - 17-12-2012 - PAGINAS 1-21"
         assert fuid["C15"].value == "ACTA DE CONSEJO DE FACULTAD - ORDINARIA - Sesionó el Consejo de Facultad."
 
     def test_sin_actas_no_hay_excel(self, corrida):

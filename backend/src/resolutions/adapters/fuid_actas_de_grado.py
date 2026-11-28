@@ -56,13 +56,13 @@ from pathlib import Path
 from ..application.fuid import FuidRow
 from ..application.inventory_document import template_for
 from ..domain.acta_grado import (
-    asunto_del_examen,
-    asunto_del_graduado,
+    asunto_del_acta_de_grado,
     es_acta_de_examen,
     es_encabezado_con_fila,
     es_encabezado_de_lista,
     fecha_de_la_lista,
     fechas_extremas_de_la_lista,
+    nombre_de_lo_que_no_es_un_graduado,
 )
 from ..domain.doctype import DocumentType
 from .fuid_inventory import FuidInventory
@@ -232,10 +232,11 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
         # mismo texto que su PDF. Desde, el número del acta si el papel lo trae
         # -- Odontología, «Acta No 132» -- y si no el folio del libro (la 3362
         # no lo trae); hasta, la cédula o N/A.
+        # Sin nombre leído a la perfección, lo que identifica el acta: «ACTA No.
+        # 38 - DOCTOR EN ODONTOLOGIA - 20-05-1953» (2026-11-28); el anulado lo
+        # dice al final, «… - ANULADA».
         numero = _leido(fila.get("numero"))
-        asunto = asunto_del_examen(
-            _leido(fila.get("nombre")), _leido(fila.get("titulo")), acta=acta, numero=numero, folio=inicial
-        )
+        asunto = asunto_del_acta_de_grado(fila)
         desde_hasta = (numero or (str(inicial) if _es_numero(inicial) else NO_LEIDO), cedula)
     elif acta.endswith(ANULADA):
         # El acta anulada no gradúa a nadie (UPD3859802, 2026-11-13): su fila
@@ -247,13 +248,9 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
     else:
         # El graduado (2026-11-05): el asunto es el nombre y la especialidad,
         # el mismo texto con que se llama su PDF; desde, el número del acta; y
-        # hasta, su cédula.
-        asunto = asunto_del_graduado(
-            _leido(fila.get("nombre")),
-            _leido(fila.get("titulo")),
-            acta=_leido(fila.get("acta")),
-            cedula=_leido(fila.get("cedula")),
-        )
+        # hasta, su cédula. Sin nombre leído a la perfección, lo que identifica
+        # el acta: su número, su título, su cédula y su fecha (2026-11-28).
+        asunto = asunto_del_acta_de_grado(fila)
         if fila.get("acta_colectiva"):
             # El acta colectiva va en un PDF con toda su promoción: la fila del
             # graduado empieza por el nombre de ese PDF (2026-11-13).
@@ -320,7 +317,9 @@ def _fila_de_lo_cosido(fila: Mapping[str, object], acta: str) -> FuidRow:
         consecutivos = (NO_LEIDO, _leido(fila.get("cedula")) or NO_LEIDO)
     return FuidRow(
         orden=0,
-        asunto=_asunto_como_su_pdf(acta, nombre_del_pdf(fila)),
+        # Sin su PDF, el mismo nombre que le daría la división: el título, y si
+        # no la distingue -- «LISTA DE ALUMNOS» a secas --, sus páginas (2026-11-28).
+        asunto=nombre_del_pdf(fila) or nombre_de_lo_que_no_es_un_graduado(fila),
         codigo_trd="",
         consecutivo_inicial=consecutivos[0],
         consecutivo_final=consecutivos[1],
@@ -354,7 +353,8 @@ def fila_de_la_ceremonia(fila: Mapping[str, object]) -> FuidRow | None:
         return _fila_de_lo_cosido(fila, acta)
     if not acta.startswith("RESOLUCION"):
         return None
-    numero = re.search(r"\d{3,6}", acta)
+    # Con su BIS: «RESOLUCION 052 BIS» es la 052 BIS-1972 (2026-11-28).
+    numero = re.search(r"\d{3,6}(?: BIS\b)?", acta)
     fecha = _fecha_del_fuid(fila.get("fecha"))
     # El número completo, con su año, como en las resoluciones de la caja 3303:
     # «01633-2021» (el operador, 2026-11-12).

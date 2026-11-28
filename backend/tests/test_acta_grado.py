@@ -1402,8 +1402,9 @@ class TestElFuidDeLosExamenes:
             archivo="x.pdf", acta="ACTA DE EXAMEN FINAL DE GRADO", fecha="N/A", folio_inicial=12, folio_final=12,
             folios=1, resumen="N/A", tipo="ACTA DE GRADO", numero="",
         )
-        # Sin nombre legible, el examen con su folio: nunca un nombre genérico.
-        assert nombre_de_la_sesion(sin_nombre) == "ACTA DE EXAMEN FINAL DE GRADO FOLIO 12"
+        # Sin nombre legible, el acta con su folio: nunca un nombre genérico. Desde
+        # el 2026-11-28, «ACTA FOLIO F - TITULO - fecha» (el identificador único).
+        assert nombre_de_la_sesion(sin_nombre) == "ACTA FOLIO 12"
 
     def test_el_acta_de_grado_va_con_su_numero_y_su_cedula(self):
         """Las de examen no cambian; la de grado (2026-11-05): número en desde, cédula en hasta."""

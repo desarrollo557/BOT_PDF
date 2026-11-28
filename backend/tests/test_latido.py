@@ -78,3 +78,35 @@ class TestElVigilanteLoCree:
         assert progreso.stage == "verifying"
         assert progreso.detail == "asegurando el nombre de 124 graduado(s)"
         assert progreso.stage_total == 124
+
+    def test_el_latido_que_dice_por_donde_va_mueve_el_contador(self):
+        """«425 de 425» media hora parecía parado (2026-11-28): el latido con avance cambia el texto y el contador."""
+        progreso = JobProgress()
+        progreso.apply({"stage": "verifying", "detail": "asegurando el nombre de 2294 graduado(s)", "done": 425, "total": 425})
+
+        progreso.apply({"stage": str(Stage.LATIDO), "detail": "asegurando el nombre: la IA mira el nombre de 732 de 2294",
+                        "done": 732, "total": 2294})
+
+        assert progreso.stage == "verifying"
+        assert progreso.detail == "asegurando el nombre: la IA mira el nombre de 732 de 2294"
+        assert (progreso.stage_done, progreso.stage_total) == (732, 2294)
+
+
+class TestElRevisorDiceComoVa:
+    def test_cuenta_las_miradas_hasta_el_total(self):
+        from resolutions.application.revisor_de_nombres import (
+            PorRevisar,
+            revisar_los_nombres,
+        )
+
+        class _Juez:
+            def resumir(self, texto, imagen=None):
+                return "PEDRO PEREZ GOMEZ"
+
+        personas = [PorRevisar(n, ["PEDRO PEREZ GOMEZ"], imagen=lambda: b"jpg") for n in range(7)]
+        avisos = []
+        revisar_los_nombres(personas, juez=_Juez(), avance=lambda que, hechos, total: avisos.append((que, hechos, total)))
+
+        assert avisos, "dice por dónde va"
+        assert avisos[-1] == ("la IA mira el nombre de", 7, 7)
+        assert all(total == 7 for _, _, total in avisos)

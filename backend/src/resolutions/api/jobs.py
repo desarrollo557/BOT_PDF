@@ -188,6 +188,19 @@ class JobProgress:
             self.stage_total = self.page_count
             return
 
+        if stage == "latido":
+            # El latido que dice por dónde va -- «la IA mira el nombre de 732 de
+            # 2294» -- cambia el texto y el contador de la etapa en curso, no la
+            # etapa: sin él la pantalla se quedaba en «425 de 425» media hora y
+            # parecía parada (2026-11-28). El latido mudo sólo cuenta como vida.
+            if event.get("detail"):
+                self.detail = str(event["detail"])
+            if event.get("done") is not None:
+                self.stage_done = int(event["done"])
+            if event.get("total") is not None:
+                self.stage_total = int(event["total"])
+            return
+
         if stage in STAGES_WITH_PROGRESS:
             hecho = event.get("done")
             total = event.get("total")

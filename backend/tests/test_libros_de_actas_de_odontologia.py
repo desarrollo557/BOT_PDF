@@ -40,6 +40,7 @@ from resolutions.domain.acta_grado import (
     clase_de_hoja,
     documento_de_una_persona,
     encabezado_de_la_ceremonia,
+    es_encabezado_con_fila,
     es_portada,
     examen_de_grado,
     leer_acta_de_grado,
@@ -126,7 +127,9 @@ class TestLaLista:
         assert [(t.desde, t.hasta, t.ceremonia) for t in reparto.tramos] == [
             (1, 1, True), (2, 3, True), (4, 4, False), (5, 5, False),
         ]
-        assert es_portada(PORTADA) and encabezado_de_la_ceremonia([PORTADA]) is None
+        # La portada se llama «PORTADA - <libro> - PAGINAS a-b» y sigue sin fila (2026-11-28).
+        assert es_portada(PORTADA) and encabezado_de_la_ceremonia([PORTADA]) == "PORTADA"
+        assert not es_encabezado_con_fila(encabezado_de_la_ceremonia([PORTADA]))
         lista = leer_acta_de_grado(paginas[1:3])
         assert lista.sesion == "LISTA DE ALUMNOS IX SEMESTRE DE ODONTOLOGIA - 1 PERIODO 1984"
         assert lista.fecha == date(1984, 1, 1)

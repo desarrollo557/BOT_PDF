@@ -563,3 +563,24 @@ ZABALETA
 ZAMBRANO
 ZAPATA
 ZULUAGA
+# Añadidos 2026-11-28: nombres y apellidos reales de las actas a máquina de Odontología
+# 1980-1999 que estaban a una letra de otro de la lista.
+SOLANO
+ROSALIA
+ALFARO
+ADELIS
+OCAMPO
+OVALLE
+BERNARDA
+VIVIAN
+ALONSO
+LORENZA
+DAMARIS
+ARQUEZ
+SIMANCA
+ATENCIA
+OSPINO
+PINEDO
+JULIETA
+RINALDO
+ESTELLA

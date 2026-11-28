@@ -34,8 +34,9 @@ nombres exactos.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable, Hashable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
 
 from ..domain.historia_medicina import NombreVotado, nombre_por_consenso
@@ -132,8 +133,13 @@ def revisar_los_nombres(
     control=None,
     lectores: int = LECTORES,
     documento: str = "",
+    avance: Callable[[str, int, int], None] | None = None,
 ) -> dict[Hashable, NombreRevisado]:
     """El nombre de cada persona, votado, vuelto a mirar si hace falta y mirado por la IA.
+
+    ``avance(que, hechos, total)`` dice por dónde va la IA que mira: con un
+    libro colectivo de 2294 graduados son media hora de preguntas, y la
+    pantalla mostraba «425 de 425» y parecía parada (2026-11-28).
 
     ``juez`` mira la imagen (``resumir(texto, imagen=)``); ``corrector`` compara
     lecturas en texto (``resumir(texto)``). ``releer`` es la otra mirada de la
@@ -184,7 +190,9 @@ def revisar_los_nombres(
                 candidatos[clave] = suyos
 
     a_mirar = [persona for persona in personas if persona.clave not in del_operador]
-    miradas = _mirar(a_mirar, votados, lecturas, candidatos, juez, control, lectores, documento) if juez else {}
+    miradas = (
+        _mirar(a_mirar, votados, lecturas, candidatos, juez, control, lectores, documento, avance=avance) if juez else {}
+    )
 
     revisados: dict[Hashable, NombreRevisado] = {}
     for clave, votado in votados.items():
@@ -300,16 +308,35 @@ def en_las_filas(filas: Sequence, revisados: Mapping[int, NombreRevisado]) -> li
         )
     return salida
 
-def _mirar(personas, votados, lecturas, candidatos, juez, control, lectores, documento) -> dict[Hashable, str]:
+#: Cada cuántos segundos se dice por dónde va la IA que mira los nombres.
+SEGUNDOS_ENTRE_AVISOS = 2.0
+
+
+def _mirar(
+    personas, votados, lecturas, candidatos, juez, control, lectores, documento, *, avance=None
+) -> dict[Hashable, str]:
     """Lo que contesta la IA de cada persona, mirando su renglón con sus lecturas y sus candidatos al lado.
 
     Las imágenes se recortan de a una, en este hilo: el documento no se lee
-    desde dos. Las preguntas van de a ``lectores``.
+    desde dos. Las preguntas van de a ``lectores``. Cada pocos segundos,
+    ``avance`` dice cuántas lleva de cuántas, desde este hilo.
     """
+    ultimo = [0.0]
+
+    def avisar(que: str, hechos: int, total: int) -> None:
+        ahora = time.monotonic()
+        if avance is None or (hechos < total and ahora - ultimo[0] < SEGUNDOS_ENTRE_AVISOS):
+            return
+        ultimo[0] = ahora
+        try:
+            avance(que, hechos, total)
+        except Exception:  # noqa: BLE001 - el aviso nunca rompe la revisión
+            logger.debug("no se pudo avisar del avance de los nombres de %s", documento, exc_info=True)
+
     imagenes: dict[Hashable, bytes] = {}
-    for persona in personas:
-        if not votados[persona.clave].nombre or persona.imagen is None:
-            continue
+    con_imagen = [persona for persona in personas if votados[persona.clave].nombre and persona.imagen is not None]
+    for hechas, persona in enumerate(con_imagen, start=1):
+        avisar("recortando el renglón de", hechas, len(con_imagen))
         if control is not None:
             control.check()
         try:
@@ -337,8 +364,13 @@ def _mirar(personas, votados, lecturas, candidatos, juez, control, lectores, doc
 
     if not imagenes:
         return {}
+    respuestas: dict[Hashable, str | None] = {}
     with ThreadPoolExecutor(max_workers=max(1, lectores)) as pool:
-        respuestas = dict(pool.map(preguntar, list(imagenes)))
+        pendientes = [pool.submit(preguntar, clave) for clave in imagenes]
+        for hechas, futuro in enumerate(as_completed(pendientes), start=1):
+            clave, respuesta = futuro.result()
+            respuestas[clave] = respuesta
+            avisar("la IA mira el nombre de", hechas, len(pendientes))
     return {clave: respuesta for clave, respuesta in respuestas.items() if respuesta}
 
 

@@ -136,12 +136,25 @@ def asegurar_los_nombres(
     que ya lleva sus dudas a la cola no lo pide.
     """
     from ...application.control import Cancelled
+    from ...application.progress import ProgressEvent, Stage
     from ...application.revisor_de_nombres import (
         anotar_en_el_informe,
         revisar_los_nombres,
     )
 
     juez, corrector = jueces_del_trabajo(taller, de_pago=de_pago)
+    progreso = getattr(taller, "progress", None)
+
+    def avance(que: str, hechos: int, total: int) -> None:
+        # Un latido que dice por dónde va la IA que mira los nombres, en la
+        # etapa en curso de cualquier habilidad (2026-11-28).
+        if progreso is not None:
+            progreso.emit(
+                ProgressEvent(
+                    stage=Stage.LATIDO, detail=f"asegurando el nombre: {que} {hechos} de {total}", done=hechos, total=total
+                )
+            )
+
     try:
         revisados = revisar_los_nombres(
             personas,
@@ -153,6 +166,7 @@ def asegurar_los_nombres(
             a_revision=a_revision,
             control=getattr(taller, "control", None),
             documento=documento,
+            avance=avance,
         )
     except Cancelled:
         raise

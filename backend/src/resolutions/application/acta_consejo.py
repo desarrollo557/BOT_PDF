@@ -86,7 +86,8 @@ from ..domain.acta_grado import (
     acta_sin_terminar,
     actas_de_grado_del_pdf,
     actas_del_libro_colectivo,
-    asunto_del_examen,
+    anulada_por_su_nota,
+    asunto_del_acta_de_grado,
     asunto_del_graduado,
     calificaciones_del_alumno,
     casa_con_el_orden,
@@ -101,6 +102,7 @@ from ..domain.acta_grado import (
     es_encabezado_con_fila,
     es_encabezado_de_lista,
     es_libro_de_actas_colectivas,
+    es_nombre_de_persona,
     es_un_titulo,
     estudiantes_declarados,
     fecha_de_grado,
@@ -115,8 +117,11 @@ from ..domain.acta_grado import (
     leer_acta_de_grado,
     mejor_lectura,
     necesita_zoom,
+    nombre_a_la_perfeccion,
+    nombre_de_lo_que_no_es_un_graduado,
     numero_en_el_encabezado,
     numero_y_rango,
+    numeros_de_la_serie,
     numeros_de_los_graduados,
     orden_del_libro,
     ordinal_del_renglon,
@@ -436,6 +441,13 @@ class FilaDeActa:
     #: Si la fila es el PDF entero (el libro manuscrito sin la IA): su archivo
     #: va sin páginas en el FUID.
     entero: bool = False
+    #: Si el nombre del graduado se leyó a la perfección: entonces nombra su PDF
+    #: y su asunto, «NOMBRE - TITULO». Si no -- el manuscrito que no se confirma,
+    #: lo que no es el nombre de una persona --, los nombra lo que identifica el
+    #: acta, «ACTA No. 38 - DOCTOR EN ODONTOLOGIA - 20-05-1953», y el nombre
+    #: leído queda en su columna (el operador, 2026-11-28). En los informes de
+    #: antes, el nombre manda.
+    nombre_seguro: bool = True
 
 
 @dataclass(slots=True)
@@ -612,34 +624,37 @@ def nombre_de_la_sesion(fila: FilaDeActa) -> str:
         # acta y su fecha, «ACTA DE GRADO 05408120 A 05408124 - 26-09-2008»
         # (el operador, 2026-11-12).
         partes = [fila.acta_colectiva, *([fila.fecha] if fila.fecha != NO_APLICA else [])]
+        if not re.search(r"\d", " ".join(str(parte) for parte in partes)):
+            # Sin número ni fecha, «ACTA DE GRADO» a secas no la distingue: sus
+            # páginas (el identificador único, 2026-11-28).
+            partes.append(f"PAGINAS {fila.pagina_inicial}-{fila.pagina_final}")
         return _NO_VALE_EN_UNA_CARPETA.sub("-", " - ".join(partes)).strip(" .")
-    if fila.tipo == TIPO_DE_GRADO and es_acta_de_examen(fila.acta):
-        # El examen, como cualquier persona: «NOMBRE - DOCTOR EN ODONTOLOGIA»,
-        # «NOMBRE - QUINTO PREPARATORIO» (el estándar único, 2026-11-27).
-        return asunto_del_examen(
-            _leido(fila.nombre), _leido(fila.titulo), acta=fila.acta, numero=_leido(fila.numero), folio=fila.folio_inicial
-        )
+    if fila.tipo == TIPO_DE_GRADO:
+        # El graduado y el examen, como cualquier persona: «MARTHA LUCIA
+        # HERRERA VILLAMIZAR - ESPECIALISTA EN …», «NOMBRE - DOCTOR EN
+        # ODONTOLOGIA», «NOMBRE - QUINTO PREPARATORIO». El mismo texto que su
+        # asunto en el FUID: lo pidió el operador el 2026-11-05, «que el nombre
+        # del PDF sea el mismo que vaya en el FUID», nombre y especialidad (el
+        # estándar único, 2026-11-27). Sin un nombre leído a la perfección, lo
+        # que identifica el acta -- su número, su título y su fecha, o su
+        # cédula, o el libro y sus páginas --; nunca un nombre genérico
+        # (2026-11-28, ``asunto_del_acta_de_grado``).
+        return asunto_del_acta_de_grado(_datos_de_la_fila(fila))
     if fila.tipo == _tipo_de_calificaciones():
         # La constancia de calificaciones de un alumno que no es de ningún
         # graduado del libro: «NOMBRE - ODONTOLOGIA» (2026-11-27).
-        return asunto_del_graduado(_leido(fila.nombre), _leido(fila.especialidad), acta=ROTULO_DE_CALIFICACIONES)
-    if fila.tipo == ROTULO_DE_CEREMONIA and es_encabezado_con_fila(fila.acta):
-        # La lista, la carta, la constancia: su título, el mismo de su fila del
-        # FUID, sin la fecha detrás (2026-11-27).
-        return _NO_VALE_EN_UNA_CARPETA.sub("-", fila.acta).strip(" .")
-    if fila.tipo == TIPO_DE_GRADO:
-        # El graduado: «MARTHA LUCIA HERRERA VILLAMIZAR - ESPECIALISTA EN
-        # GESTION DE LA CALIDAD…», el nombre como va en el acta y el título que
-        # se le otorga. El mismo texto que su asunto en el FUID: lo pidió el
-        # operador el 2026-11-05, «que el nombre del PDF sea el mismo que vaya
-        # en el FUID», nombre y especialidad. La cédula y el número del acta
-        # van en sus columnas del FUID, ya no en el nombre.
-        def leido(valor: str | None) -> str | None:
-            return valor if valor and valor != NO_APLICA else None
-
         return asunto_del_graduado(
-            leido(fila.nombre), leido(fila.titulo), acta=leido(fila.acta), cedula=leido(fila.cedula)
+            _leido(fila.nombre),
+            _leido(fila.especialidad),
+            acta=ROTULO_DE_CALIFICACIONES,
+            paginas=(fila.pagina_inicial, fila.pagina_final),
         )
+    if fila.tipo == ROTULO_DE_CEREMONIA:
+        # Lo que no es un graduado: la lista, la carta, la constancia, su
+        # título; la resolución, su número y lo que resuelve con su fecha; la
+        # portada, «PORTADA - <libro>»; y lo que no dice qué es, el libro y sus
+        # páginas. Nunca «CEREMONIA DE GRADO» sola (2026-11-28).
+        return nombre_de_lo_que_no_es_un_graduado(_datos_de_la_fila(fila))
     if fila.tipo == TIPO_DOCUMENTAL:
         # El acta de consejo se llama con lo que dice su fila del FUID: el
         # comienzo del asunto, el número de la columna D y la fecha de la F,
@@ -663,6 +678,23 @@ def nombre_de_la_sesion(fila: FilaDeActa) -> str:
 def _leido(valor: object) -> str | None:
     texto = str(valor or "").strip()
     return texto if texto and texto != NO_APLICA else None
+
+
+def _datos_de_la_fila(fila: FilaDeActa) -> dict[str, object]:
+    """Lo que el nombre de su PDF lee de una fila de grado: lo mismo que lee el FUID de su informe."""
+    return {
+        "archivo": fila.archivo,
+        "acta": fila.acta,
+        "nombre": fila.nombre,
+        "nombre_seguro": fila.nombre_seguro,
+        "titulo": fila.titulo,
+        "numero": fila.numero,
+        "cedula": fila.cedula,
+        "fecha": fila.fecha,
+        "folio_inicial": fila.folio_inicial,
+        "pagina_inicial": fila.pagina_inicial,
+        "pagina_final": fila.pagina_final,
+    }
 
 
 def _tipo_de_calificaciones() -> str:
@@ -951,6 +983,11 @@ class _Lectura:
     #: Si la fecha salió ya de los renglones ampliados (``_fechas_manuscritas``):
     #: releerla no diría nada nuevo.
     fecha_de_la_relectura: bool = False
+    #: Si quien miró la hoja confirmó el nombre: ``True`` si la IA que mira la
+    #: franja lo confirmó o lo corrigió, o si lo dio el operador; ``False`` si se
+    #: le preguntó y no lo confirmó; ``None`` si nadie lo miró. Decide si el
+    #: nombre del manuscrito nombra su PDF (``nombre_a_la_perfeccion``, 2026-11-28).
+    nombre_mirado: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1208,6 +1245,9 @@ class InventariarActa:
             if lectura.del_libro is not None:
                 continue  # el acta del libro colectivo ya trae su texto, cortado
             if lectura.acta.rotulo == ROTULO_DE_GRADO and not lectura.tramo.ceremonia:
+                # El acta que su vuelto anula: «El presente acta fue anulada por
+                # no ajustarse a las normas legales» (1952-1959, 2026-11-28).
+                lectura.anulada = anulada_por_su_nota([paginas[p - 1] for p in lectura.tramo.en_el_pdf])
                 hoja = lectura.tramo.desde + (lectura.acta.pagina or 1) - 1
                 if hoja in self._textos_de_la_ia:
                     # Ya la leyó la IA para repartir el libro: no se paga dos veces.
@@ -2448,7 +2488,7 @@ class InventariarActa:
             # En el libro colectivo el acta no repite el nombre arriba, y lo que
             # hay arriba de su hoja es la cola de la anterior: se lee de su
             # frase, sin pagar el renglón ampliado (UPD3859802, 2026-11-12).
-            arriba, del_texto = (None, None) if lectura.del_libro is not None else lecturas_del_nombre(lectura.texto_de_la_ia)
+            arriba, del_texto = (None, None) if lectura.del_libro is not None else lecturas_del_nombre(lectura.texto_de_la_ia, conocidas)
             if not (arriba or del_texto):
                 # El acta a mano de 1988-2012, que no repite el nombre arriba:
                 # «… a la estudiante NURY VARELA ESCUDERO, portadora de la
@@ -2792,8 +2832,19 @@ class InventariarActa:
         self._report(
             ProgressEvent(stage=Stage.VERIFYING, detail=f"asegurando el nombre de {len(personas)} graduado(s)")
         )
+        def avance(que: str, hechos: int, total: int) -> None:
+            # Por dónde va, para que la pantalla no se quede en «425 de 425»
+            # la media hora que tarda un libro colectivo (2026-11-28).
+            self._report(
+                ProgressEvent(
+                    stage=Stage.VERIFYING, detail=f"asegurando el nombre: {que} {hechos} de {total} graduado(s)",
+                    done=hechos, total=total,
+                )
+            )
+
         revisados = revisar_los_nombres(
             personas, conocidas=conocidas, padron=padron, juez=self._juez_del_nombre, control=self._control,
+            avance=avance,
         )
         for de_quien, revisado in revisados.items():
             if isinstance(de_quien, tuple):
@@ -2815,6 +2866,10 @@ class InventariarActa:
                 lectura.nombre_dudoso = False
                 lectura.razonado = [r for r in lectura.razonado if not r.startswith("nombre dudoso")]
             lectura.revision_del_nombre = revisado.detalle
+            if str(revisado.motivo or "").startswith("el nombre que dio el operador"):
+                lectura.nombre_mirado = True
+            elif revisado.preguntado_a_la_ia:
+                lectura.nombre_mirado = revisado.por_la_ia
             self._nombres_revisados[indice + 1] = revisado
 
     @staticmethod
@@ -3970,6 +4025,21 @@ def _los_examenes(lecturas: list[_Lectura]) -> None:
                     f"el título no se pudo leer; es el que confieren todas las actas finales del libro, "
                     f"{conferido}: revíselo en el papel"
                 )
+    # El número del examen de Odontología que la IA leyó mal -- «Acta No.
+    # 1520» por la 152, «Acta 49» por la 9 -- o no leyó, por la serie del
+    # libro: van de uno en uno (2026-11-28). Se dice.
+    leidos = [lecturas[indice].acta.numero for indice in posiciones]
+    for orden, corregido in enumerate(numeros_de_la_serie(leidos)):
+        if corregido is None:
+            continue
+        lectura = lecturas[posiciones[orden]]
+        leido = lectura.acta.numero
+        lectura.acta = replace(lectura.acta, numero=corregido)
+        lectura.razonado.append(
+            f"el número del acta se leyó «{leido}» y es el {corregido} de la serie del libro: revíselo en el papel"
+            if leido
+            else f"el número del acta no se leyó: es el {corregido} de la serie del libro; revíselo en el papel"
+        )
     fechas = [lecturas[indice].acta.fecha for indice in posiciones]
     sueltas = {orden for orden in range(len(fechas)) if _fecha_suelta(fechas, orden)}
     for orden in sorted(sueltas):
@@ -4015,6 +4085,11 @@ def _por_la_resolucion_de_la_ceremonia(lecturas: list[_Lectura]) -> None:
             continue
         acta = lectura.acta
         if acta.rotulo != ROTULO_DE_GRADO or acta.fecha is not None or de_la_ceremonia is None:
+            continue
+        if acta.examen is not None:
+            # El examen manuscrito no es de una ceremonia: la resolución de 1972
+            # que abre «ACTAS DE GRADO 1960-1965» le daba su fecha a los
+            # exámenes de 1961 a 1965 que no la dejaban leer (2026-11-28).
             continue
         lectura.acta = replace(acta, fecha=de_la_ceremonia)
         lectura.fecha_descartada = None
@@ -4410,6 +4485,9 @@ def _escrito_a_mano(paginas: Sequence[str]) -> bool:
     return impresas < len(paginas) * PARTE_IMPRESA_DE_UN_LIBRO_A_MAQUINA
 
 
+#: Lo que completa el título del libro y no es una cola del formulario:
+#: «ODONTOLOGO CIRUJANO», el del acta del Consejo Directivo de 1980.
+_COLA_DEL_TITULO = frozenset({"CIRUJANO", "CIRUJANA"})
 #: Desde cuántas actas el título que más se repite es el del libro, y qué
 #: parte de ellas tiene que llevarlo (2026-11-27: 723 de 1.101 ODONTOLOGO).
 ACTAS_PARA_EL_TITULO_DEL_LIBRO = 5
@@ -4449,8 +4527,11 @@ def _con_el_titulo_del_libro(filas: list[FilaDeActa]) -> list[FilaDeActa]:
         return not es_un_titulo(titulo) and parecido_de_la_letra(titulo, del_libro) >= PARECIDO_AL_TITULO_DEL_LIBRO
 
     def lo_lleva(titulo: str) -> bool:
-        # El del libro con una cola del formulario: «ODONTOLOGO DE FECHA».
-        return f" {del_libro} " in f" {titulo} "
+        # El del libro con una cola del formulario: «ODONTOLOGO DE FECHA». No
+        # el título más completo que confiere el acta del Consejo Directivo de
+        # 1980, «ODONTOLOGO CIRUJANO» (2026-11-28).
+        resto = f" {titulo} ".replace(f" {del_libro} ", " ").split()
+        return f" {del_libro} " in f" {titulo} " and not (resto and set(resto) <= _COLA_DEL_TITULO)
 
     con_titulo = [filas[indice].titulo for indice in de_grado if filas[indice].titulo]
     # Un libro de un solo título -- casi todas sus actas lo dicen, bien o mal
@@ -4619,13 +4700,45 @@ def _fila_de_grado(
         lecturas_de_la_hoja = [lectura.texto_de_la_ia or "", *(t for t, _ in sorted(lectura.textos, key=lambda x: -x[1]))]
         for texto in lecturas_de_la_hoja:
             hallado = nombre_limpio(leer_acta_de_grado([texto]).nombre, titulo_separado, nombres_conocidos()) if texto else None
+            # Del examen manuscrito, sólo el nombre de una persona: la lectura
+            # general toma el membrete, «SIDAD DE CARTAGENA» (2026-11-28).
+            if acta.examen is not None and not es_nombre_de_persona(hallado):
+                continue
             if hallado and len(hallado.split()) >= 2:
                 avisos.append(f"el nombre se tomó de otra lectura de la hoja («{hallado}»): revíselo en el papel")
                 nombre_separado = hallado
                 break
+    nombre = (
+        sin_el_relleno_del_renglon(nombre_limpio(nombre_separado, titulo_separado, nombres_conocidos()), nombres_conocidos())
+        or ""
+    )
+    seguro = True
+    if not ceremonia and nombre:
+        # El nombre nombra su PDF sólo si se leyó a la perfección (el operador,
+        # 2026-11-28: «cuando logres a la primera el nombre, adelante; pero
+        # cuando no, coloca el número de acta»). Si no, lo que identifica el
+        # acta, y el nombre leído queda en su columna y se dice.
+        seguro = nombre_a_la_perfeccion(
+            nombre,
+            nombres_conocidos(),
+            manuscrito=acta.examen is not None,
+            dudoso=lectura.nombre_dudoso,
+            lecturas=lectura.lecturas_del_manuscrito,
+            mirado=lectura.nombre_mirado,
+        )
+        if not seguro:
+            avisos.append(
+                f"el nombre leído «{nombre}» no es seguro: el PDF y el asunto llevan el número del acta; revíselo en el papel"
+            )
+    if lectura.anulada and not ceremonia and not lectura.colectiva:
+        # El acta que su vuelto anula (1952-1959, actas 129 a 140): su nombre lo
+        # dice al final, «… - ANULADA», como el de la colectiva (2026-11-28).
+        encabezado = f"{encabezado} {ANULADA}"
+        avisos.insert(0, f"acta anulada: {lectura.anulada}")
     return FilaDeActa(
         archivo=archivo,
         acta=encabezado,
+        nombre_seguro=seguro,
         fecha=acta.fecha.strftime("%d-%m-%Y") if acta.fecha else NO_APLICA,
         folio_inicial=lectura.folios.inicial if lectura.folios.inicial is not None else NO_APLICA,
         folio_final=lectura.folios.final if lectura.folios.final is not None else NO_APLICA,
@@ -4644,10 +4757,7 @@ def _fila_de_grado(
         # vocabulario (Odontología, 2026-11-12).
         # Sin la raya del formulario que el OCR leyó como letras detrás del
         # nombre: «ROCIO CRISTINA MENDOZA BALLESTAS EEMANNMEMNON» (2026-11-27).
-        nombre=sin_el_relleno_del_renglon(
-            nombre_limpio(nombre_separado, titulo_separado, nombres_conocidos()), nombres_conocidos()
-        )
-        or "",
+        nombre=nombre,
         titulo=titulo_limpio(titulo_del_vocabulario(titulo_separado)) or "",
         cedula=acta.cedula or "",
     )
