@@ -76,15 +76,24 @@ def test_la_cola_que_falla_se_vuelve_a_leer_desde_otro_hilo(monkeypatch):
     evento = object()
 
     class _RotaEnSuHilo:
+        """Rota en el primer hilo que la lee, sana en los demás.
+
+        Cada hilo se reconoce por un dato local suyo (``threading.local``), como
+        guarda su enlace el proxy del Manager, y no por ``get_ident``: en Linux
+        un hilo nuevo reutiliza el número del que acaba de terminar, y la prueba
+        lo tomaba por el roto y no terminaba nunca (la CI, 2026-11-28).
+        """
+
         def __init__(self):
-            self.rotos: set[int] = set()
+            self._del_hilo = threading.local()
+            self.rotos = 0
             self.entregados = 0
 
         def get(self):
-            hilo = threading.get_ident()
-            if not self.rotos:
-                self.rotos.add(hilo)
-            if hilo in self.rotos:
+            if not hasattr(self._del_hilo, "roto"):
+                self._del_hilo.roto = self.rotos == 0
+                self.rotos += int(self._del_hilo.roto)
+            if self._del_hilo.roto:
                 raise BrokenPipeError("el enlace de este hilo con el Manager se rompió")
             self.entregados += 1
             return evento if self.entregados == 1 else None
