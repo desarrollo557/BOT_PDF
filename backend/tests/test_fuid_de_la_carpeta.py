@@ -121,7 +121,10 @@ def test_cada_fuid_va_con_sus_pdf_y_el_general_las_junta_todas(corrida):
     assert de_las_resoluciones.oficina_productora.endswith("FACULTAD DE DERECHO Y CIENCIAS POLITICAS")
 
     de_las_actas = leer_fuid(run.destination / CARPETA / CAJA / f"{CAJA}__FUID.xlsx")
-    assert [fila[2] for fila in de_las_actas.filas] == ["ACTA DE CONSEJO DE FACULTAD - ORDINARIA"]
+    # Sin resumen, el asunto del acta de consejo es el nombre de su PDF, con su
+    # número y su fecha: «ACTA DE CONSEJO DE FACULTAD - ORDINARIA» sola es un
+    # nombre simple (ningún documento con nombre simple, 2026-11-28).
+    assert [fila[2] for fila in de_las_actas.filas] == ["ACTA DE CONSEJO DE FACULTAD - ORDINARIA - 02 - 22-01-2004"]
 
     runner._escribir_el_fuid_general(run, [], list(run.inventario_filas))
     general = run.destination / CARPETA / "00.FUID GENERAL.xlsx"
@@ -130,7 +133,7 @@ def test_cada_fuid_va_con_sus_pdf_y_el_general_las_junta_todas(corrida):
     assert planilla.oficina_productora.endswith("FACULTAD DE DERECHO Y CIENCIAS POLITICAS")
     assert [fila[0] for fila in planilla.filas] == ["1", "2", "3"]
     assert sorted(fila[2] for fila in planilla.filas) == [
-        "ACTA DE CONSEJO DE FACULTAD - ORDINARIA",
+        "ACTA DE CONSEJO DE FACULTAD - ORDINARIA - 02 - 22-01-2004",
         "RESOLUCION 00030 POR LA CUAL SE CONVOCA",
         "RESOLUCION 00031 POR LA CUAL SE CONVOCA",
     ]
@@ -309,7 +312,7 @@ def test_en_la_universidad_dos_tipos_en_una_carpeta_un_solo_fuid(corrida, tmp_pa
     assert excels == ["00.FUID GENERAL.xlsx", f"{CAJA}/{CAJA}__FUID.xlsx"]
     de_la_caja = leer_fuid(run.destination / CAJA / f"{CAJA}__FUID.xlsx")
     assert sorted(fila[2] for fila in de_la_caja.filas) == [
-        "ACTA DE CONSEJO DE FACULTAD - ORDINARIA",
+        "ACTA DE CONSEJO DE FACULTAD - ORDINARIA - 02 - 22-01-2004",
         "RESOLUCION 00030 POR LA CUAL SE CONVOCA",
         "RESOLUCION 00031 POR LA CUAL SE CONVOCA",
     ]
