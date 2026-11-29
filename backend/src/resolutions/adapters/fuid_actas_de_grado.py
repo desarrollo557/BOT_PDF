@@ -155,22 +155,14 @@ def _plano(texto: str) -> str:
     return " ".join(sin_tildes.upper().split())
 
 
-def con_su_acta(asunto: str, pdf: str | None) -> str:
-    """El asunto del graduado de un acta colectiva con el nombre del PDF de su acta delante.
+def _rango_de_la_colectiva(rotulo: str) -> str | None:
+    """El número del acta colectiva de su rótulo: «05410249 A 05410253», «03»; ``None`` si no lo tiene.
 
-    «ACTA DE GRADO NO. 01 - 27-11-1980 - CARMEN TERESA PEREZ BOHANQUEZ -
-    ENFERMERA»: el acta colectiva lleva a toda su promoción en un PDF, y la
-    fila de cada graduado no se encontraba en la carpeta por su nombre (el
-    operador, 2026-11-13: «busco los PDF con el nombre que está en el
-    inventario y no aparecen»). Eligió seguir con un PDF por acta y que la fila
-    empiece por el nombre de ese PDF. Si el PDF ya se llama como el asunto, o
-    el asunto es el comienzo del nombre del PDF, el asunto es el PDF.
+    Va en el asunto del graduado sólo si su nombre no se leyó: «ACTA No.
+    05410249 A 05410253 - ENFERMERA - cédula - fecha» (2026-11-28).
     """
-    if not pdf:
-        return asunto
-    if _plano(pdf) == _plano(asunto) or _plano(pdf).startswith(_plano(asunto)):
-        return pdf
-    return f"{pdf} - {asunto}"
+    numero = re.sub(r"^\s*ACTA DE GRADO\s*(?:No\.\s*)?", "", rotulo, flags=re.IGNORECASE).strip()
+    return None if not numero or numero.upper().startswith("SIN NUMERO") else numero
 
 
 #: El número tras «No.» en el encabezado del acta: «ACTA DE GRADO No. 01/05».
@@ -257,11 +249,16 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
         # el mismo texto con que se llama su PDF; desde, el número del acta; y
         # hasta, su cédula. Sin nombre leído a la perfección, lo que identifica
         # el acta: su número, su título, su cédula y su fecha (2026-11-28).
+        if fila.get("acta_colectiva") and not _leido(fila.get("numero")):
+            # El graduado del acta colectiva sin su número propio: el del acta,
+            # «05410249 A 05410253», si su nombre no se leyó a la perfección.
+            fila = {**fila, "numero": _rango_de_la_colectiva(str(fila["acta_colectiva"]))}
+        # Sólo «NOMBRE - ESPECIALIDAD», también en el acta colectiva (el
+        # operador, 2026-11-28: «ACTA DE GRADO 05410249 A 05410253 - 29-10-2010
+        # - ACOSTA OSPINO SINDY PAOLA - ENFERMERA, así está muy mal»). Antes la
+        # fila empezaba por el nombre del PDF de su acta (2026-11-13); el número
+        # del acta va en «desde».
         asunto = asunto_del_acta_de_grado(fila)
-        if fila.get("acta_colectiva"):
-            # El acta colectiva va en un PDF con toda su promoción: la fila del
-            # graduado empieza por el nombre de ese PDF (2026-11-13).
-            asunto = con_su_acta(asunto, nombre_del_pdf(fila))
         desde_hasta = (_numero_del_acta(fila), cedula)
     return FuidRow(
         orden=0,

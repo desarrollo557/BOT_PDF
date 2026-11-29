@@ -445,11 +445,11 @@ class TestElInventario:
             ("05408123", "1085165668"),
             ("05408124", "1047389211"),
         ]
-        # Cada graduado con el nombre del PDF de su acta delante: así se
-        # encuentra en la carpeta desde su fila (el operador, 2026-11-13).
-        acta = "ACTA DE GRADO 05408120 A 05408124 - 26-09-2008"
-        assert del_rango[0].asunto.startswith(f"{acta} - CASTILLO CASTILLA FREDDY - ENFERMER")
-        assert all(f.asunto.startswith(f"{acta} - ") for f in del_rango)
+        # Cada graduado sólo con su nombre y su especialidad; el número del
+        # acta va en «desde» y el PDF de su acta en las notas (el operador,
+        # 2026-11-28: el acta delante del nombre «así está muy mal»).
+        assert del_rango[0].asunto == "CASTILLO CASTILLA FREDDY - ENFERMERA"
+        assert not any(f.asunto.startswith("ACTA DE GRADO") for f in del_rango)
         assert del_rango[0].folios >= 1 and del_rango[0].folios_siar == 2
         assert all(f.folios == 0 and f.folios_siar == 0 for f in del_rango[1:])
         assert all("03_ACTA DE GRADO 05408120 A 05408124 - 26-09-2008.pdf" in f.notas for f in del_rango)
@@ -462,26 +462,40 @@ class TestElInventario:
         (nury,) = [f for f in fuid if f.asunto.startswith("NURY VARELA ESCUDERO")]
         assert f"04_{nury.asunto}.pdf" in [s.rsplit("/", 1)[-1] for s in salidas]
 
-    def test_cada_fila_encuentra_su_pdf_por_el_comienzo_del_asunto(self):
-        """El operador buscaba los PDF por lo que dice el FUID y no salían (2026-11-13)."""
+    def test_la_fila_del_graduado_es_solo_nombre_y_especialidad(self):
+        """«ACTA DE GRADO 05410249 A 05410253 - 29-10-2010 - ACOSTA OSPINO SINDY PAOLA - ENFERMERA, así está muy mal».
+
+        El operador, 2026-11-28: la fila del graduado de un acta colectiva dice
+        sólo «NOMBRE - ESPECIALIDAD»; el número del acta va en «desde». Su PDF
+        sigue siendo el del acta, con toda su promoción.
+        """
         outcome, _ia = _inventariar(lector=LectorDeColectivas())
         salidas = [f"UPD3859802/{s.orden:02d}_{s.nombre}.pdf" for s in outcome.sesiones]
         filas = resultado_de_cada_acta(outcome.filas, salidas, pidio_dividir=True)
-        nombres = [s.rsplit("/", 1)[-1].split("_", 1)[1].removesuffix(".pdf") for s in salidas]
-        for fila in filas_del_fuid([asdict(fila) for fila in filas]):
-            assert any(fila.asunto == nombre or fila.asunto.startswith(f"{nombre} - ") for nombre in nombres), fila.asunto
+        graduados = [
+            fila for fila in filas_del_fuid([asdict(fila) for fila in filas]) if not fila.asunto.startswith("ACTA DE GRADO NO. 05 ANULADA")
+        ]
+        assert graduados
+        for fila in graduados:
+            assert not fila.asunto.startswith("ACTA DE GRADO"), fila.asunto
+            assert " - " in fila.asunto, fila.asunto
 
-    def test_con_su_acta(self):
-        from resolutions.adapters.fuid_actas_de_grado import con_su_acta
-
-        acta = "ACTA DE GRADO NO. 01 - 27-11-1980"
-        assert con_su_acta("ANA PEREZ - ENFERMERA", acta) == f"{acta} - ANA PEREZ - ENFERMERA"
-        # El PDF que ya se llama como el graduado, o que empieza por el asunto, es el asunto.
-        assert con_su_acta("ANA PÉREZ - ENFERMERA", "ANA PEREZ - ENFERMERA") == "ANA PEREZ - ENFERMERA"
-        assert con_su_acta("ACTA DE GRADO No. 05 ANULADA", "ACTA DE GRADO NO. 05 ANULADA - 12-12-2003") == (
-            "ACTA DE GRADO NO. 05 ANULADA - 12-12-2003"
+    def test_sin_nombre_el_numero_del_acta(self):
+        from resolutions.adapters.fuid_actas_de_grado import (
+            _rango_de_la_colectiva,
+            fila_del_fuid,
         )
-        assert con_su_acta("ANA PEREZ - ENFERMERA", None) == "ANA PEREZ - ENFERMERA"
+
+        base = {"tipo": "ACTA DE GRADO", "acta": "N/A", "titulo": "ENFERMERA", "fecha": "29-10-2010", "cedula": "",
+                "numero": "", "acta_colectiva": "ACTA DE GRADO 05410249 A 05410253", "pagina_inicial": 40,
+                "pagina_final": 41, "archivo": "LIBRO.pdf"}
+        assert fila_del_fuid({**base, "nombre": "ACOSTA OSPINO SINDY PAOLA"}).asunto == "ACOSTA OSPINO SINDY PAOLA - ENFERMERA"
+        # Sin nombre ni cédula, el número del acta, su fecha y sus páginas: el número es de toda la promoción.
+        assert fila_del_fuid({**base, "nombre": ""}).asunto == "ACTA NO. 05410249 A 05410253 - ENFERMERA - 29-10-2010 - PAGINAS 40-41"
+        con_cedula = fila_del_fuid({**base, "nombre": "", "cedula": "45761728"}).asunto
+        assert con_cedula == "ACTA NO. 05410249 A 05410253 - ENFERMERA - 45761728 - 29-10-2010"
+        assert _rango_de_la_colectiva("ACTA DE GRADO No. 03") == "03"
+        assert _rango_de_la_colectiva("ACTA DE GRADO SIN NUMERO") is None
 
     def test_el_acta_anulada_lleva_el_nombre_de_su_pdf(self):
         from resolutions.adapters.fuid_actas_de_grado import fila_del_fuid
