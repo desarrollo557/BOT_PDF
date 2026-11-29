@@ -488,7 +488,7 @@ class TestUnLibroSeParteSinPagarLectura:
     """
 
     def test_los_documentos_salen_numerados_en_secuencia(self):
-        """Sin cédula ni folio leídos, cada documento lleva su orden en el libro."""
+        """Sin cédula ni folio leídos, cada documento lleva sus páginas: un dato del papel, no un consecutivo (2026-11-28)."""
         registros = []
         for pagina in range(1, 13):
             marca = MarcaDeFolio.PRESENTE if pagina % 2 else MarcaDeFolio.AUSENTE
@@ -496,22 +496,25 @@ class TestUnLibroSeParteSinPagarLectura:
 
         grupos = group_by_record(registros, POR_FOLIO).groups
 
+        # Antes, «001»…«006»: un número que el bot ponía y el papel no dice. El
+        # operador: «que sea verídica y no un nombre genérico» (2026-11-28). El
+        # orden en la carpeta lo da el consecutivo NN_ delante del nombre.
         assert [grupo.code.value for grupo in grupos] == [
-            "001", "002", "003", "004", "005", "006"
+            "PAGINAS-1-2", "PAGINAS-3-4", "PAGINAS-5-6", "PAGINAS-7-8", "PAGINAS-9-10", "PAGINAS-11-12"
         ]
         assert [grupo.page_numbers for grupo in grupos] == [
             [1, 2], [3, 4], [5, 6], [7, 8], [9, 10], [11, 12]
         ]
 
-    def test_tres_digitos_para_que_la_carpeta_se_ordene(self):
-        """Listada por nombre, "010" va detrás de "009" y "10" iría detrás de "1"."""
+    def test_cada_documento_sin_nada_leido_lleva_sus_paginas(self):
+        """El orden de la carpeta lo da el consecutivo NN_ del nombre; el código dice sus páginas (2026-11-28)."""
         registros = [
             registro(pagina, MarcaDeFolio.PRESENTE if pagina % 2 else MarcaDeFolio.AUSENTE)
             for pagina in range(1, 21)
         ]
         codigos = [grupo.code.value for grupo in group_by_record(registros, POR_FOLIO).groups]
-        assert codigos[-1] == "010"
-        assert codigos == sorted(codigos)
+        assert codigos[-1] == "PAGINAS-19-20"
+        assert codigos == [f"PAGINAS-{n}-{n + 1}" for n in range(1, 21, 2)]
 
     def test_y_la_cedula_manda_en_cuanto_se_lee(self):
         """Encender la ayuda de pago cambia el nombre, no el corte."""
@@ -522,7 +525,7 @@ class TestUnLibroSeParteSinPagarLectura:
             registro(4, MarcaDeFolio.AUSENTE),
         ]
         grupos = group_by_record(registros, POR_FOLIO).groups
-        assert [grupo.code.value for grupo in grupos] == ["7882907", "002"]
+        assert [grupo.code.value for grupo in grupos] == ["7882907", "PAGINAS-3-4"]
         assert [grupo.page_numbers for grupo in grupos] == [[1, 2], [3, 4]]
 
 class TestLaProgresionExigeMayoria:
