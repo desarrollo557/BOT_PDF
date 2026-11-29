@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from anthropic import Anthropic
 
+from ..application import latido
 from ..application.consumo import Consumo, anotar_uso_anthropic
 from ..application.ports import Crop
 
@@ -18,6 +19,10 @@ from ..application.ports import Crop
 #: el vigilante tolera.
 SEGUNDOS_POR_PETICION = 120.0
 REINTENTOS = 2
+#: Hasta cuándo late la espera de una llamada (2026-11-28): sus intentos, con
+#: su tiempo límite cada uno. Pasado eso ya no espera una respuesta, está
+#: colgada, y el vigilante tiene que verla callada.
+TOPE_DEL_LATIDO = SEGUNDOS_POR_PETICION * (REINTENTOS + 1)
 
 logger = logging.getLogger(__name__)
 
@@ -84,19 +89,21 @@ class ClaudeVisionOracle:
             )
 
         try:
-            message = self._client.messages.create(
-                model=self._config.model,
-                max_tokens=self._config.max_tokens,
-                temperature=self._config.temperature,
-                system=[
-                    {
-                        "type": "text",
-                        "text": SYSTEM_PROMPT,
-                        "cache_control": {"type": "ephemeral"},
-                    }
-                ],
-                messages=[{"role": "user", "content": content}],
-            )
+            # La espera de la respuesta late (2026-11-28, ``latido.en_vuelo``).
+            with latido.en_vuelo(tope=TOPE_DEL_LATIDO):
+                message = self._client.messages.create(
+                    model=self._config.model,
+                    max_tokens=self._config.max_tokens,
+                    temperature=self._config.temperature,
+                    system=[
+                        {
+                            "type": "text",
+                            "text": SYSTEM_PROMPT,
+                            "cache_control": {"type": "ephemeral"},
+                        }
+                    ],
+                    messages=[{"role": "user", "content": content}],
+                )
         except Exception:
             # A model outage degrades the run to "these pages need a human", it
             # does not fail the document and it never invents an answer.

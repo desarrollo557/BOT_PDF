@@ -447,6 +447,11 @@ def test_el_nombre_de_un_pdf_de_historias():
 
 
 def _rangos(unidades):
+    # 2026-11-28: el nombre del expediente sigue siendo el del pie de sus notas,
+    # con los apellidos primero, porque es el que compara la unión de los
+    # tramos. El que se entrega ya no: va en el orden de «Nombre del alumno» de
+    # la ficha, «tal cual el papel» (``_tal_cual_el_papel`` del worker; lo fija
+    # ``test_nombre_tal_cual_el_papel.py``).
     return [(u.paginas[0], u.paginas[-1], u.ficha.nombre if u.ficha else None) for u in unidades]
 
 

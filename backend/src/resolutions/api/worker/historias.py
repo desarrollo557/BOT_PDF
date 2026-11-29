@@ -270,8 +270,14 @@ def historias_academicas_job(payload: dict) -> dict:
         # y los renglones de donde salieron, para votarlas y corregirlas.
         lecturas: dict[int, list[str]] = {}
         renglones: dict[int, list[tuple[object, int]]] = {}
+        #: Lo que dice el campo del nombre de su ficha -- «Nombre del estudiante»,
+        #: «Nombre del alumno» -- en cada lectura que lo recorta: el orden del
+        #: nombre que se entrega (el operador, 2026-11-28: «tal cual el papel»).
+        del_campo: dict[int, list[str | None]] = {}
         if de_medicina:
-            unidades, lecturas, renglones = _expedientes_de_medicina(payload, taller, source, local, textos, nombre)
+            unidades, lecturas, renglones, del_campo = _expedientes_de_medicina(
+                payload, taller, source, local, textos, nombre
+            )
         elif de_hojas:
             unidades, hojas, portada = _hojas_sueltas(
                 payload, taller, source, de_pago, textos, nombre, lo_leido=leidas_de_las_hojas
@@ -321,7 +327,8 @@ def historias_academicas_job(payload: dict) -> dict:
             # Enfermería; el nombre se vota abajo, con las de Medicina.
             if not de_medicina:
                 lecturas, renglones = _segunda_lectura(
-                    payload, taller, source, unidades, conocidas, notas_de_la_ia, notas_de_lo_releido
+                    payload, taller, source, unidades, conocidas, notas_de_la_ia, notas_de_lo_releido,
+                    del_campo=del_campo,
                 )
 
         # La cédula de Medicina, buscada en todo el expediente, con IA o sin
@@ -383,6 +390,17 @@ def historias_academicas_job(payload: dict) -> dict:
             # El nombre que el operador ya corrigió o confirmó para esa cédula,
             # tal cual: una persona miró el papel (2026-11-17).
             _nombres_del_operador(unidades, padron, notas_del_nombre, detalle_del_nombre)
+            # Y en el orden en que lo escribe el campo del nombre de su ficha,
+            # completo (el operador, 2026-11-28: «tal cual el papel»): lo
+            # demás -- el voto, la IA, el padrón, el operador -- eligió la
+            # grafía de cada palabra, no su sitio.
+            _tal_cual_el_papel(
+                unidades,
+                _lecturas_del_campo(unidades, del_campo, textos, textos_de_la_ficha, conocidas, de_medicina=de_medicina),
+                detalle_del_nombre if de_enfermeria else None,
+                de_medicina=de_medicina,
+                del_operador=_del_operador(unidades, padron),
+            )
             # Los apellidos al derecho, por el orden alfabético de la caja: la
             # IA ponía a veces el segundo delante (2026-11-06). Desde el
             # 2026-11-28 el nombre va tal cual lo escribe el papel -- «en la
@@ -788,11 +806,15 @@ def _expedientes_de_medicina(payload, taller, source, local, textos, nombre):
                     nombres[numero] = leido
         logger.info("%s: %s leído en %d de %d páginas", nombre, franja.campo, sum(1 for n in paginas if n in nombres), len(paginas))
     unidades = expedientes_de_medicina(clases, nombres)
-    # Las lecturas del nombre de cada estudiante: primero las del pie, con los
-    # apellidos primero, y luego las de la ficha. Y los renglones de donde
-    # salieron, por si hay que volver a mirarlos.
+    # Las lecturas del nombre de cada estudiante: primero las del pie, a
+    # máquina, que votan la grafía, y luego las de la ficha. Y los renglones de
+    # donde salieron, por si hay que volver a mirarlos. El orden del nombre que
+    # se entrega no es el del pie (apellidos primero) sino el de la ficha, que
+    # lo escribe en «Nombre del alumno» con los nombres primero: sus lecturas
+    # van aparte, en ``del_campo`` (el operador, 2026-11-28: «tal cual el papel»).
     lecturas: dict[int, list[str]] = {}
     renglones: dict[int, list[tuple[object, int]]] = {}
+    del_campo: dict[int, list[str | None]] = {}
     for unidad in unidades:
         if unidad.ficha is None:
             continue
@@ -808,7 +830,8 @@ def _expedientes_de_medicina(payload, taller, source, local, textos, nombre):
             for franja, clase in ((FRANJA_DEL_PIE, NOTAS_DE_MEDICINA), (FRANJA_DEL_ALUMNO, FICHA_DE_MEDICINA))
             if de_cada[clase]
         ]
-    return unidades, lecturas, renglones
+        del_campo[unidad.paginas[0]] = [nombres[numero] for numero in de_cada[FICHA_DE_MEDICINA] if numero in nombres]
+    return unidades, lecturas, renglones, del_campo
 
 
 def _con_la_ficha_primero(unidad, textos, de_medicina: bool) -> list[int]:
@@ -953,6 +976,108 @@ def _nombres_del_operador(unidades, padron, notas_del_nombre, detalle) -> None:
         unidad.ficha = replace(ficha, nombre=persona.nombre)
         # Lo que el operador ya decidió no vuelve a la cola.
         unidad.dudas[:] = [duda for duda in unidad.dudas if not duda.startswith("el nombre se leyó distinto")]
+
+
+#: Dónde escribe la ficha de Medicina el nombre que da su orden.
+CAMPO_DEL_ALUMNO = "el renglón «Nombre del alumno» de la ficha"
+
+
+def _lecturas_del_campo(
+    unidades, del_campo, textos, textos_de_la_ficha, conocidas, *, de_medicina: bool
+) -> dict[int, list[str]]:
+    """Lo que dice el campo del nombre de la ficha de cada estudiante en cada lectura, de la más fiable a la menos.
+
+    * **Enfermería**: el renglón «Nombre del estudiante» ampliado
+      (``_segunda_lectura``) y la página que leyó la IA (``leer_ficha``). Sin
+      la IA, la capa de texto o el OCR de casa de la ficha, que es de donde ya
+      salió el nombre.
+    * **Medicina**: el renglón «Nombre del alumno» de cada ficha, el que leyó la
+      IA o Tesseract para cortar (``_expedientes_de_medicina``), y la ficha que
+      leyó entera la IA (``nombre_del_renglon``).
+
+    Lo que lee gratis la capa de texto no entra si hay lecturas de la IA: es la
+    más pobre, y una palabra suya de más completaría el nombre con basura.
+    """
+    from ...domain.historia_academica import leer_ficha
+    from ...domain.historia_medicina import nombre_del_renglon
+
+    salida: dict[int, list[str]] = {}
+    for unidad in unidades:
+        if unidad.ficha is None:
+            continue
+        clave = unidad.paginas[0]
+        suyas = list(del_campo.get(clave, []))
+        pagina = unidad.pagina_de_la_ficha
+        if pagina and (de_la_ia := textos_de_la_ficha.get(pagina)):
+            suyas.append(nombre_del_renglon(de_la_ia) if de_medicina else leer_ficha(de_la_ia).nombre)
+        if pagina and not de_medicina and not any(suyas):
+            suyas.append(leer_ficha(textos[pagina - 1], conocidas).nombre)
+        salida[clave] = [lectura for lectura in suyas if lectura]
+    return salida
+
+
+def _del_operador(unidades, padron) -> set[int]:
+    """Los estudiantes -- por su primera página -- cuyo nombre dio el operador para su cédula en el padrón."""
+    if padron is None or not len(padron) or not hasattr(padron, "del_operador"):
+        return set()
+    return {
+        unidad.paginas[0]
+        for unidad in unidades
+        if unidad.ficha is not None and unidad.ficha.cedula and padron.del_operador(unidad.ficha.cedula) is not None
+    }
+
+
+def _tal_cual_el_papel(
+    unidades, lecturas_del_campo, detalle=None, *, de_medicina: bool = False, del_operador: Collection[int] = ()
+) -> None:
+    """El nombre de cada estudiante en el orden de su campo en la ficha, y completo; lo que no, a Revisión.
+
+    El operador, 2026-11-28: «primero número consecutivo, después nombre y
+    apellido tal cual salen en el documento, en la misma posición de nombre y
+    apellido»; y de las historias, preguntado, «Tal cual el papel», aunque la
+    carpeta quede mezclada. Medido en UPD3859724 (1982): «Betty Luz Zabaleta
+    Muñoz» salía ZABOTA MUNOZ BETTY LUZ, y «Arroyo Vitola Elsa», ARROYO VITOLO.
+
+    Lo decide ``tal_cual_el_papel`` de ``domain/revision_de_nombres.py``: la
+    grafía de cada palabra es la que ya eligieron el voto, la IA, el padrón o
+    el operador; el sitio, el del campo. El nombre al que le faltan palabras
+    del campo va a Revisión con su motivo (``unidad.dudas``) y, con ``detalle``,
+    como duda en la Revisión de nombres. El de los estudiantes ``del_operador``
+    -- el nombre que él dio para su cédula -- sólo se ordena: lo que lee el
+    OCR no le añade palabras ni lo devuelve a Revisión.
+    """
+    from dataclasses import replace
+
+    from ...domain.revision_de_nombres import (
+        A_REVISION,
+        CAMPO_DEL_ESTUDIANTE,
+        ESTADO_DE_LA_FILA,
+        tal_cual_el_papel,
+    )
+
+    campo = CAMPO_DEL_ALUMNO if de_medicina else CAMPO_DEL_ESTUDIANTE
+    for unidad in unidades:
+        ficha = unidad.ficha
+        if ficha is None or not ficha.nombre:
+            continue
+        clave = unidad.paginas[0]
+        del_papel = tal_cual_el_papel(
+            ficha.nombre, lecturas_del_campo.get(clave, []), campo=campo, completar=clave not in del_operador
+        )
+        if del_papel.nombre and del_papel.nombre != ficha.nombre:
+            logger.info("nombre en el orden del papel: «%s» → «%s»", ficha.nombre, del_papel.nombre)
+            unidad.ficha = replace(ficha, nombre=del_papel.nombre)
+        if not del_papel.motivo:
+            continue
+        unidad.dudas.append(del_papel.motivo)
+        if detalle is not None:
+            suyo = detalle.get(clave) or {
+                "pagina_de_la_ficha": unidad.pagina_de_la_ficha, "leido": ficha.nombre, "lecturas": [ficha.nombre],
+            }
+            leidas = list(suyo.get("lecturas") or [])
+            if del_papel.del_campo and del_papel.del_campo not in leidas:
+                leidas.append(del_papel.del_campo)
+            detalle[clave] = {**suyo, "estado": ESTADO_DE_LA_FILA[A_REVISION], "lecturas": leidas}
 
 
 def _imagen_del_nombre(source, unidad) -> bytes | None:
@@ -1239,8 +1364,8 @@ def _leer_las_fichas_con_la_ia(
 
     En Medicina (``de_medicina``) la ficha, por la cédula, y las notas sólo de
     quien ``leer_las_notas``: van a máquina y su capa de texto suele traer los
-    años. Y el nombre es el de su renglón, que la IA ya leyó para cortar, con
-    los apellidos primero.
+    años. Y el nombre es el de sus renglones, que la IA ya leyó para cortar;
+    su orden lo pone después la ficha (``_tal_cual_el_papel``, 2026-11-28).
     """
     import threading
     from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -1552,7 +1677,7 @@ def _sin_numeros_ajenos(unidades, asegurador: _Asegurador) -> None:
                 logger.info("%s %s quitada de %s: es de %s", etiqueta, numero, unidad.ficha.nombre, dueno)
 
 
-def _segunda_lectura(payload, taller, source, unidades, conocidas=(), notas_de_la_ia=None, notas=None):
+def _segunda_lectura(payload, taller, source, unidades, conocidas=(), notas_de_la_ia=None, notas=None, *, del_campo=None):
     """El nombre, la cédula y el código de cada ficha releídos con zoom en sus zonas.
 
     Tesseract ubica en la imagen el rótulo de cada zona -- «Nombre del
@@ -1570,6 +1695,8 @@ def _segunda_lectura(payload, taller, source, unidades, conocidas=(), notas_de_l
       Observaciones -- y los renglones de donde salieron, para votarlas,
       volver a mirar con zoom lo que no se confirme y que la IA lo aproxime,
       como en Medicina (``_corregir_los_nombres``; el operador, 2026-11-17).
+      La del renglón «Nombre del estudiante» va además a ``del_campo``: es la
+      que dice el orden del nombre que se entrega (2026-11-28).
 
     Las notas de cómo se decidió un número van a ``notas``, por estudiante.
     """
@@ -1634,13 +1761,16 @@ def _segunda_lectura(payload, taller, source, unidades, conocidas=(), notas_de_l
             notas.setdefault(unidad.paginas[0], []).extend(
                 nota for nota in (nota_de_la_cedula, nota_de_la_tarjeta) if nota
             )
+        del_renglon = leer_ficha(leidos[FRANJA_DEL_NOMBRE.campo].get(pagina, "")).nombre
         lecturas[unidad.paginas[0]] = [
             unidad.ficha.nombre,
             nombre_al_pie_de_las_notas((notas_de_la_ia or {}).get(pagina, ""), conocidas),
-            leer_ficha(leidos[FRANJA_DEL_NOMBRE.campo].get(pagina, "")).nombre,
+            del_renglon,
             nombre_de_observaciones(observaciones, conocidas),
         ]
         renglones[unidad.paginas[0]] = [(FRANJA_DEL_NOMBRE, pagina), (FRANJA_DE_OBSERVACIONES, pagina)]
+        if del_campo is not None and del_renglon:
+            del_campo.setdefault(unidad.paginas[0], []).append(del_renglon)
     return lecturas, renglones
 
 

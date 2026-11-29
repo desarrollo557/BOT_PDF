@@ -238,10 +238,11 @@ class IndiceDelPadron:
 def con_la_grafia_de(nombre: str, persona: Persona) -> str | None:
     """El nombre leído con la grafía de la persona del padrón, palabra por palabra y en su orden.
 
-    El padrón puede traer el nombre con los nombres primero -- el diploma dice
-    «ETILVIA LEONOR CAMPO TORREGROZA» -- y la historia va con los apellidos
-    primero: se corrige cada palabra en su sitio, como lo que mira la IA
-    (``nombre_mirado``), y nunca se cambia a la persona.
+    El padrón puede traer el nombre en otro orden -- el diploma dice «ETILVIA
+    LEONOR CAMPO TORREGROZA» -- que la historia, que va como la escribe su
+    ficha (2026-11-28, «tal cual el papel»): se corrige cada palabra en su
+    sitio, como lo que mira la IA (``nombre_mirado``), y nunca se cambia a la
+    persona ni el orden de lo leído.
     """
     return nombre_mirado(nombre, persona.nombre, [nombre, persona.nombre])
 
