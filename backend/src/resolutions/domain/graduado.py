@@ -615,6 +615,35 @@ def _es_del_titulo(palabra: str, titulo: str | None) -> bool:
     )
 
 
+#: Lo del formulario del acta que se pega al nombre por una de sus puntas y
+#: nunca es de una persona: «… JENNIFER PAOLA SOLICITUD» (de «se llevó por
+#: solicitud»), «… IVAN RESUELVE», «PORTADOR» (Secretaría 3292, 2026-11-29).
+PALABRAS_DEL_FORMULARIO_EN_EL_NOMBRE = frozenset(
+    {
+        "SOLICITUD", "RESUELVE", "CONSIDERANDO", "PORTADOR", "PORTADORA", "EXPEDIDA", "CIUDADANIA", "CEDULA",
+        "ESTUDIANTE", "QUIEN", "AUTORIZO", "GRADUACION",
+    }
+)
+#: Cuánto se tiene que parecer una punta del nombre a una palabra de su título
+#: para ser el título partido: «HISTORIADOHA» de HISTORIADORA (0,92). MEDINA no
+#: es MEDICINA (0,86).
+PARECIDO_A_SU_TITULO = 0.9
+
+
+def _es_del_formulario_o_de_su_titulo(palabra: str, titulo: str | None) -> bool:
+    """Si una punta del nombre es del formulario o un trozo de su título: «SOLICITUD», «HISTORIA» de HISTORIADOR."""
+    clave = _clave(palabra)
+    if clave in PALABRAS_DEL_FORMULARIO_EN_EL_NOMBRE:
+        return True
+    if not titulo or len(clave) < 6:
+        return False
+    return any(
+        len(del_titulo) >= 7
+        and (del_titulo.startswith(clave) or difflib.SequenceMatcher(None, clave, del_titulo).ratio() >= PARECIDO_A_SU_TITULO)
+        for del_titulo in _clave(titulo).split()
+    )
+
+
 def _es_basura_corta(palabra: str) -> bool:
     """«N», «TNA», «BBSO»: un trozo de 1 a 4 letras que no empieza como una palabra."""
     clave = _clave(palabra)
@@ -695,14 +724,28 @@ def nombre_limpio(nombre_leido: str | None, titulo_leido: str | None = None, con
     palabras = _partidas_unidas(nombre_leido.split(), conocidas)
     # «JOSE MARIO GUARDO ROA INGENIERO CIVIL»: desde la primera palabra del
     # título que va detrás de un nombre de dos palabras o más, nada es nombre.
-    corte = next((i for i, palabra in enumerate(palabras) if i >= 2 and _es_del_titulo(palabra, titulo_leido)), None)
+    def del_titulo(palabra: str) -> bool:
+        # Un apellido conocido que sólo se parece a una palabra de los títulos
+        # se queda: MEDINA no es MEDICINA (Secretaría 3292, 2026-11-29). La
+        # palabra del propio título, tal cual, sí se va.
+        clave = _clave(palabra)
+        if clave in conocidas and not (titulo_leido and clave in _clave(titulo_leido).split()):
+            return False
+        return _es_del_titulo(palabra, titulo_leido)
+
+    corte = next((i for i, palabra in enumerate(palabras) if i >= 2 and del_titulo(palabra)), None)
     if corte is not None:
         palabras = palabras[:corte]
     cambio = True
     while palabras and cambio:
         cambio = False
         for indice in (0, -1):
-            if palabras and (_es_del_titulo(palabras[indice], titulo_leido) or _es_basura_corta(palabras[indice])):
+            if palabras and (del_titulo(palabras[indice]) or _es_basura_corta(palabras[indice])):
+                palabras.pop(indice)
+                cambio = True
+            elif len(palabras) > 2 and _es_del_formulario_o_de_su_titulo(palabras[indice], titulo_leido):
+                # «… JENNIFER PAOLA SOLICITUD», «… IVAN RESUELVE», «HISTORIA
+                # HENAO FRANCO…» (Secretaría 3292, 2026-11-29).
                 palabras.pop(indice)
                 cambio = True
     # «USO DE SUS ATRIBUCIONES LEGALES Y CORREA…», «SALUD REINALDO…», «SA DIANA…»:
@@ -823,6 +866,14 @@ def _genero(titulo_leido: str) -> str:
     return ""
 
 
+def es_el_otro_genero(una: str, otra: str) -> bool:
+    """Si dos palabras de un título son la misma en el otro género: INGENIERA e INGENIERO, CONTADORA y CONTADOR, PUBLICA y PUBLICO."""
+    a, b = _clave(una), _clave(otra)
+    if len(a) >= 4 and len(b) >= 4 and a[:-1] == b[:-1] and {a[-1], b[-1]} == {"A", "O"}:
+        return True
+    return (a.endswith("ORA") and a[:-1] == b) or (b.endswith("ORA") and b[:-1] == a)
+
+
 def _completado(titulo: str | None, titulos: Sequence[str | None]) -> str | None:
     """Un título cortado o con una palabra mal escrita, llevado al repetido del libro.
 
@@ -861,6 +912,11 @@ def _completado(titulo: str | None, titulos: Sequence[str | None]) -> str | None
                 parecida
                 and del_libro[parecida] >= 3 * max(del_libro[palabra], 1)
                 and difflib.SequenceMatcher(None, palabra, parecida).ratio() >= 0.85
+                # Nunca el otro género: «INGENIERA DE ALIMENTOS» no es
+                # INGENIERO mal escrito, ni «CONTADORA PUBLICA» CONTADOR
+                # PUBLICO, aunque el libro diga más veces el masculino
+                # (Secretaría 3292, 2026-11-29).
+                and not es_el_otro_genero(palabra, parecida)
             ):
                 palabra = parecida
         corregidas.append(palabra)

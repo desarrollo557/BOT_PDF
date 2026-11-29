@@ -42,6 +42,7 @@ from .acta_consejo import ActaDeConsejo, ActasDelPdf, TramoDeActa
 from .fechas import MESES, fecha_de_la_pagina
 from .graduado import (
     LUGARES_DE_EXPEDICION,
+    PALABRAS_DEL_FORMULARIO_EN_EL_NOMBRE,
     cuanto_dice,
     dudas_de,
     graduado,
@@ -446,11 +447,16 @@ def clase_de_hoja(texto: str) -> str:
         return GRADUADO
     if _EXAMEN_ANTIGUO.search(_sin_cortes(plano)) or es_cabeza_de_examen(texto):
         return GRADUADO
-    if sum(1 for marca in _CUERPO_DEL_ACTA if marca in plano) >= CUERPO_MINIMO:
-        return GRADUADO
     if es_acta_del_consejo_directivo(texto):
         # La forma de 1980, antes que la ceremonia: cita «según Resolución No.
         # 527» y se tomaba por la resolución de los grados (2026-11-27).
+        return GRADUADO
+    if es_hoja_de_resolucion(texto):
+        # La resolución de rectoría, antes que el cuerpo de un acta: su
+        # segunda hoja dice «Dado en la ciudad», «graduación» y «juramento»
+        # (Secretaría 3292, UPD3859824 pág. 17; 2026-11-29).
+        return CEREMONIA
+    if sum(1 for marca in _CUERPO_DEL_ACTA if marca in plano) >= CUERPO_MINIMO:
         return GRADUADO
     if _NOTA_DE_ANULACION.search(_sin_cortes(plano)):
         # El vuelto de un acta anulada: «Nota: El presente acta fue anulada por
@@ -553,6 +559,11 @@ def es_portada(texto: str) -> bool:
 #: Lo que se lee mal de las palabras de la cabeza de una lista: «SEiESTBE»,
 #: «^^^MESTfE», «PERIDO», «USIA DEL» (LISTA DEL), «ODONTOUDGIA».
 PARECIDO_DE_LA_CABEZA = 0.6
+#: «SEMESTRE» pide más: la basura de una nota a mano, «ESTUDORE» (0,62), sacaba
+#: «LISTA DE ALUMNOS SEMESTRE DE ODONTOLOGIA» de la hoja «Programas:» de
+#: Ingeniería (Secretaría 3292, UPD3859822 pág. 1; 2026-11-29). Las medidas
+#: mal leídas siguen: «SEiESTBE» 0,75, «^^^MESTfE» 0,71.
+PARECIDO_DEL_SEMESTRE = 0.7
 #: Cuánto de la hoja se mira para buscar la cabeza de la lista.
 LETRAS_DE_LA_CABEZA_DE_LA_LISTA = 700
 _ORDINALES_DEL_SEMESTRE = {
@@ -645,7 +656,12 @@ def _cabeza_del_semestre(cabeza: str) -> str | None:
     """
     palabras = [(hallada.group(0), hallada.start()) for hallada in re.finditer(r"[A-Z0-9]+", cabeza)]
     donde = next(
-        (i for i, (palabra, _) in enumerate(palabras) if 6 <= len(palabra) <= 10 and _parecida(palabra, "SEMESTRE")), None
+        (
+            i
+            for i, (palabra, _) in enumerate(palabras)
+            if 6 <= len(palabra) <= 10 and difflib.SequenceMatcher(None, palabra, "SEMESTRE").ratio() >= PARECIDO_DEL_SEMESTRE
+        ),
+        None,
     )
     if donde is None:
         return None
@@ -914,6 +930,10 @@ def tipo_de_hoja(texto: str) -> str:
         return DOCUMENTO
     if clase == SIGUE and (titulo_de_la_lista(texto) is not None or continua_la_lista(texto)):
         return LISTA
+    if cabeza_del_separador(texto) is not None:
+        # El separador de una facultad y la portada de la ceremonia con sus
+        # programas: su PDF, sin fila (Secretaría 3292, 2026-11-29).
+        return PORTADA
     if clase == CEREMONIA:
         return CEREMONIA
     if es_portada(texto):
@@ -1087,16 +1107,18 @@ def actas_de_grado_del_pdf(
             else:
                 tramos.append(_TramoDelLibro(numero, numero, True, PORTADA))
         elif tipo == CEREMONIA and anterior is not None and (
-            sin_folio or (con_folio is None and anterior.ceremonia) or _sigue_la_resolucion(texto, anterior)
+            # La hoja sin folio es de la de delante, salvo que abra otra
+            # resolución: la 1383 sin su folio iba pegada a la portada de la
+            # ceremonia (Secretaría 3292, UPD3859824 págs. 1-3; 2026-11-29).
+            ((sin_folio or (con_folio is None and anterior.ceremonia)) and not _abre_otra_resolucion(texto, anterior))
+            or _sigue_la_resolucion(texto, anterior)
         ):
             anterior.hasta = numero
         elif tipo == CEREMONIA or anterior is None and tipo == SIGUE:
             # Una hoja de la ceremonia con su folio abre su documento: el
             # listado, la resolución. Y lo que va antes de todo -- una portada
             # sin texto -- es de la ceremonia que empieza.
-            tramos.append(
-                _TramoDelLibro(numero, numero, True, CEREMONIA, numero_de_la_resolucion(texto) if tipo == CEREMONIA else None)
-            )
+            tramos.append(_TramoDelLibro(numero, numero, True, CEREMONIA, _numero_del_tramo(texto) if tipo == CEREMONIA else None))
         elif tipo in (DOCUMENTO, CALIFICACIONES_DEL_ALUMNO):
             if tipo == DOCUMENTO:
                 documento = documento_de_una_persona(texto)
@@ -1302,21 +1324,107 @@ _MEMBRETE_DE_LA_RESOLUCION = re.compile(r"RESOLUCI[O0]N\s+N\W?[O0]?\W{0,3}\s*DE\
 _RESOLUCION_DEL_FORMULARIO = re.compile(r"RESOLUCI[O0]N\s+N\W?[O0]?\W{0,3}\s*DE\s+1\W?9\W{0,3}\s*(\d{1,2}\s?\d{3})\b")
 #: «Resolución No. de 1.9 Hoja 2»: la segunda hoja de la resolución, con el
 #: membrete repetido.
-_HOJA_DE_LA_RESOLUCION = re.compile(r"\bHOJA\W{0,3}(?:N\W{0,3}[O0]?\W{0,3})?[2-9]\b")
+#: Y «PAGINA 2 RESOLUCIÓN No.» (UPD3859822 pág. 3), «Hoja No. ?» con la cifra
+#: ilegible (UPD3859826 pág. 2): la segunda hoja de las de rectoría de 2005
+#: (Secretaría 3292, 2026-11-29).
+_HOJA_DE_LA_RESOLUCION = re.compile(r"\b(?:HOJA|PAGINA)\W{0,3}(?:N\W{0,3}[O0]?\W{0,3})?(?:[2-9]\b|[?!])")
+#: Las cifras que la capa separa: «RESOLUCION No. 0 5 5 3 de 2005», «RESOLUCIÓN
+#: No. 019 6 9». Sólo se pegan las cifras sueltas, de una en una: «Resolución
+#: No. 1385 23. ORTIZ…» es la 1385 con el renglón 23 de su lista detrás
+#: (Secretaría 3292, 2026-11-29).
+_RESOLUCION_ESPACIADA = re.compile(r"RESOLUCI[O0]N\s+N\W?[O0]?\W{0,3}\s*(\d{1,5}(?:\s\d(?![\d.)\-]))+)(?!\d)")
+#: El número del formulario de rectoría detrás de su «de»: «Resolución No. de
+#: 1749», «Resolución No. de 1388». Si es un año -- «Resolución No. de 2005» --
+#: no es el número (Secretaría 3292, 2026-11-29).
+_RESOLUCION_TRAS_EL_DE = re.compile(r"RESOLUCI[O0]N\s+N\W?[O0]?\W{0,3}\s*DE\s+(\d{3,5})\b")
+#: El número a máquina que la capa pone delante del rótulo impreso: «0590
+#: RESOLUCIÓN No.», «1897 de Resolución No.», «1383'ie Resolución No.»,
+#: «02669 Resolución No. Hoja 2» (Secretaría 3292, 2026-11-29). Sólo en la
+#: cabeza, y nunca el año de la fundación ni el de la fecha: «Fundada en 1627
+#: Resolución», «De 2005 Resolución No. 0548». Con forma de año sí puede ser el
+#: número: «Fundada en 1827 1925 RESOLUCIÓN No.» es la 1925 de 2005.
+_NUMERO_ANTES_DE_LA_RESOLUCION = re.compile(
+    r"(?<![\d.,:/\-])(?<!EN )(?<!DE )(?<!DEL )(\d{3,5})(?!\d)(?![.,]\d)\W{0,4}(?:[A-Z]{1,3}\W{1,3})?RESOLUCI[O0]N\b"
+)
+#: Cuánto de la hoja es su cabeza: el membrete y el rótulo de la resolución.
+LETRAS_DE_LA_CABEZA_DE_LA_RESOLUCION = 300
+
+
+def _es_un_anio(numero: str) -> bool:
+    return bool(re.fullmatch(r"(?:19|20)\d\d", numero))
 
 
 def numero_de_la_resolucion(texto: str) -> str | None:
-    """El número de la resolución que nombra la cabeza de la hoja: «0289», «912»; ``None`` si no lo dice."""
+    """El número de la resolución que nombra la cabeza de la hoja: «0289», «912»; ``None`` si no lo dice.
+
+    Primero el que va detrás del rótulo, también con las cifras separadas o
+    tras el «de» del formulario; si no, el que la capa puso delante del rótulo
+    en la cabeza de la hoja (las de rectoría de 2005, Secretaría 3292).
+    """
     cabeza = _plano(" ".join((texto or "").split())[:1200])
-    hallada = min(
-        (encontrada for encontrada in (_RESOLUCION_DE_GRADOS.search(cabeza), _RESOLUCION_DEL_FORMULARIO.search(cabeza)) if encontrada),
-        key=lambda encontrada: encontrada.start(),
-        default=None,
+    # Del mismo rótulo, la lectura más larga: «RESOLUCIÓN No. 019 6 9» es la
+    # 01969 y no la 019.
+    candidatas: list[tuple[int, int, str]] = []
+    for patron in (_RESOLUCION_DE_GRADOS, _RESOLUCION_DEL_FORMULARIO, _RESOLUCION_ESPACIADA, _RESOLUCION_TRAS_EL_DE):
+        for hallada in patron.finditer(cabeza):
+            numero = re.sub(r"\s", "", hallada.group(1)).replace("O", "0").replace("I", "1").replace("l", "1")
+            if not 3 <= len(numero) <= 6 or (patron is _RESOLUCION_TRAS_EL_DE and _es_un_anio(numero)):
+                continue
+            bis = "bis" in hallada.re.groupindex and hallada.group("bis")
+            candidatas.append((hallada.start(), -len(numero), f"{numero} BIS" if bis else numero))
+            break
+    if candidatas:
+        return min(candidatas)[2]
+    delante = _NUMERO_ANTES_DE_LA_RESOLUCION.search(cabeza[:LETRAS_DE_LA_CABEZA_DE_LA_RESOLUCION])
+    return delante.group(1) if delante else None
+
+
+#: El rótulo de una resolución arriba de la hoja: «Resolución No.», «RESOLUCION
+#: No. 0590», «Hoja 2 Res. 017 1332». No «Resolución de Conflictos», la
+#: especialización del separador de Derecho, ni el membrete de Derecho que
+#: recuerda la fundación: «Resolución No. 12 de oct. 6 de 1827».
+_ROTULO_DE_LA_RESOLUCION = re.compile(r"\bRESOLUCI[O0]N\b(?!\s+DE\s+(?:CONFLICTOS|DECANATURA)\b)|\bHOJA\W{0,3}\d\W{0,3}RES\b")
+#: Lo que sólo trae una resolución, nunca un acta: su considerando, su
+#: articulado, su «Hoja 2».
+_CUERPO_DE_LA_RESOLUCION = re.compile(
+    r"\bRESUELVE\b|\bCONSIDERANDO\b|\bARTICULO\b|\bEN\s+USO\s+D\w\s+(?:SUS|LAS)\s+FACULTADES\b|\bHOJA\W{0,3}(?:N\W{0,3}[O0]?\W{0,3})?\d"
+)
+#: Quien dicta la resolución, en su cabeza: «EL RECTOR DE LA UNIVERSIDAD DE
+#: CARTAGENA en uso de sus facultades legales», «LA DECANA DE LA FACULTAD … en
+#: uso de sus facultades».
+_QUIEN_LA_DICTA = re.compile(r"\b(?:EL\s+RECTOR|LA\s+DECANA|EL\s+DECANO)\s+DE\b.{0,160}?\bEN\s+USO\s+D\w\s+(?:SUS|LAS)\s+FACULTADES\b")
+#: Lo que abre una resolución, en su primera hoja: quien la dicta y su
+#: considerando. La segunda hoja no lo repite.
+_ABRE_LA_RESOLUCION = re.compile(
+    r"\bEL\s+RECTOR\s+DE\s+LA\b|\bEN\s+USO\s+D\w\s+(?:SUS|LAS)\s+FACULTADES\b|\bCONSIDERANDO\b|\bPOR\s+(?:MEDIO\s+DE\s+)?LA\s+CUAL\b"
+)
+
+
+def es_hoja_de_resolucion(texto: str) -> bool:
+    """Si la hoja es de una resolución: su rótulo en la cabeza y algo que sólo trae una resolución.
+
+    Las de rectoría de 2005 que autorizan cada ceremonia (Secretaría 3292,
+    2026-11-29): «Hoja 2 Res. 017 1332 … Dado en la ciudad de Cartagena … la
+    ceremonia de graduación … el juramento» tenía tres marcas del cuerpo de un
+    acta y salía como el acta de un graduado sin nombre.
+    """
+    plano = _plano(" ".join((texto or "").split()))
+    cabeza = plano[:LETRAS_DE_LA_CABEZA_DE_LA_RESOLUCION]
+    rotulo = next(
+        (
+            hallado
+            for hallado in _ROTULO_DE_LA_RESOLUCION.finditer(cabeza)
+            if not re.search(r"\b1\W?827\b", cabeza[hallado.end() : hallado.end() + 40])
+        ),
+        None,
     )
-    if hallada is None:
-        return None
-    numero = re.sub(r"\s", "", hallada.group(1)).replace("O", "0").replace("I", "1").replace("l", "1")
-    return f"{numero} BIS" if "bis" in hallada.re.groupindex and hallada.group("bis") else numero
+    if rotulo is not None:
+        return bool(_CUERPO_DE_LA_RESOLUCION.search(plano))
+    # Sin el rótulo legible, quien la dicta en uso de sus facultades y su
+    # considerando o su RESUELVE: «EL RECTOR DE^LAUnVvÉRsÍdAD DE CARTAGENA en
+    # uso de sus facultades…» (UPD3859825 pág. 20, 2026-11-29). Un acta no
+    # dice «en uso de sus facultades».
+    return bool(_QUIEN_LA_DICTA.search(cabeza) and re.search(r"\bRESUELVE\b|\bCONSIDERANDO\b", plano))
 
 
 def _sigue_la_resolucion(texto: str, anterior: _TramoDelLibro) -> bool:
@@ -1325,6 +1433,13 @@ def _sigue_la_resolucion(texto: str, anterior: _TramoDelLibro) -> bool:
     Cada hoja repite el membrete «Resolución No. … de 1.97…»: las tres de la
     resolución de 1972 que abre «ACTAS DE GRADO 1960-1965», y la «Hoja 2» de la
     0289 (1980-1984 TOMO I pág. 32), son una resolución y no tres (2026-11-27).
+
+    Y la hoja de una resolución que no la abre -- sin «EL RECTOR DE LA…», sin
+    considerando -- sigue a la de delante si no dice otro número: «'0553
+    RESOLUCION No. de 2005 / 29. KAREN…», «Resolución 3 31 de Advertir a los
+    graduandos…» (Secretaría 3292, 2026-11-29). La resolución de delante puede
+    no tener número legible (``titulo`` vacío): «-055Ü ae " Resolución No.» y su
+    «Hoja No. 2».
     """
     if anterior.clase != CEREMONIA or anterior.titulo is None:
         return False
@@ -1332,9 +1447,29 @@ def _sigue_la_resolucion(texto: str, anterior: _TramoDelLibro) -> bool:
     numero = numero_de_la_resolucion(texto)
     # O el membrete sin número: «Resolución No. de 1.97» en las hojas 2 a 4 de
     # la 052 Bis de 1972, que la IA lee enteras (2026-11-28).
-    return numero == anterior.titulo or (
+    if numero == anterior.titulo or (
         numero is None and bool(_HOJA_DE_LA_RESOLUCION.search(cabeza) or _MEMBRETE_DE_LA_RESOLUCION.search(cabeza))
-    )
+    ):
+        return True
+    if not es_hoja_de_resolucion(texto) or _ABRE_LA_RESOLUCION.search(_plano(texto or "")):
+        return False
+    return numero is None or anterior.titulo == ""
+
+
+def _abre_otra_resolucion(texto: str, anterior: _TramoDelLibro) -> bool:
+    """Si la hoja abre una resolución distinta de la de delante: sin folios medidos, cada resolución sigue siendo la suya."""
+    if not es_hoja_de_resolucion(texto) or not _ABRE_LA_RESOLUCION.search(_plano(texto or "")):
+        return False
+    numero = numero_de_la_resolucion(texto)
+    return anterior.titulo is None or numero is None or numero != anterior.titulo
+
+
+def _numero_del_tramo(texto: str) -> str | None:
+    """Lo que guarda el tramo de la ceremonia: el número de su resolución, ``""`` si es una sin número legible, o ``None``."""
+    numero = numero_de_la_resolucion(texto)
+    if numero is not None:
+        return numero
+    return "" if es_hoja_de_resolucion(texto) else None
 
 
 #: «"Por medio de la cual se autorizan grados secretariales"».
@@ -1359,7 +1494,6 @@ def encabezado_de_la_ceremonia(paginas: Sequence[str]) -> str | None:
     calificaciones de un alumno («CALIFICACIONES - NOMBRE»). ``None`` si no dice
     nada de eso: la portada, la hoja que sólo lista a los graduandos.
     """
-    from .title import lo_que_resuelve
 
     # La resolución de varias hojas lleva el número en la primera y el
     # RESUELVE en la última: «Resolución No. 052 Bis de 1.97[2]» y, tres hojas
@@ -1370,17 +1504,24 @@ def encabezado_de_la_ceremonia(paginas: Sequence[str]) -> str | None:
         # La primera que nombra la cabeza: «Resolución No. de 1.9 0 289 … mediante
         # Resolución No. 014 del 21 de febrero» es la 0289.
         numero = numero_de_la_resolucion(texto or "")
-        if numero and resuelve_en_el_tramo:
-            # El asunto de una resolución de la Universidad es la resolución
-            # más lo que resuelve (el operador, 2026-11-03 en la caja 3303 y
-            # 2026-11-12 para todas sus habilidades); sin RESUELVE legible, su
-            # epígrafe.
-            resuelve = lo_que_resuelve(paginas)
-            epigrafe = _EPIGRAFE.search(cabeza)
-            resumen = _plano(resuelve) if resuelve else (epigrafe.group(0).strip(" ,") if epigrafe else None)
-            return " - ".join([f"{ROTULO_DE_RESOLUCION} {numero}", *([resumen] if resumen else [])])
+        # O la hoja que es de una resolución por su rótulo y su cuerpo, aunque
+        # su RESUELVE no se lea (las de rectoría de 2005, Secretaría 3292).
+        if numero and (resuelve_en_el_tramo or es_hoja_de_resolucion(texto or "")):
+            return " - ".join([f"{ROTULO_DE_RESOLUCION} {numero}", *_lo_que_resuelve_la_resolucion(paginas, cabeza)])
         if actas := _ACTAS_DE_LA_CEREMONIA.search(cabeza):
             return f"{ROTULO_DE_CEREMONIA} - ACTAS {actas.group(1)} A {actas.group(2)}"
+    if any(es_hoja_de_resolucion(texto or "") for texto in paginas):
+        # La resolución cuyo número no se deja leer -- «^ \J 'Ü Ü ^Í.
+        # Resolución No. de», «-055Ü ae " Resolución No.» -- sigue siendo una
+        # resolución, nunca «CEREMONIA DE GRADO»: lo que resuelve y, al
+        # nombrarla, sus páginas (Secretaría 3292, 2026-11-29).
+        cabeza = _plano(" ".join((paginas[0] or "").split())[:1200])
+        return " - ".join([ROTULO_DE_RESOLUCION, *_lo_que_resuelve_la_resolucion(paginas, cabeza)])
+    if separador := next((cabeza for texto in paginas if (cabeza := cabeza_del_separador(texto or ""))), None):
+        # El separador de cada facultad en el libro de la ceremonia: «PORTADA -
+        # FACULTAD DE DERECHO Y CIENCIAS POLITICAS»; el de la ceremonia, la
+        # portada del libro (Secretaría 3292, 2026-11-29). Sin fila.
+        return PORTADA_DEL_LIBRO if separador.startswith("ACTAS") else f"{PORTADA_DEL_LIBRO} - {separador}"
     # Lo que el libro trae cosido entre las actas: la lista, la carta, la
     # constancia de calificaciones (Odontología 3194-3198, 2026-11-27).
     cosido = _encabezado_de_lo_cosido(paginas)
@@ -1390,6 +1531,129 @@ def encabezado_de_la_ceremonia(paginas: Sequence[str]) -> str | None:
         # sola (2026-11-28). Sigue sin fila en el FUID.
         return PORTADA_DEL_LIBRO
     return cosido
+
+
+def _lo_que_resuelve_la_resolucion(paginas: Sequence[str], cabeza: str) -> list[str]:
+    """Lo que resuelve la resolución, o su epígrafe si el RESUELVE no se lee; vacío si no dice ninguno.
+
+    El asunto de una resolución de la Universidad es la resolución más lo que
+    resuelve (el operador, 2026-11-03 en la caja 3303 y 2026-11-12 para todas
+    sus habilidades).
+    """
+    from .title import lo_que_resuelve
+
+    resuelve = lo_que_resuelve(paginas)
+    epigrafe = _EPIGRAFE.search(cabeza)
+    for resumen in (_plano(resuelve) if resuelve else None, epigrafe.group(0).strip(" ,") if epigrafe else None):
+        if resumen and (legible := _resumen_legible(resumen)):
+            return [legible]
+    return []
+
+
+#: Cuántas palabras legibles seguidas hacen falta para nombrar el PDF con lo
+#: que resuelve: «TI F. J / ABNLDE 2005,A A . ^ CARTAGENA…» no las trae
+#: (Secretaría 3292, UPD3859821 pág. 170; 2026-11-29).
+PALABRAS_LEGIBLES_DEL_RESUMEN = 3
+#: Una palabra que se deja leer: con sus vocales, una cifra, una hora, una
+#: sigla con sus puntos o la letra que es palabra; con su coma o su paréntesis.
+_PALABRA_LEGIBLE = re.compile(r"^\(?(?:[A-Z]*[AEIOU][A-Z]*|[YAOE]|\d{1,4}(?:[:.]\d{2})?|(?:[A-Z]\.){1,3}|NO\.)\)?[.,:;\-]{0,3}$")
+_ENLACES_DEL_RESUMEN = frozenset({"DE", "DEL", "LA", "LAS", "EL", "LOS", "Y", "A", "EN", "POR", "PARA", "CON", "AL", "E", "O"})
+
+
+def _resumen_legible(resumen: str) -> str | None:
+    """Lo que resuelve hasta donde el OCR lo dejó leer; ``None`` si no se deja leer.
+
+    Verídico: el tramo legible del principio, sin las palabras rotas de delante
+    -- «I^^LP.L: AUTORIZAR LA CEREMONIA…» --, cortado en la primera rota --
+    «… (POSTUMO), POR H^ER CUMPLIDO» se queda en «(POSTUMO)» --. Nunca se
+    quita una palabra del medio ni se completa nada.
+    """
+    palabras = resumen.split()
+
+    def legible(palabra: str) -> bool:
+        limpia = palabra.strip("(),.:;-")
+        return bool(_PALABRA_LEGIBLE.match(palabra)) and bool(limpia) and (len(limpia) > 1 or limpia in "YAOE" or limpia.isdigit())
+
+    inicio = next((i for i, palabra in enumerate(palabras) if legible(palabra)), len(palabras))
+    tramo: list[str] = []
+    for palabra in palabras[inicio:]:
+        if not legible(palabra):
+            break
+        tramo.append(palabra)
+    while tramo and tramo[-1].strip(",.;:").upper() in _ENLACES_DEL_RESUMEN:
+        tramo.pop()
+    if len(tramo) < PALABRAS_LEGIBLES_DEL_RESUMEN:
+        return None
+    return " ".join(tramo).strip(" ,.;:")
+
+
+#: El separador de cada facultad en el libro de una ceremonia de 2005: «FACULTAD
+#: DE DERECHO Y CIENCIAS POLITICAS • ABOGADO • ESPECIALISTA EN …», «POSTGRADO
+#: CIENCIAS ECONOMICAS • …», «PROGRAMAS DE EDUCACION SUPERIOR A DISTANCIA . …»;
+#: y la portada de la ceremonia con sus programas, «ACTAS DE GRADO • FECHA: 28
+#: DE SEPTIEMBRE DE 2005 ECONOMISTA …» (Secretaría 3292, 2026-11-29). Iban
+#: pegados al acta del graduado de delante, en su PDF.
+_CABEZA_DEL_SEPARADOR = re.compile(
+    r"^\W*(?:[A-Z0-9]{1,4}\W+){0,2}?(?P<cabeza>(?:FACULTAD\s+DE|PROGRAMAS?\s+DE|POST?\s?GRADOS?|ACTAS\s+DE\s+GRADO)\b[^.;:*]{0,90})"
+)
+#: Lo que nunca trae un separador: una carta, una constancia, una resolución.
+_NO_ES_SEPARADOR = re.compile(
+    r"\bSENOR|\bATENTAMENTE\b|\bCORDIAL|\bCERTIFICA|\bHACE\W{0,3}CONSTAR|\bRESOLUCI[O0]N\s+N|\bCONSIDERANDO\b|\bNOMBRES?\b|\bCODIGO\b"
+)
+#: Un separador es una hoja casi vacía: su cabeza y la lista de sus programas.
+LETRAS_DEL_SEPARADOR = 600
+
+
+def cabeza_del_separador(texto: str) -> str | None:
+    """La cabeza del separador de una facultad o de la portada de la ceremonia; ``None`` si la hoja no es uno.
+
+    «FACULTAD DE DERECHO Y CIENCIAS POLITICAS», «POSTGRADO CIENCIAS
+    ECONOMICAS», «ACTAS DE GRADO»: hasta la viñeta o el punto que abre la lista
+    de sus programas.
+    """
+    plano = _plano(re.sub(r"[•·●▪]", " . ", texto or ""))
+    if sum(1 for letra in plano if letra.isalpha()) > LETRAS_DEL_SEPARADOR:
+        return None
+    if _CUERPO.search(plano) or _NO_ES_SEPARADOR.search(plano) or es_hoja_de_resolucion(texto):
+        return None
+    hallada = _CABEZA_DEL_SEPARADOR.match(plano)
+    if hallada is None:
+        return None
+    cabeza = " ".join(re.sub(r"[^A-Z ]", " ", hallada.group("cabeza")).split())
+    return cabeza if len(cabeza.split()) >= 2 else None
+
+
+#: El día de la ceremonia que autoriza la resolución: «Autorizar la ceremonia de
+#: graduación … el día viernes 15 de abril de 2005 a las 9:00 a.m.», «el día 22
+#: de julio del año 2005». No la fecha en que se firmó, «Dada en Cartagena a los
+#: 01 días del mes de abril», ni la de la que cita, «resolución No. 001 del día
+#: 01 de abril» (Secretaría 3292, 2026-11-29).
+_DIA_DE_LA_CEREMONIA = re.compile(
+    r"\bEL\s+DIA\s+(?:(?:LUNES|MARTES|MIERCOLES|JUEVES|VIERNES|SABADO|DOMINGO)\s+)?(\d{1,2})\s+DE\s+([A-Z]{4,10})\b"
+    r"(?:\s+DE(?:L)?(?:\s+ANO)?\s+((?:19|20)\d\d))?"
+)
+
+
+def dia_de_la_ceremonia(texto: str, anio: int | None = None) -> date | None:
+    """El día de la ceremonia que autoriza una resolución, de lo que resuelve; ``None`` si no lo dice.
+
+    Sin año legible -- «el día viernes 15 de abril D S A…» --, el de la propia
+    resolución (``anio``). Lo que resuelve va primero: el considerando puede
+    citar otro día.
+    """
+    plano = _plano(texto or "")
+    resuelve = plano.find("RESUELVE")
+    for trozo in ([plano[resuelve:]] if resuelve >= 0 else []) + [plano]:
+        for hallado in _DIA_DE_LA_CEREMONIA.finditer(trozo):
+            mes = _mes(hallado.group(2))
+            del_anio = int(hallado.group(3)) if hallado.group(3) else anio
+            if mes is None or del_anio is None:
+                continue
+            try:
+                return date(del_anio, mes, int(hallado.group(1)))
+            except ValueError:
+                continue
+    return None
 
 
 #: El encabezado de la hoja que es la portada de una ceremonia.
@@ -2475,6 +2739,13 @@ def nombre_a_la_perfeccion(
             # «ISABSL ELISA DE DE JULIO»: un conector repetido no lo escribe nadie
             # en un nombre; es el renglón de la fecha leído como nombre.
             return False
+        if len(propias) < PALABRAS_DE_UN_NOMBRE_A_MAQUINA or any(p in PALABRAS_DEL_FORMULARIO_EN_EL_NOMBRE for p in todas):
+            # El acta a máquina escribe el nombre entero: «JUAN CARLOS», «LIGIA
+            # ELIZABETH», «MILDRED DEL VALLE» son el nombre de pila sin sus
+            # apellidos, que la capa cortó (los 749 graduados de la Secretaría
+            # 3292 llevan tres palabras o más); y «SOLICITUD» es del
+            # formulario (2026-11-29).
+            return False
         return not any(
             palabra not in conocidas
             and (palabra_imposible_en_un_nombre(palabra) or _mal_leida_a_maquina(palabra, conocidas, primera=n == 0))
@@ -2495,6 +2766,11 @@ def nombre_a_la_perfeccion(
         palabra not in conocidas and len(palabra) >= LETRAS_DE_UNA_CONOCIDA_MAL_LEIDA and _a_una_letra_de_una_conocida(palabra, conocidas)
         for palabra in propias
     )
+
+
+#: Cuántas palabras propias, sin los enlaces, tiene por lo menos el nombre de un
+#: acta a máquina: el de pila y los apellidos (Secretaría 3292, 2026-11-29).
+PALABRAS_DE_UN_NOMBRE_A_MAQUINA = 3
 
 
 #: Desde cuántas letras una palabra desconocida a una letra de una conocida es
@@ -2644,6 +2920,15 @@ def nombre_de_lo_que_no_es_un_graduado(fila: Mapping[str, object]) -> str:
         partes = [acta, *([libro] if libro else []), *([fecha] if fecha else [paginas] if paginas else [])]
     elif acta == ROTULO_DE_CEREMONIA:
         partes = [acta, fecha, *([paginas] if paginas else [])] if fecha else [libro or acta, *([paginas] if paginas else [])]
+    elif acta.startswith(f"{PORTADA_DEL_LIBRO} - "):
+        # El separador de una facultad: «PORTADA - FACULTAD DE MEDICINA -
+        # PAGINAS 40-40». Sus páginas siempre, que lo distinguen del de otra
+        # ceremonia de la misma facultad (Secretaría 3292, 2026-11-29).
+        partes = [acta, *([paginas] if paginas else [fecha] if fecha else [])]
+    elif acta == ROTULO_DE_RESOLUCION or acta.startswith(f"{ROTULO_DE_RESOLUCION} - "):
+        # La resolución sin número legible: lo que resuelve, su fecha y sus
+        # páginas, que la distinguen de la de al lado (Secretaría 3292, 2026-11-29).
+        partes = [acta, *([fecha] if fecha else []), *([paginas] if paginas else [])]
     else:
         partes = [acta, *([fecha] if fecha else [])]
     nombre = sin_tildes(_NO_VALE_EN_UN_NOMBRE.sub("-", " - ".join(str(parte) for parte in partes)).strip(" ."))

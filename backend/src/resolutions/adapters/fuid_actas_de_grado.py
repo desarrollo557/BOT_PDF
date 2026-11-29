@@ -357,13 +357,15 @@ def fila_de_la_ceremonia(fila: Mapping[str, object]) -> FuidRow | None:
         return _fila_de_lo_cosido(fila, acta)
     if not acta.startswith("RESOLUCION"):
         return None
-    # Con su BIS: «RESOLUCION 052 BIS» es la 052 BIS-1972 (2026-11-28).
-    numero = re.search(r"\d{3,6}(?: BIS\b)?", acta)
+    # Con su BIS: «RESOLUCION 052 BIS» es la 052 BIS-1972 (2026-11-28). El
+    # número es el que sigue al rótulo: la que no lo trae legible no toma el
+    # año de lo que resuelve, «… 22 DE JULIO DE 2005» (Secretaría 3292, 2026-11-29).
+    numero = re.match(r"RESOLUCION (\d{3,6}(?: BIS\b)?)", acta)
     fecha = _fecha_del_fuid(fila.get("fecha"))
     # El número completo, con su año, como en las resoluciones de la caja 3303:
     # «01633-2021» (el operador, 2026-11-12).
     anio = re.search(r"(19|20)\d{2}$", str(fila.get("fecha") or ""))
-    completo = f"{numero.group(0)}-{anio.group(0)}" if numero and anio else (numero.group(0) if numero else NO_LEIDO)
+    completo = f"{numero.group(1)}-{anio.group(0)}" if numero and anio else (numero.group(1) if numero else NO_LEIDO)
     caja, upd = ubicacion(str(fila.get("carpeta") or ""), str(fila.get("archivo") or ""))
     desde, hasta = fila.get("pagina_inicial"), fila.get("pagina_final")
     paginas = hasta - desde + 1 if isinstance(desde, int) and isinstance(hasta, int) and hasta >= desde else 1

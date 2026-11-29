@@ -96,6 +96,7 @@ from ..domain.acta_grado import (
     completar_acta,
     con_la_franja,
     datos_de_la_ia,
+    dia_de_la_ceremonia,
     dice_cual_preparatorio,
     es_acta_abreviada,
     es_acta_colectiva,
@@ -1814,7 +1815,7 @@ class InventariarActa:
             _descartar_fechas_fuera_de_lugar(lecturas)
         _corregir_anios(lecturas)
         _por_la_ceremonia(lecturas)
-        _por_la_resolucion_de_la_ceremonia(lecturas)
+        _por_la_resolucion_de_la_ceremonia(lecturas, paginas)
         _fechas_del_cuerpo(paginas, lecturas)
 
     def _releer_con_tinta_clara(self, source: PageSource, lecturas: list[_Lectura]) -> None:
@@ -4125,13 +4126,17 @@ def _es_lo_cosido(encabezado: object) -> bool:
     return es_encabezado_con_fila(encabezado) or str(encabezado or "").startswith(ROTULO_DE_CALIFICACIONES)
 
 
-def _por_la_resolucion_de_la_ceremonia(lecturas: list[_Lectura]) -> None:
+def _por_la_resolucion_de_la_ceremonia(lecturas: list[_Lectura], paginas: Sequence[str] = ()) -> None:
     """La fecha de un acta de grado que no se leyó: la de las hojas de su ceremonia.
 
     Cada ceremonia del libro va precedida de su resolución, que dice el día:
     «el día viernes 22 de julio del año 2005». En UPD3859825 35 de 81 actas
     salían sin fecha y sus vecinas tampoco la traían (Secretaría 3292,
     2026-10-31). Sólo para las que no la tienen: una fecha leída no se pisa.
+
+    El día es el que la resolución autoriza (``dia_de_la_ceremonia``), no el
+    de su firma: con sus dos hojas en un PDF, la resolución de UPD3859821 págs.
+    81-82 se firmó el 01-04-2005 para la ceremonia del 15 (2026-11-29).
     """
     de_la_ceremonia = None
     for lectura in lecturas:
@@ -4140,7 +4145,10 @@ def _por_la_resolucion_de_la_ceremonia(lecturas: list[_Lectura]) -> None:
             # día de la ceremonia: el 01-01-1984 de una lista del periodo o el
             # 15-04-1999 de una carta no son la fecha de un grado (2026-11-27).
             if not _es_lo_cosido(lectura.acta.sesion):
-                de_la_ceremonia = lectura.acta.fecha or de_la_ceremonia
+                propia = lectura.acta.fecha
+                textos = [paginas[p - 1] for p in lectura.tramo.en_el_pdf if 0 < p <= len(paginas)]
+                autorizado = dia_de_la_ceremonia(" ".join([*textos, lectura.acta.sesion or ""]), propia.year if propia else None)
+                de_la_ceremonia = autorizado or propia or de_la_ceremonia
             continue
         acta = lectura.acta
         if acta.rotulo != ROTULO_DE_GRADO or acta.fecha is not None or de_la_ceremonia is None:
