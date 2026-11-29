@@ -318,7 +318,7 @@ def test_el_re_por_campo_y_por_el_endpoint_viejo(client, correspondencia, admini
 
 def test_el_servicio_dice_que_sabe_revisar_por_campo(client):
     salud = client.get("/api/health").json()
-    assert salud["api_revision"] == 29 and "datos-por-revisar" in salud["features"]
+    assert salud["api_revision"] >= 29 and "datos-por-revisar" in salud["features"]
 
 
 def test_la_constancia_del_destino_recibe_el_dato_sin_perder_el_nombre():

@@ -133,17 +133,24 @@ def _process_document_job(payload: dict) -> dict:
     # que el trabajo sigue vivo, sin cambiar la etapa de la pantalla. Antes,
     # cientos de lecturas de la IA dentro de una misma etapa eran «sin
     # novedades» y a los 20 minutos el libro se daba por atascado.
-    from ...application import latido
+    from ...application import latido, modelos_en_uso
 
     latido.activar(lambda: _anunciar(payload, Stage.LATIDO))
+    # Los modelos adoptados del aprendizaje automático (2026-11-28): quien sabe
+    # decidir con uno lo pide por su nombre; sin versión adoptada, todo sigue
+    # como siempre. Y la bolsa de lo que el trabajo deja para que aprendan.
+    modelos_en_uso.activar(_cargador_de_modelos(ajustes))
     # El primero, en cuanto el trabajo tiene proceso: desde aquí el vigilante
     # sabe que empezó y cuenta su silencio de verdad; antes era la espera en la
     # cola del pool, que no es un atasco (``api/ejecucion._esperar``).
     _anunciar(payload, Stage.LATIDO)
     try:
         report = _despachar(payload)
+        if isinstance(report, dict):
+            _lo_que_aprende_el_trabajo(payload, report)
     finally:
         latido.desactivar()
+        modelos_en_uso.desactivar()
     if isinstance(report, dict):
         report["consumo"] = consumo.as_dict()
         if consumo.ocr_local_fallido:
@@ -160,6 +167,106 @@ def _process_document_job(payload: dict) -> dict:
         if "reconocimiento" in payload:
             report.setdefault("reconocimiento", payload["reconocimiento"])
     return report
+
+
+#: Cuántas hojas de cada PDF se guardan para que aprenda el modelo del formato,
+#: repartidas por el documento. Sólo su capa de texto: gratis.
+HOJAS_PARA_APRENDER = 8
+
+
+def _cargador_de_modelos(ajustes: dict):
+    """Cómo trae el trabajo cada modelo adoptado; ``None`` si no se sabe dónde están."""
+    carpeta = ajustes.get("modelos_dir")
+    if not carpeta:
+        return None
+    from ...adapters.almacen_de_modelos import AlmacenDeModelos
+
+    return AlmacenDeModelos(Path(carpeta)).cargador()
+
+
+def _hojas_para_aprender(payload: dict) -> list[tuple[int, str]]:
+    """Unas hojas repartidas del PDF, con su capa de texto: lo que el modelo del formato aprende de este trabajo."""
+    from ...adapters.pymupdf_source import PyMuPDFPageSource
+
+    try:
+        source = PyMuPDFPageSource(Path(payload["source"]), payload.get("filename"))
+    except Exception:  # noqa: BLE001 - sin muestra, el trabajo sigue igual
+        return []
+    try:
+        total = source.page_count
+        if total <= HOJAS_PARA_APRENDER:
+            paginas = list(range(1, total + 1))
+        else:
+            paginas = sorted({1 + round(i * (total - 1) / (HOJAS_PARA_APRENDER - 1)) for i in range(HOJAS_PARA_APRENDER)})
+        return [(numero, texto) for numero in paginas if (texto := source.text_of(numero) or "").strip()]
+    except Exception:  # noqa: BLE001 - una capa que no se deja leer no enseña nada
+        return []
+    finally:
+        source.close()
+
+
+def _lo_que_aprende_el_trabajo(payload: dict, report: dict) -> None:
+    """Lo que el trabajo deja para que aprendan los modelos, y la mirada del modelo del formato.
+
+    En el informe, ``muestras_para_aprender`` -- el servicio lo saca de ahí y lo
+    guarda (``api/ejecucion``) --, ``modelos`` -- qué modelos se consultaron y
+    cuántas veces decidieron -- y, si el papel no se parece a nada de lo
+    procesado, ``formato_nuevo`` con sus títulos comunes y el aviso. Nunca tumba
+    el trabajo, que ya terminó.
+    """
+    from ...application import modelos_en_uso
+
+    try:
+        muestras = modelos_en_uso.entregar()
+        hojas = _hojas_para_aprender(payload)
+        if hojas:
+            muestras["formato"] = [{"pagina": numero, "texto": texto} for numero, texto in hojas]
+        formato = modelos_en_uso.activo("formato")
+        if formato is not None and hojas:
+            _mirar_el_formato(report, formato, [texto for _, texto in hojas], [numero for numero, _ in hojas])
+        if muestras:
+            report["muestras_para_aprender"] = muestras
+        if usos := modelos_en_uso.usos():
+            report["modelos"] = usos
+    except Exception:  # noqa: BLE001 - aprender es un extra: el trabajo ya terminó bien
+        logger.warning("no se pudo recoger lo que aprende %s", payload.get("filename"), exc_info=True)
+
+
+def _mirar_el_formato(report: dict, formato, textos: list[str], paginas: list[int]) -> None:
+    """La opinión del modelo del formato; si es un papel nunca visto, «FORMATO NUEVO» con sus títulos comunes.
+
+    No desvía nada: las reglas del clasificador por PDF ya decidieron la
+    habilidad, y el modelo sólo avisa (``clasificador-por-pdf-y-formato-nuevo``).
+    """
+    from ...application.modelos_en_uso import contar_uso, rastro
+    from ...domain.modelo_de_formato import titulos_comunes
+
+    reconocido = formato.modelo.del_pdf(textos)
+    if reconocido.habilidad is None:
+        return
+    contar_uso(formato, decidio=reconocido.nuevo)
+    report["formato_del_modelo"] = {
+        "habilidad": reconocido.habilidad,
+        "confianza": round(reconocido.confianza, 4),
+        "nuevo": reconocido.nuevo,
+        "modelo": formato.nombre,
+        "version": formato.version,
+    }
+    if not reconocido.nuevo:
+        return
+    titulos = titulos_comunes(textos)
+    cual = ", ".join(f"«{titulo}»" for titulo in titulos) or "sin títulos legibles"
+    report["formato_nuevo"] = {
+        "titulos": titulos,
+        "paginas": paginas,
+        "confianza": round(reconocido.confianza, 4),
+        "rastro": rastro(formato, reconocido.confianza),
+    }
+    report.setdefault("notices", []).append(
+        f"FORMATO NUEVO: el papel no se parece a nada de lo procesado ({cual}, páginas "
+        f"{', '.join(map(str, paginas))}); {rastro(formato, reconocido.confianza)}. "
+        "Revíselo: puede necesitar su propia habilidad."
+    )
 
 
 def _despachar(payload: dict) -> dict:

@@ -16,6 +16,14 @@ cada costura sale por una de tres puertas:
    la huella de las hojas de alrededor. Sin IA, o si la IA no contesta o no cita
    el papel, va a revisión.
 
+**El juez local** (2026-11-28, aprendizaje automático): antes de la IA, el
+modelo de costuras adoptado (``domain/modelo_de_costuras.py``) mira la costura
+fuera del margen; si está muy seguro -- su umbral se calibró para no errar en
+lo de práctica --, decide él sin preguntar, como decidiría la IA, y lo dice
+(«decidido por el modelo costuras v2 con confianza 0,98»). Si no, sigue lo de
+siempre. Y cada costura, con sus rasgos, lo que decidieron las reglas y lo que
+quedó al final, se apunta para que el modelo aprenda (``modelos_en_uso``).
+
 Lo que una regla del operador decidió no lo deshace nadie: la hoja **fija** --
 el sello que abre, la etiqueta de LECTA, la guía -- no se mueve, y la costura
 que el papel contradice pero una regla puso así va a revisión, no a la IA. Cada
@@ -32,12 +40,14 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 
 from ..domain.grouping import GroupingResult, PageGroup
+from ..domain.modelo_de_costuras import CORTE, UNION, rasgos_de_la_costura
 from ..domain.revision_de_cortes import (
     Costura,
     Decision,
     huella_para_la_ia,
     revisar_costuras,
 )
+from . import modelos_en_uso
 from .ports import JuezDeCosturas
 
 logger = logging.getLogger(__name__)
@@ -49,6 +59,10 @@ PALABRAS_PARA_JUZGAR = 12
 #: Cuántas costuras dudosas van en una pregunta. Con su ventana de cuatro hojas,
 #: unos 4 000 tokens de entrada como mucho: la pregunta no crece con la caja.
 COSTURAS_POR_PREGUNTA = 8
+#: Cuántas costuras dentro del margen de cada PDF se apuntan para aprender, como
+#: mucho: todas las de fuera del margen sí, y de las demás una muestra
+#: repartida, para que el modelo vea también lo que sale bien sin llenar el disco.
+COSTURAS_DENTRO_PARA_APRENDER = 30
 #: Cuántas preguntas se le hacen como mucho a la IA por caja. Una caja con más
 #: de 48 costuras dudosas no está para que la arregle la IA: está mal leída o es
 #: de otra clase, y va a revisión.
@@ -176,6 +190,8 @@ class RevisionDeCortes:
     #: Sólo ésas: las demás están dentro del margen y se deducen de los
     #: documentos, así el informe no crece con la caja.
     fuera: tuple[dict[str, object], ...] = ()
+    #: Costuras fuera del margen que decidió el modelo de costuras sin preguntar a la IA.
+    por_el_modelo: int = 0
 
     @property
     def estado(self) -> str:
@@ -191,6 +207,8 @@ class RevisionDeCortes:
             partes.append(f"{len(self.movimientos)} corregidas")
         if self.confirmadas_por_la_ia:
             partes.append(f"{self.confirmadas_por_la_ia} confirmadas por la IA")
+        if self.por_el_modelo:
+            partes.append(f"{self.por_el_modelo} decididas por el modelo de costuras")
         if self.en_revision:
             partes.append(f"{len(self.en_revision)} a revisión")
         if self.ia_no_respondio:
@@ -216,6 +234,7 @@ class RevisionDeCortes:
             "dentro_del_margen": self.dentro_del_margen,
             "preguntadas_a_la_ia": self.preguntadas,
             "confirmadas_por_la_ia": self.confirmadas_por_la_ia,
+            "decididas_por_el_modelo": self.por_el_modelo,
             "ia_no_respondio": self.ia_no_respondio,
             "releidas": list(self.releidas),
             "movimientos": [m.as_dict() for m in self.movimientos],
@@ -251,6 +270,20 @@ def revisar_los_cortes(
     en_revision: list[tuple[int, str]] = []
     decididas: list[tuple[Costura, str, str]] = []
     preguntar: list[Costura] = []
+    #: Quién decidió cada costura fuera del margen, para aprender: «regla», «ia», «modelo», «revision».
+    quien: dict[tuple[int, int], str] = {}
+    modelo = modelos_en_uso.activo("costuras")
+    #: Las costuras que el modelo decidió, con su rastro: «confirmada» o «corregida».
+    del_modelo: dict[int, str] = {}
+
+    def rasgos(costura: Costura) -> dict[str, float]:
+        return rasgos_de_la_costura(
+            costura,
+            textos.get(costura.izquierda, "") or "",
+            textos.get(costura.derecha, "") or "",
+            abre_por_regla=costura.derecha in patrones.abren,
+            folios=(patrones.folios.get(costura.izquierda), patrones.folios.get(costura.derecha)),
+        )
 
     def se_aplica(costura: Costura) -> bool:
         """Si la habilidad sabe nombrar lo que quedaría al corregir esta costura."""
@@ -268,8 +301,13 @@ def revisar_los_cortes(
             en_revision.append((costura.derecha, f"fuera del margen, pero la hoja es fija por una regla: {costura.motivo}"))
         elif costura.error_seguro and se_aplica(costura):
             decididas.append((costura, "dos pruebas del papel", costura.motivo))
+            quien[(costura.izquierda, costura.derecha)] = "regla"
         elif costura.error_seguro:
             en_revision.append((costura.derecha, f"fuera del margen, con dos pruebas del papel: {costura.motivo}"))
+        elif modelo is not None and _lo_decide_el_modelo(
+            modelo, costura, rasgos(costura), se_aplica(costura), decididas, en_revision, del_modelo
+        ):
+            quien[(costura.izquierda, costura.derecha)] = "modelo"
         elif not se_aplica(costura) and juez is None:
             en_revision.append((costura.derecha, f"fuera del margen de error, para mirar: {costura.motivo}"))
         else:
@@ -337,6 +375,8 @@ def revisar_los_cortes(
                 confirma = "abre" if costura.decision is Decision.CORTE else "continua"
                 # Cómo razonó, si lo dijo (2026-11-12): va con su cita al informe.
                 razon = f" ({veredicto.razon.strip()})" if veredicto and getattr(veredicto, "razon", "").strip() else ""
+                if veredicto and veredicto.decision in (corrige, confirma):
+                    quien[(costura.izquierda, costura.derecha)] = "ia"
                 if veredicto and veredicto.decision == corrige and veredicto.cita.strip() and se_aplica(costura):
                     decididas.append((costura, "la IA", f"«{veredicto.cita.strip()[:160]}»{razon}; {costura.motivo}"))
                 elif veredicto and veredicto.decision == corrige and veredicto.cita.strip():
@@ -382,7 +422,11 @@ def revisar_los_cortes(
     anexos = anexos_salida
     corregidas_en = {m.costura[1] for m in movimientos if m.costura}
 
+    _apuntar_para_aprender(costuras, salida, quien, rasgos)
+
     def resultado(costura: Costura) -> str:
+        if costura.derecha in del_modelo and (costura.derecha in corregidas_en or del_modelo[costura.derecha] == "confirmada"):
+            return f"{'corregida' if costura.derecha in corregidas_en else 'confirmada'} por el modelo"
         if costura.derecha in corregidas_en:
             return "corregida"
         if costura.derecha in confirmadas_en:
@@ -400,6 +444,7 @@ def revisar_los_cortes(
         preguntadas=preguntadas,
         ia_no_respondio=ia_no_respondio,
         releidas=tuple(releidas),
+        por_el_modelo=len(del_modelo),
         fuera=tuple(
             {
                 "izq": c.izquierda,
@@ -412,6 +457,82 @@ def revisar_los_cortes(
             for c in fuera
         ),
     )
+
+
+def _lo_decide_el_modelo(
+    modelo: modelos_en_uso.ModeloActivo,
+    costura: Costura,
+    rasgos: Mapping[str, float],
+    aplicable: bool,
+    decididas: list,
+    en_revision: list,
+    del_modelo: dict[int, str],
+) -> bool:
+    """Si el modelo de costuras está seguro, decide la costura como la decidiría la IA; si no, ``False`` y sigue lo de hoy.
+
+    Confirmar lo que hicieron las reglas la deja como está; corregirla mueve
+    el bloque que propuso el revisor -- nunca otro --, sólo si la habilidad sabe
+    nombrar lo que queda. Si no sabe, va a Revisión con el rastro.
+    """
+    try:
+        dictamen = modelo.modelo.dictamen(rasgos)
+    except Exception:  # noqa: BLE001 - un modelo que falla no decide: sigue lo de hoy
+        logger.warning("el modelo de costuras falló; la costura sigue su camino de siempre", exc_info=True)
+        return False
+    if not dictamen.seguro:
+        modelos_en_uso.contar_uso(modelo, decidio=False)
+        return False
+    texto = modelos_en_uso.rastro(modelo, dictamen.confianza)
+    de_las_reglas = CORTE if str(costura.decision) == CORTE else UNION
+    if dictamen.decision == de_las_reglas:
+        del_modelo[costura.derecha] = "confirmada"
+    elif aplicable:
+        decididas.append((costura, f"el modelo de costuras v{modelo.version}", f"{texto}; {costura.motivo}"))
+        del_modelo[costura.derecha] = "corregida"
+    else:
+        en_revision.append(
+            (costura.derecha, f"el modelo confirma el error ({texto}): {costura.motivo}; esta habilidad no mueve hojas, para mirar")
+        )
+        del_modelo[costura.derecha] = "a revisión"
+    modelos_en_uso.contar_uso(modelo, decidio=True)
+    return True
+
+
+def _apuntar_para_aprender(
+    costuras: list[Costura],
+    salida: GroupingResult,
+    quien: Mapping[tuple[int, int], str],
+    rasgos: Callable[[Costura], dict[str, float]],
+) -> None:
+    """Cada costura de fuera del margen, y una muestra de las de dentro, con lo que quedó al final: para aprender.
+
+    Nunca tumba la revisión: aprender es un extra.
+    """
+    try:
+        final_de = {p: i for i, grupo in enumerate(salida.groups) for p in grupo.page_numbers}
+        dentro = [c for c in costuras if not c.fuera_del_margen]
+        paso = max(1, len(dentro) // COSTURAS_DENTRO_PARA_APRENDER) if dentro else 1
+        elegidas = {(c.izquierda, c.derecha) for c in dentro[::paso][:COSTURAS_DENTRO_PARA_APRENDER]}
+        for costura in costuras:
+            clave = (costura.izquierda, costura.derecha)
+            if not costura.fuera_del_margen and clave not in elegidas:
+                continue
+            if costura.izquierda not in final_de or costura.derecha not in final_de:
+                continue
+            modelos_en_uso.anotar(
+                "costura",
+                {
+                    "izquierda": costura.izquierda,
+                    "derecha": costura.derecha,
+                    "inicial": CORTE if str(costura.decision) == CORTE else UNION,
+                    "final": CORTE if final_de[costura.izquierda] != final_de[costura.derecha] else UNION,
+                    "fuera_del_margen": costura.fuera_del_margen,
+                    "decidido_por": quien.get(clave, "revision" if costura.fuera_del_margen else "margen"),
+                    "rasgos": rasgos(costura),
+                },
+            )
+    except Exception:  # noqa: BLE001 - aprender es un extra
+        logger.warning("no se pudieron apuntar las costuras para aprender", exc_info=True)
 
 
 #: Cuántos sucesos recuerda el registro en vivo de una corrida.

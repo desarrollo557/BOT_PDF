@@ -20,8 +20,10 @@ from typing import Annotated, Any
 
 from fastapi import Depends, Request
 
+from ..adapters.almacen_de_modelos import AlmacenDeModelos
 from ..adapters.ledger import InventoryLedger
 from ..adapters.memoria_de_lecturas import MemoriaDeLecturas
+from ..adapters.muestras_para_aprender import MuestrasParaAprender
 from ..adapters.nombres_por_revisar import NombresPorRevisarEnDisco
 from ..adapters.padron_jsonl import PadronEnArchivo
 from ..application.usuarios import Usuarios
@@ -85,6 +87,12 @@ class Contexto:
     #: que el operador corrige o confirma en la Revisión queda como verdad. Sin
     #: ella -- en las pruebas que no la ponen --, no se anota nada.
     memoria: MemoriaDeLecturas | None = None
+    #: El aprendizaje automático local (2026-11-28): las versiones de cada
+    #: modelo y su historial, y lo que cada trabajo terminado deja para que
+    #: aprendan. Sin ellos -- en las pruebas que no los ponen --, no se guarda
+    #: nada y la pantalla «Aprendizaje» sale vacía.
+    modelos: AlmacenDeModelos | None = None
+    muestras: MuestrasParaAprender | None = None
 
 
 def contexto_de(request: Request) -> Contexto:

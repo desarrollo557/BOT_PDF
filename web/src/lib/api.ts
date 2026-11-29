@@ -25,7 +25,8 @@ import type {
   CorreccionDelDato,
   DatoGuardado,
   DatoPorRevisar,
-  DatosPorRevisar
+  DatosPorRevisar,
+  EstadoDelAprendizaje
 } from './types';
 
 const BASE = '/api';
@@ -656,8 +657,11 @@ export async function documentFuidStatus(jobId: string): Promise<FuidStatus> {
  *
  * 29 (2026-11-28): la Revisión por campo -- `datos-por-revisar`, el recorte y
  * el PUT de cada dato --, la fase 1 del agente que aprende.
+ *
+ * 30 (2026-11-28): la pantalla «Aprendizaje» -- `GET /api/aprendizaje` y
+ * `POST /api/aprendizaje/cancelar` --, el aprendizaje automático local.
  */
-export const REQUIRED_API_REVISION = 29;
+export const REQUIRED_API_REVISION = 30;
 
 export interface Health {
   status: string;
@@ -1132,4 +1136,26 @@ export async function fuidTabla(jobId: string): Promise<FuidTabla> {
   const response = await pedir(`${BASE}/jobs/${jobId}/fuid.tabla`, { headers: attribution() });
   if (!response.ok) throw new ApiError(await detailOf(response));
   return await response.json();
+}
+
+/**
+ * Lo que sabe cada modelo del aprendizaje automático (2026-11-28): la versión
+ * que manda, la última entrenada con su métrica antes y después, con qué datos
+ * y su historial. `null` si el servicio no contesta o es anterior.
+ */
+export async function fetchAprendizaje(): Promise<EstadoDelAprendizaje | null> {
+  try {
+    const response = await pedir(`${BASE}/aprendizaje`);
+    return response.ok ? ((await response.json()) as EstadoDelAprendizaje) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Para el entrenamiento en curso; `false` si no había ninguno. */
+export async function cancelarAprendizaje(): Promise<boolean> {
+  const response = await pedir(`${BASE}/aprendizaje/cancelar`, { method: 'POST', headers: attribution() });
+  if (!response.ok) throw new ApiError(await detailOf(response));
+  const cuerpo = (await response.json().catch(() => null)) as { cancelado?: boolean } | null;
+  return Boolean(cuerpo?.cancelado);
 }

@@ -112,6 +112,41 @@ def _anotar_en_el_padron(ctx: Contexto, job: Job, report: object) -> None:
         logger.warning("no se pudo anotar en el padrón lo de %s", job.filename, exc_info=True)
 
 
+def _guardar_lo_que_aprende(ctx: Contexto, job: Job, muestras: object) -> None:
+    """Las hojas y las costuras del trabajo terminado, a las muestras del aprendizaje automático (2026-11-28).
+
+    Con la habilidad que de verdad lo procesó (``habilidad_del_proceso``), la
+    corrida de la que salió y su libro. Que falle no toca el trabajo.
+    """
+    almacen = getattr(ctx, "muestras", None)
+    if almacen is None or not isinstance(muestras, dict) or not muestras:
+        return
+    try:
+        from datetime import datetime
+
+        from ..domain.aprendizaje import libro_de
+        from .indices import habilidad_del_proceso
+
+        comun = {
+            "fecha": datetime.now().isoformat(timespec="seconds"),
+            "corrida": str((job.origen or {}).get("id") or job.batch_id or "") or None,
+            "trabajo": job.id,
+            "libro": libro_de(job.filename) or job.filename,
+            "habilidad": habilidad_del_proceso(job),
+        }
+        declarada = str(getattr(job, "tipo", "") or "auto") not in ("", "auto")
+        almacen.anotar_formato(
+            {**comun, "declarada": declarada, "pagina": hoja.get("pagina"), "texto": hoja.get("texto")}
+            for hoja in muestras.get("formato") or []
+            if isinstance(hoja, dict)
+        )
+        almacen.anotar_costuras(
+            {**comun, **costura} for costura in muestras.get("costura") or [] if isinstance(costura, dict)
+        )
+    except Exception:  # noqa: BLE001 - el trabajo ya terminó bien
+        logger.warning("no se pudieron guardar las muestras para aprender de %s", job.filename, exc_info=True)
+
+
 def _cupo(job: Job):
     """El semáforo del lote del trabajo, o nada si se dejó en automático."""
     if not job.paralelo:
@@ -277,12 +312,16 @@ async def _correr(ctx: Contexto, job: Job, hilos: int | None) -> None:
         # inventario anota para que el Archivo pueda reunirlos después.
         if job.origen and isinstance(report, dict):
             report.setdefault("origen", job.origen)
+        # Lo que el trabajo dejó para que aprendan los modelos (2026-11-28) no
+        # va en el informe que ve la pantalla: se guarda aparte, abajo.
+        muestras = report.pop("muestras_para_aprender", None) if isinstance(report, dict) else None
         ctx.registry.mark_done(job, report)
         try:
             ctx.ledger.record(job.id, report, operator=job.operator, source_bytes=job.bytes)
         except Exception:  # noqa: BLE001 - the split succeeded either way
             logger.warning("could not record %s in the inventory", job.filename, exc_info=True)
         _anotar_en_el_padron(ctx, job, report)
+        await asyncio.to_thread(_guardar_lo_que_aprende, ctx, job, muestras)
         # Sus personas por mirar, en disco (2026-11-17): la Revisión de nombres
         # las sigue enseñando tras un reinicio o cuando la corrida lo saca de
         # la memoria. Con dónde se entrega, mientras la corrida está.

@@ -1389,3 +1389,97 @@ export interface FuidTabla {
   total: number;
   descargable: boolean;
 }
+
+// -- el aprendizaje automático local (2026-11-28) -------------------------------
+
+/** Una métrica medida sobre la prueba, con lo de la regla de hoy y la versión activa al lado. */
+export interface MetricasDelModelo {
+  metrica?: number;
+  casos?: number;
+  detalle?: Record<string, unknown>;
+  linea_base?: number;
+  detalle_de_la_linea_base?: Record<string, unknown>;
+  /** La métrica de la versión que mandaba, sobre la misma prueba; `null` sin ninguna. */
+  activo_antes?: number | null;
+  /** Lo que se mide aparte: la detección de un formato nunca visto. */
+  aparte?: Record<string, unknown>;
+}
+
+/** Con qué datos aprendió: cuántos de oro (miró el operador) y cuántos débiles. */
+export interface DatosDelModelo {
+  oro?: number;
+  debiles?: number;
+  practica?: number;
+  prueba?: number;
+  [clave: string]: unknown;
+}
+
+export interface VersionDelModelo {
+  version: number;
+  creado?: string | null;
+  corrida?: string | null;
+  metricas: MetricasDelModelo;
+  datos: DatosDelModelo;
+  veredicto?: string | null;
+}
+
+export interface VersionActiva extends VersionDelModelo {
+  desde?: string | null;
+  metrica_al_adoptar?: number | null;
+}
+
+/** Un suceso del historial: adoptado, rechazado, retrocedido, sin datos, fallo, cortado. */
+export interface SucesoDelModelo {
+  fecha?: string;
+  modelo: string;
+  evento: string;
+  version?: number | null;
+  a?: number | null;
+  metrica?: number | null;
+  linea_base?: number | null;
+  activo_antes?: number | null;
+  casos?: number | null;
+  motivo?: string | null;
+  corrida?: string | null;
+}
+
+export interface ModeloDeAprendizaje {
+  nombre: string;
+  titulo: string;
+  /** La métrica principal, en palabras. */
+  metrica: string;
+  activo: VersionActiva | null;
+  ultima: VersionDelModelo | null;
+  historial: SucesoDelModelo[];
+}
+
+/** Lo que hizo cada modelo en un entrenamiento al cerrar una corrida. */
+export interface ResultadoDelEntrenamiento {
+  estado: string;
+  motivo?: string;
+  version?: number;
+  segundos?: number;
+  metricas?: MetricasDelModelo;
+  datos?: DatosDelModelo;
+  retroceso?: { de: number | null; a: number | null; motivo: string };
+}
+
+export interface EstadoDelAprendizaje {
+  aviso: string;
+  modelos: ModeloDeAprendizaje[];
+  ultimo_entrenamiento: {
+    corrida: string | null;
+    inicio: string;
+    fin?: string;
+    modelos: Record<string, ResultadoDelEntrenamiento>;
+  } | null;
+  en_curso: { corrida: string | null; inicio: string; cancelando: boolean } | null;
+  muestras: Record<string, number>;
+  reglas: {
+    margen_de_adopcion: number;
+    minimo_de_casos: number;
+    caida_para_retroceder: number;
+    minimo_en_vivo: number;
+  };
+  al_cerrar: boolean;
+}

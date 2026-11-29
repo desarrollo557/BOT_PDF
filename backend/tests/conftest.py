@@ -34,8 +34,10 @@ def client(tmp_path, monkeypatch):
 
     from fastapi.testclient import TestClient
 
+    from resolutions.adapters.almacen_de_modelos import AlmacenDeModelos
     from resolutions.adapters.ledger import InventoryLedger
     from resolutions.adapters.memoria_de_lecturas import MemoriaDeLecturas
+    from resolutions.adapters.muestras_para_aprender import MuestrasParaAprender
     from resolutions.adapters.nombres_por_revisar import NombresPorRevisarEnDisco
     from resolutions.adapters.padron_jsonl import PadronEnArchivo
     from resolutions.adapters.user_store import FileUserStore
@@ -61,6 +63,13 @@ def client(tmp_path, monkeypatch):
         re_por_revisar_dir=tmp_path / "re-por-revisar",
         # Y la memoria de lecturas del agente que aprende (2026-11-28), por lo mismo.
         memoria_de_lecturas_path=tmp_path / "aprendizaje.sqlite3",
+        # Y los modelos del aprendizaje automático y sus muestras (2026-11-28):
+        # un modelo adoptado en la máquina de quien corre las pruebas no puede
+        # cambiar lo que una prueba procesa. Sin entrenar al cerrar: eso se
+        # prueba aparte, con su lector falso.
+        modelos_dir=tmp_path / "modelos",
+        muestras_para_aprender_path=tmp_path / "muestras_para_aprender.sqlite3",
+        aprender_al_cerrar=False,
         # Long enough that the background ticker never fires mid-test; the sweep
         # is exercised directly instead, where its timing is not a coin flip.
         sweep_seconds=3600.0,
@@ -79,6 +88,8 @@ def client(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(main.contexto, "re_por_revisar", NombresPorRevisarEnDisco(settings.re_por_revisar_dir))
     monkeypatch.setattr(main.contexto, "memoria", MemoriaDeLecturas(settings.memoria_de_lecturas_path))
+    monkeypatch.setattr(main.contexto, "modelos", AlmacenDeModelos(settings.modelos_dir))
+    monkeypatch.setattr(main.contexto, "muestras", MuestrasParaAprender(settings.muestras_para_aprender_path))
     monkeypatch.setattr(
         main.contexto, "janitor", IdleJanitor(registry, settings, referenced=ledger.job_ids)
     )

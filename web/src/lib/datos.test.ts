@@ -399,8 +399,8 @@ describe('las llamadas al servicio (revisión 29)', () => {
     setIdentidad(null);
   });
 
-  it('la pantalla pide la revisión 29', () => {
-    expect(REQUIRED_API_REVISION).toBe(29);
+  it('la pantalla pide la revisión 29 o una posterior', () => {
+    expect(REQUIRED_API_REVISION).toBeGreaterThanOrEqual(29);
   });
 
   it('pide los datos por revisar del trabajo, y una respuesta sin lista es una lista vacía', async () => {

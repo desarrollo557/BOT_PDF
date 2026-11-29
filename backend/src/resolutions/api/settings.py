@@ -238,6 +238,20 @@ class Settings:
     #: Junto al padrón y por lo mismo: tiene que sobrevivir a reiniciar y a
     #: borrar las salidas.
     memoria_de_lecturas_path: Path = DEFAULT_ROOT / "aprendizaje.sqlite3"
+    #: El aprendizaje automático local (2026-11-28): las versiones de cada
+    #: modelo, cuál está activa y su historial (``adapters/almacen_de_modelos``),
+    #: y lo que cada trabajo deja para que aprendan -- el texto de unas hojas,
+    #: los rasgos de cada costura -- (``adapters/muestras_para_aprender``).
+    #: Junto al padrón y por lo mismo.
+    modelos_dir: Path = DEFAULT_ROOT / "modelos"
+    muestras_para_aprender_path: Path = DEFAULT_ROOT / "muestras_para_aprender.sqlite3"
+    #: Si al cerrar cada corrida se entrenan los modelos. El operador lo eligió
+    #: así, y el servicio lo enciende al leer el entorno (``from_env``);
+    #: ``RESOLUTIONS_APRENDER_AL_CERRAR=0`` lo apaga sin tocar el código. Unos
+    #: ajustes hechos a mano -- los de las pruebas -- no entrenan: un hilo de
+    #: fondo escribiendo en la carpeta de datos de la máquina no es lo que pide
+    #: una prueba de la corrida de carpetas.
+    aprender_al_cerrar: bool = False
 
     #: La plantilla oficial del FUID. Vacío significa la que viaja con el
     #: programa; se pone una ruta cuando la Universidad publique otra versión
@@ -316,6 +330,12 @@ class Settings:
             memoria_de_lecturas_path=Path(
                 os.environ.get("RESOLUTIONS_MEMORIA_DE_LECTURAS", DEFAULT_ROOT / "aprendizaje.sqlite3")
             ),
+            modelos_dir=Path(os.environ.get("RESOLUTIONS_MODELOS", DEFAULT_ROOT / "modelos")),
+            muestras_para_aprender_path=Path(
+                os.environ.get("RESOLUTIONS_MUESTRAS_PARA_APRENDER", DEFAULT_ROOT / "muestras_para_aprender.sqlite3")
+            ),
+            aprender_al_cerrar=os.environ.get("RESOLUTIONS_APRENDER_AL_CERRAR", "1").strip().lower()
+            not in ("0", "no", "false"),
             sweep_seconds=_float("RESOLUTIONS_SWEEP_SECONDS", 30.0),
             fuid_template=os.environ.get("RESOLUTIONS_FUID_TEMPLATE") or None,
             fuid_caja=os.environ.get("RESOLUTIONS_FUID_CAJA", ""),
@@ -333,6 +353,7 @@ class Settings:
         self.nombres_por_revisar_dir.mkdir(parents=True, exist_ok=True)
         self.re_por_revisar_dir.mkdir(parents=True, exist_ok=True)
         self.memoria_de_lecturas_path.parent.mkdir(parents=True, exist_ok=True)
+        self.modelos_dir.mkdir(parents=True, exist_ok=True)
 
     def as_worker_payload(self) -> dict[str, object]:
         """Only what a worker process needs, and nothing that cannot be pickled."""
@@ -354,4 +375,6 @@ class Settings:
             "fuid_codigo_trd": self.fuid_codigo_trd,
             "fuid_oficina": self.fuid_oficina,
             "padron_path": str(self.padron_path),
+            # Los modelos adoptados que usa el trabajo (2026-11-28): sólo se leen.
+            "modelos_dir": str(self.modelos_dir),
         }

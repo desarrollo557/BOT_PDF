@@ -1690,6 +1690,11 @@ class FolderRunner:
                     # Cerrada en el disco: un equipo que vuelva tarde ya no
                     # entrega ni reescribe los generales que este dejó con todo.
                     await asyncio.to_thread(run.coordinacion.cerrar_la_corrida)
+                if not run.watch and run.state is RunState.DONE:
+                    # El aprendizaje automático (2026-11-28): al cerrar, en el
+                    # equipo que cierra -- el principal --, los modelos aprenden
+                    # en un hilo de fondo que la corrida no espera.
+                    self._aprender_al_cerrar(run)
             await asyncio.to_thread(self._limpiar_las_copias, run)
             self._publish(run)
         except asyncio.CancelledError:
@@ -4415,6 +4420,22 @@ class FolderRunner:
             except RuntimeError:
                 # Sin bucle -- desde un hilo, en una prueba --, al momento.
                 self._escribir_todo_lo_general(run, a_mitad=True)
+
+    def _aprender_al_cerrar(self, run: FolderRun) -> None:
+        """Lanza el entrenamiento de los modelos con lo de esta corrida (``api/aprendizaje.py``). No espera ni lanza.
+
+        Con la etapa de la auditoría de cierre: las costuras de una corrida que
+        quedó dentro del margen son etiquetas buenas para el modelo de costuras.
+        """
+        from .aprendizaje import disparar
+
+        lanzado = disparar(self._settings, run.id, etapa=run.etapa)
+        if lanzado is not None:
+            self._avisar(
+                run,
+                "Aprendizaje automático: los modelos aprenden de esta corrida en segundo plano; "
+                "lo que cambie se ve en la pantalla «Aprendizaje».",
+            )
 
     async def _auditar_al_cerrar(self, run: FolderRun) -> None:
         """La auditoría de cierre: el cuadre del origen con el destino y la muestra de 100 PDF.

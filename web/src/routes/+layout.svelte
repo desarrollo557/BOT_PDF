@@ -97,6 +97,14 @@
       match: (path: string) => path.startsWith('/revision'),
       badge: pending || null,
       tone: 'pill-warn'
+    },
+    {
+      // Lo que el bot aprende solo al cerrar cada corrida (2026-11-28).
+      href: '/aprendizaje',
+      label: 'Aprendizaje',
+      match: (path: string) => path.startsWith('/aprendizaje'),
+      badge: null,
+      tone: ''
     }
     // Sin pestaña de Usuarios: se entra siempre como «siar», y con eso basta.
   ]);

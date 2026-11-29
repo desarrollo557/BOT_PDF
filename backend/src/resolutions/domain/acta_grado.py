@@ -3230,12 +3230,19 @@ def dice_cual_preparatorio(titulo: str | None) -> bool:
 HOLGURA_DEL_ORDEN_DEL_LIBRO = timedelta(days=7)
 
 
-def casa_con_el_orden(fecha: date, anterior: date, siguiente: date) -> bool:
+def casa_con_el_orden(
+    fecha: date, anterior: date, siguiente: date, holgura: timedelta = HOLGURA_DEL_ORDEN_DEL_LIBRO
+) -> bool:
     """Si la fecha cabe entre la del acta anterior y la de la siguiente del libro, con su holgura."""
-    return anterior - HOLGURA_DEL_ORDEN_DEL_LIBRO <= fecha <= siguiente + HOLGURA_DEL_ORDEN_DEL_LIBRO
+    return anterior - holgura <= fecha <= siguiente + holgura
 
 
-def fecha_fuera_del_orden(leida: date | None, anterior: date | None, siguiente: date | None) -> bool:
+def fecha_fuera_del_orden(
+    leida: date | None,
+    anterior: date | None,
+    siguiente: date | None,
+    holgura: timedelta = HOLGURA_DEL_ORDEN_DEL_LIBRO,
+) -> bool:
     """Si la fecha de un acta no casa con el orden del libro: fuera de las de sus vecinas, que sí van en orden.
 
     Un día o un mes mal leídos entre vecinas del mismo año -- el 21-08-1926
@@ -3243,10 +3250,13 @@ def fecha_fuera_del_orden(leida: date | None, anterior: date | None, siguiente: 
     después de la siguiente, más allá de ``HOLGURA_DEL_ORDEN_DEL_LIBRO``. Sin
     las dos vecinas no se sabe cuál de las dos se leyó mal, y con las vecinas
     fuera de orden entre sí, tampoco: no se dice nada.
+
+    ``holgura`` es la del libro cuando el modelo de series la aprendió
+    (``domain/modelo_de_series.py``, 2026-11-28); sin modelo, la de siempre.
     """
     if leida is None or anterior is None or siguiente is None or anterior > siguiente:
         return False
-    return not casa_con_el_orden(leida, anterior, siguiente)
+    return not casa_con_el_orden(leida, anterior, siguiente, holgura)
 
 
 # -- el libro de actas colectivas manuscrito ---------------------------------------

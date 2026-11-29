@@ -20,7 +20,7 @@ router = APIRouter()
 #: running across an update answers 404 to every new route and 405 to every new
 #: method -- which reads as a broken request rather than as a stale service.
 #: The screen compares this against what it was built for and says so plainly.
-API_REVISION = 29
+API_REVISION = 30
 
 #: What this revision can do, so the screen can name what is missing rather than
 #: only that something is.
@@ -131,6 +131,11 @@ API_FEATURES = (
     # PUT …/datos/{n}/{campo} y GET /api/datos-por-revisar). Lo que el operador
     # dice queda en la memoria de lecturas. La pantalla exige la revisión 29.
     "datos-por-revisar",
+    # El aprendizaje automático local (2026-11-28): los cuatro modelos se
+    # entrenan solos al cerrar cada corrida y se adoptan sólo si mejoran
+    # (GET /api/aprendizaje, POST /api/aprendizaje/cancelar). La pantalla
+    # «Aprendizaje» exige la revisión 30.
+    "aprendizaje",
 )
 
 @router.get("/api/health")

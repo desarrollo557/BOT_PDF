@@ -45,7 +45,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
-from datetime import date
+from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
 
@@ -78,6 +78,7 @@ from ..domain.acta_grado import (
     CORREGIDO,
     DEDUCIDO,
     FRANJAS_DE_LA_LISTA,
+    HOLGURA_DEL_ORDEN_DEL_LIBRO,
     ROTULO_DE_CALIFICACIONES,
     ROTULO_DE_CEREMONIA,
     ActaDelLibro,
@@ -147,6 +148,7 @@ from ..domain.acta_grado import (
 from ..domain.acta_grado import (
     SIN_DECIR as EXAMEN_SIN_DECIR,
 )
+from ..domain.aprendizaje import libro_de
 from ..domain.doble_lectura import decidir_con_la_ia
 from ..domain.fechas import fechas_de
 from ..domain.formulario import recuadro_tras, texto_del_formulario
@@ -1301,7 +1303,7 @@ class InventariarActa:
             _los_examenes(lecturas)
             # Después de que las vecinas corrijan el año: lo que aún no casa
             # con el orden del libro se relee ampliado (2026-11-28).
-            self._fechas_fuera_del_orden(source, lecturas)
+            self._fechas_fuera_del_orden(source, lecturas, document_name)
             self._report(
                 ProgressEvent(
                     stage=Stage.IDENTIFYING,
@@ -2642,7 +2644,7 @@ class InventariarActa:
                 return fecha
         return None
 
-    def _fechas_fuera_del_orden(self, source: PageSource, lecturas: list[_Lectura]) -> None:
+    def _fechas_fuera_del_orden(self, source: PageSource, lecturas: list[_Lectura], documento: str = "") -> None:
         """La fecha manuscrita que no casa con el orden del libro, releída ampliada: se cambia sólo si la relectura lo confirma.
 
         La fecha que la IA leyó a página entera puede estar presente y mal: un
@@ -2658,9 +2660,15 @@ class InventariarActa:
           deja como se leyó y va a la Revisión (``FECHA_FUERA_DEL_ORDEN`` en
           observaciones): el libro puede ir de verdad fuera de orden, y el
           mismo motor sobre otro recorte no es una segunda opinión.
+
+        La holgura del orden es la que aprendió el modelo de series para ese
+        libro, si hay uno adoptado (2026-11-28, ``_holgura_del_libro``); sin él,
+        la de siempre. Cambia qué fechas se releen, no lo que se cambia: eso
+        sigue pidiendo la relectura que lo confirme.
         """
         if not self._manuscrito or self._relector_de_pago is None:
             return
+        holgura, aprendida = _holgura_del_libro(documento)
         posiciones = [
             indice
             for indice, lectura in enumerate(lecturas)
@@ -2673,7 +2681,7 @@ class InventariarActa:
         fuera = [
             (orden, *_vecinas_con_fecha(fechas, orden))
             for orden in range(len(fechas))
-            if fecha_fuera_del_orden(fechas[orden], *_vecinas_con_fecha(fechas, orden))
+            if fecha_fuera_del_orden(fechas[orden], *_vecinas_con_fecha(fechas, orden), holgura)
         ]
         for hechas, (orden, anterior, siguiente) in enumerate(fuera, start=1):
             self._control.check()
@@ -2682,7 +2690,9 @@ class InventariarActa:
             # La que ya salió de los renglones ampliados no se paga otra vez: diría lo mismo.
             releida = leida if lectura.fecha_de_la_relectura else self._fecha_ampliada(source, lectura)
             entre = f"entre el {anterior:%d-%m-%Y} y el {siguiente:%d-%m-%Y} de las actas vecinas"
-            if releida is not None and releida != leida and casa_con_el_orden(releida, anterior, siguiente):
+            if aprendida:
+                entre += f", con {aprendida}"
+            if releida is not None and releida != leida and casa_con_el_orden(releida, anterior, siguiente, holgura):
                 lectura.acta = replace(lectura.acta, fecha=releida)
                 lectura.fecha_de_la_relectura = True
                 lectura.razonado.append(
@@ -3955,6 +3965,32 @@ def _fecha_suelta(fechas: Sequence[date | None], orden: int) -> bool:
     if leida is None or anterior is None or siguiente is None:
         return False
     return all(abs(vecina.year - leida.year) >= SALTO_DE_ANIO_DE_UN_EXAMEN for vecina in (anterior, siguiente))
+
+
+def _holgura_del_libro(documento: str) -> tuple[timedelta, str | None]:
+    """La holgura del orden de las fechas de ese libro: la aprendida por el modelo de series, o la de siempre.
+
+    Con el rastro del modelo cuando es suya: «la holgura de 3 día(s) que
+    aprendió el modelo series v2». Nunca lanza.
+    """
+    from . import modelos_en_uso
+
+    modelo = modelos_en_uso.activo("series")
+    if modelo is None:
+        return HOLGURA_DEL_ORDEN_DEL_LIBRO, None
+    try:
+        dias = int(modelo.modelo.holgura(libro_de(documento)))
+    except Exception:  # noqa: BLE001 - sin modelo, la holgura de siempre
+        logger.warning("el modelo de series no dio la holgura de %s", documento, exc_info=True)
+        return HOLGURA_DEL_ORDEN_DEL_LIBRO, None
+    # Nunca por debajo de la de siempre: una holgura menor relee más fechas, y
+    # en un manuscrito con «OCR + IA» eso se paga. El operador eligió que el
+    # bot aprenda sólo con modelos locales, sin gasto (2026-11-28): el modelo
+    # puede hacerlo más tolerante, nunca más caro.
+    if timedelta(days=dias) <= HOLGURA_DEL_ORDEN_DEL_LIBRO:
+        return HOLGURA_DEL_ORDEN_DEL_LIBRO, None
+    modelos_en_uso.contar_uso(modelo, decidio=True)
+    return timedelta(days=dias), f"la holgura de {dias} día(s) que aprendió el modelo {modelo.nombre} v{modelo.version}"
 
 
 def _vecinas_con_fecha(fechas: Sequence[date | None], orden: int) -> tuple[date | None, date | None]:

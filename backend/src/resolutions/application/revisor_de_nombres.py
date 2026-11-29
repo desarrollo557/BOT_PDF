@@ -21,6 +21,13 @@ De lo barato a lo caro:
 4. **Lo que ni así se confirma** va a Revisión con todas sus lecturas, donde lo
    mira una persona con la imagen delante.
 
+Entre la IA de texto y la Revisión, **el corrector de nombres** del
+aprendizaje automático (2026-11-28, ``domain/modelo_de_nombres.py``), si hay
+una versión adoptada: propone la palabra más probable para lo que se leyó, y
+sólo se aplica si **otra lectura del mismo papel la trae tal cual** y con la
+confianza por encima de su umbral. Nunca escribe lo que ningún lector vio, y
+deja su rastro: «decidido por el modelo nombres v3 con confianza 0,93».
+
 Antes que todo eso, **lo que el operador ya dio para esa cédula manda**, en
 todas las habilidades (2026-11-28; hasta entonces sólo en las historias): la
 persona del padrón que él corrigió o confirmó se reconoce por su cédula aunque
@@ -39,6 +46,7 @@ from collections.abc import Callable, Hashable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
 
+from ..domain.aprendizaje import libro_de
 from ..domain.historia_medicina import NombreVotado, nombre_por_consenso
 from ..domain.padron import CANDIDATOS_PARA_LA_IA, IndiceDelPadron, para_la_ia
 from ..domain.revision_de_nombres import (
@@ -50,6 +58,7 @@ from ..domain.revision_de_nombres import (
     corregida_comparando,
     decidir_el_nombre,
 )
+from . import modelos_en_uso
 from .control import Cancelled
 
 logger = logging.getLogger(__name__)
@@ -98,6 +107,8 @@ class NombreRevisado:
     pagina: int | None = None
     preguntado_a_la_ia: bool = False
     por_la_ia: bool = False
+    #: El rastro del corrector de nombres, si fue él quien corrigió.
+    por_el_modelo: str | None = None
 
     @property
     def cambio(self) -> bool:
@@ -113,6 +124,7 @@ class NombreRevisado:
             "lecturas": list(self.lecturas),
             **({"de_la_ia": self.de_la_ia} if self.de_la_ia is not None else {}),
             **({"padron": list(self.candidatos)} if self.candidatos else {}),
+            **({"por_el_modelo": self.por_el_modelo} if self.por_el_modelo else {}),
         }
 
 
@@ -194,6 +206,8 @@ def revisar_los_nombres(
         _mirar(a_mirar, votados, lecturas, candidatos, juez, control, lectores, documento, avance=avance) if juez else {}
     )
 
+    modelo = modelos_en_uso.activo("nombres")
+    libro = libro_de(documento)
     revisados: dict[Hashable, NombreRevisado] = {}
     for clave, votado in votados.items():
         persona = por_clave[clave]
@@ -216,6 +230,16 @@ def revisar_los_nombres(
             else:
                 corregida = corregida_comparando(votado, respuesta, todas)
         nombres_de_candidatos = [persona_del_padron.nombre for persona_del_padron in candidatos.get(clave, [])]
+        rastro = None
+        if (
+            modelo is not None
+            and corregida is None
+            and votado.nombre
+            and votado.sin_confirmar
+            and clave not in miradas
+            and clave not in del_operador
+        ):
+            corregida, rastro = _corregido_por_el_modelo(modelo, votado.nombre, suyas, libro)
         decision = decidir_el_nombre(
             votado,
             suyas,
@@ -230,14 +254,31 @@ def revisar_los_nombres(
             nombre=decision.nombre,
             leido=votado.leido,
             lecturas=tuple(dict.fromkeys(lectura for lectura in suyas if lectura)),
-            motivo=decision.motivo,
+            motivo=decision.motivo or rastro,
             de_la_ia=miradas.get(clave),
             candidatos=tuple(nombres_de_candidatos),
             pagina=persona.pagina,
-            preguntado_a_la_ia=clave in miradas or corregida is not None,
-            por_la_ia=decision.por_la_ia,
+            preguntado_a_la_ia=clave in miradas or (corregida is not None and rastro is None),
+            por_la_ia=decision.por_la_ia and rastro is None,
+            por_el_modelo=rastro,
         )
     return revisados
+
+
+def _corregido_por_el_modelo(
+    modelo: modelos_en_uso.ModeloActivo, nombre: str, lecturas: Sequence[str | None], libro: str | None
+) -> tuple[str | None, str | None]:
+    """El nombre con las palabras que el corrector cambió y otra lectura sostiene, y su rastro; o ``(None, None)``."""
+    try:
+        corregido = modelo.modelo.corregir_nombre(nombre, [lectura for lectura in lecturas if lectura], libro)
+    except Exception:  # noqa: BLE001 - un modelo que falla no corrige: queda lo votado
+        logger.warning("el corrector de nombres falló; queda lo votado", exc_info=True)
+        return None, None
+    modelos_en_uso.contar_uso(modelo, decidio=corregido is not None)
+    if corregido is None:
+        return None, None
+    cambios = ", ".join(f"«{leida}» → «{buena}»" for leida, buena in corregido.cambios)
+    return corregido.nombre, f"{modelos_en_uso.rastro(modelo, corregido.confianza)} ({cambios}, sostenido por otra lectura)"
 
 
 def _del_operador(personas: Sequence[PorRevisar], padron: IndiceDelPadron | None) -> dict[Hashable, str]:

@@ -27,8 +27,10 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..adapters import red_smb
+from ..adapters.almacen_de_modelos import AlmacenDeModelos
 from ..adapters.ledger import InventoryLedger
 from ..adapters.memoria_de_lecturas import MemoriaDeLecturas
+from ..adapters.muestras_para_aprender import MuestrasParaAprender
 from ..adapters.mysql_inventory import (
     InventoryUnavailable,
     MySQLInventory,
@@ -47,6 +49,7 @@ from .jobs import JobRegistry
 from .planificador import Planificador
 from .registro_en_consola import configurar, configurar_worker
 from .routers import (
+    aprendizaje,
     archivo,
     carpetas,
     datos,
@@ -127,6 +130,8 @@ def _arrancar() -> Contexto:
         nombres_por_revisar=NombresPorRevisarEnDisco(settings.nombres_por_revisar_dir),
         re_por_revisar=NombresPorRevisarEnDisco(settings.re_por_revisar_dir),
         memoria=MemoriaDeLecturas(settings.memoria_de_lecturas_path),
+        modelos=AlmacenDeModelos(settings.modelos_dir),
+        muestras=MuestrasParaAprender(settings.muestras_para_aprender_path),
     )
 
 
@@ -393,6 +398,7 @@ for router in (
     reconocer.router,
     red.router,
     rendimiento.router,
+    aprendizaje.router,
 ):
     app.include_router(router)
 
