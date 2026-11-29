@@ -632,16 +632,27 @@ def leer_ficha(texto: str, conocidas: Collection[str] = ()) -> Ficha:
 #: Lo que se le pide a la IA cuando ni la capa, ni el OCR de casa, ni el texto
 #: del OCR de pago dejaron leer el nombre (2026-10-30: «ningún PDF sin nombre;
 #: cuando vaya sin nombre, que sea la IA quien actúe»).
+#:
+#: Desde el 2026-11-28 el nombre va en el orden en que lo escribe el campo
+#: «Nombre del estudiante», palabra por palabra: el operador eligió «Tal cual
+#: el papel» aunque la carpeta quede mezclada. Antes se pedía con los apellidos
+#: primero, y «Betty Luz Zabaleta Muñoz» salía ZABOTA MUNOZ BETTY LUZ
+#: (UPD3859724). Las demás apariciones sólo eligen la grafía de cada palabra.
+#: Los ejemplos son inventados.
 INSTRUCCIONES_DEL_ESTUDIANTE = (
     "Eres archivista de la Universidad de Cartagena. Recibes el texto, leído por OCR, de la ficha de "
     "un estudiante (formulario «Registro del estudiante» o «Ficha historia académica»). El OCR trae "
     "errores y a veces separa el rótulo de su valor. Puede venir también el texto de su hoja de notas.\n\n"
-    "Devuelve solo el nombre completo del estudiante, en mayúsculas, con los apellidos primero y luego "
-    "los nombres, por ejemplo: ALVAREZ LONDOÑO OLGA.\n"
-    "- El nombre aparece varias veces: en «Nombre del estudiante» (o en APELLIDOS y NOMBRES), a veces "
-    "repetido en grande en la ficha o al pie de la hoja de notas, y sus apellidos en «Nombre de los padres» "
-    "(el primer apellido suele ser el primero del padre, y el segundo, el primero de la madre). El OCR se "
-    "equivoca distinto en cada aparición: elige para cada palabra la grafía que confirmen las demás.\n"
+    "Devuelve solo el nombre completo del estudiante, en mayúsculas, con sus palabras en el mismo orden en "
+    "que están escritas en «Nombre del estudiante» (o en APELLIDOS y NOMBRES), sin reordenarlas: si dice "
+    "«Ana Lucía Pérez Gómez», devuelve ANA LUCIA PEREZ GOMEZ; si dice «Pérez Gómez Ana Lucía», devuelve "
+    "PEREZ GOMEZ ANA LUCIA.\n"
+    "- El nombre aparece varias veces: en «Nombre del estudiante», a veces repetido en grande o a máquina "
+    "en la ficha (con los apellidos primero) o al pie de la hoja de notas, y sus apellidos en «Nombre de los "
+    "padres» (el primer apellido suele ser el primero del padre, y el segundo, el primero de la madre). Esas "
+    "otras apariciones sirven solo para elegir la grafía de cada palabra, nunca su orden: el OCR se equivoca "
+    "distinto en cada aparición; elige para cada palabra la grafía que confirmen las demás.\n"
+    "- No dejes fuera ninguna palabra de «Nombre del estudiante».\n"
     "- Los apellidos de soltera: sin el apellido de casada («López de Zabana», «(Hoy de Arteta)»). "
     "«de Jesús», «del Carmen» o «de la Hoz» son parte del nombre o del apellido y sí van.\n"
     "- No es el nombre de los padres, del acudiente ni del colegio, ni una dirección.\n"

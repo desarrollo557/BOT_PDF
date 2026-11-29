@@ -151,7 +151,9 @@ def revisar_los_nombres(
 
     ``avance(que, hechos, total)`` dice por dónde va la IA que mira: con un
     libro colectivo de 2294 graduados son media hora de preguntas, y la
-    pantalla mostraba «425 de 425» y parecía parada (2026-11-28).
+    pantalla mostraba «425 de 425» y parecía parada (2026-11-28). También la
+    búsqueda de parecidos en el padrón («buscando parecidos en el padrón de»),
+    que con 2281 graduados eran dos minutos callados.
 
     ``juez`` mira la imagen (``resumir(texto, imagen=)``); ``corrector`` compara
     lecturas en texto (``resumir(texto)``). ``releer`` es la otra mirada de la
@@ -189,7 +191,13 @@ def revisar_los_nombres(
 
     candidatos: dict[Hashable, list] = {}
     if padron is not None and len(padron):
-        for clave, votado in votados.items():
+        # Con 2281 graduados de un libro colectivo esto eran unos 2 minutos sin
+        # decir nada, y la pantalla pasaba a «parece bloqueado» (UPD3859802,
+        # 2026-11-28): dice por dónde va, y atiende la cancelación al avisar.
+        avisar = _Avisos(avance, documento)
+        for hechos, (clave, votado) in enumerate(votados.items(), start=1):
+            if avisar("buscando parecidos en el padrón de", hechos, len(votados)) and control is not None:
+                control.check()
             persona = por_clave[clave]
             suyos = [
                 otra
@@ -349,8 +357,35 @@ def en_las_filas(filas: Sequence, revisados: Mapping[int, NombreRevisado]) -> li
         )
     return salida
 
-#: Cada cuántos segundos se dice por dónde va la IA que mira los nombres.
+#: Cada cuántos segundos se dice por dónde va el revisor: la búsqueda en el
+#: padrón y la IA que mira los nombres.
 SEGUNDOS_ENTRE_AVISOS = 2.0
+
+
+class _Avisos:
+    """Dice por dónde va un paso del revisor, como mucho cada ``SEGUNDOS_ENTRE_AVISOS`` y siempre al terminar.
+
+    Se llama desde el hilo que recorre: ``avance(que, hechos, total)`` llega
+    desde ahí. Devuelve si tocaba avisar -- aunque no haya ``avance`` --, para
+    que quien recorre aproveche ese momento para consultar el control.
+    """
+
+    def __init__(self, avance: Callable[[str, int, int], None] | None, documento: str) -> None:
+        self._avance = avance
+        self._documento = documento
+        self._ultimo: float | None = None
+
+    def __call__(self, que: str, hechos: int, total: int) -> bool:
+        ahora = time.monotonic()
+        if hechos < total and self._ultimo is not None and ahora - self._ultimo < SEGUNDOS_ENTRE_AVISOS:
+            return False
+        self._ultimo = ahora
+        if self._avance is not None:
+            try:
+                self._avance(que, hechos, total)
+            except Exception:  # noqa: BLE001 - el aviso nunca rompe la revisión
+                logger.debug("no se pudo avisar del avance de los nombres de %s", self._documento, exc_info=True)
+        return True
 
 
 def _mirar(
@@ -362,17 +397,7 @@ def _mirar(
     desde dos. Las preguntas van de a ``lectores``. Cada pocos segundos,
     ``avance`` dice cuántas lleva de cuántas, desde este hilo.
     """
-    ultimo = [0.0]
-
-    def avisar(que: str, hechos: int, total: int) -> None:
-        ahora = time.monotonic()
-        if avance is None or (hechos < total and ahora - ultimo[0] < SEGUNDOS_ENTRE_AVISOS):
-            return
-        ultimo[0] = ahora
-        try:
-            avance(que, hechos, total)
-        except Exception:  # noqa: BLE001 - el aviso nunca rompe la revisión
-            logger.debug("no se pudo avisar del avance de los nombres de %s", documento, exc_info=True)
+    avisar = _Avisos(avance, documento)
 
     imagenes: dict[Hashable, bytes] = {}
     con_imagen = [persona for persona in personas if votados[persona.clave].nombre and persona.imagen is not None]

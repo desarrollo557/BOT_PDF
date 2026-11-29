@@ -328,7 +328,11 @@ class TestElIdentificador:
         # Los nombres buenos siguen: la terminación de género, una letra de más o de
         # menos y los apellidos extranjeros no cuentan.
         for bueno in ("DIANA BERNARDA IGLESIAS THEVENIN", "NICOLAS LUQUE OCAMPO", "HERNAN ALONSO DIAZ", "JHON SMITH WRIGHT",
-                      "ISRAEL SCHMIDT MCCAUSLAND", "ISAAC SAAVEDRA PEÑARANDA", "ANA JULIETH OSPINA", "MERCY NAIZZIR DIAZ"):
+                      "ISRAEL SCHMIDT MCCAUSLAND", "ISAAC SAAVEDRA PEÑARANDA", "ANA JULIETH OSPINA", "MERCY NAIZZIR DIAZ",
+                      # Apellidos a una letra de uno conocido que el OCR nunca confunde (L/Z, Y/M):
+                      # el operador, 2026-11-28, actas de Enfermería 2002 y 2004 con el nombre impreso.
+                      # Nombres inventados con esos apellidos.
+                      "MARTA LAMBRAÑO DIAZ", "ANA LUCIA ROYERO CASTRO"):
             assert nombre_a_la_perfeccion(bueno, conocidas), bueno
 
 

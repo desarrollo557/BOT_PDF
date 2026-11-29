@@ -90,18 +90,111 @@ def desempatar_numero(
 #: Cuánto se parecen dos palabras para tomarlas por la misma, mal leída.
 PARECIDO_MINIMO = 0.6
 
+#: Las partículas de un nombre: van con la palabra que las sigue («DE LA HOZ»,
+#: «DEL CARMEN») y no lo identifican.
+CONECTORES = frozenset({"DE", "DEL", "LA", "LAS", "LOS", "Y", "SAN", "SANTA", "VDA", "VIUDA"})
+
+
+def bloques_del_nombre(nombre: str | None) -> list[tuple[str, ...]]:
+    """Las palabras del nombre en bloques: cada partícula con la palabra que la sigue, y las del final con la anterior.
+
+    «MARIA DEL CARMEN PEREZ DE LA HOZ» son MARIA · DEL CARMEN · PEREZ · DE LA
+    HOZ: así se mueven juntas al poner el nombre en el orden del papel.
+    """
+    bloques: list[list[str]] = []
+    pendientes: list[str] = []
+    for palabra in (nombre or "").split():
+        pendientes.append(palabra)
+        if palabra not in CONECTORES:
+            bloques.append(pendientes)
+            pendientes = []
+    if pendientes:
+        if bloques:
+            bloques[-1].extend(pendientes)
+        else:
+            bloques.append(pendientes)
+    return [tuple(bloque) for bloque in bloques]
+
+
+def _cabeza(bloque: Sequence[str]) -> str:
+    """La palabra que dice quién es el bloque: la última que no es partícula."""
+    return next((palabra for palabra in reversed(bloque) if palabra not in CONECTORES), bloque[-1])
+
+
+def parejas_de_bloques(unos: Sequence[Sequence[str]], otros: Sequence[Sequence[str]]) -> dict[int, int]:
+    """Qué bloque de ``otros`` es cada bloque de ``unos``, la misma palabra o mal leída: índice -> índice.
+
+    Por su parecido (``PARECIDO_MINIMO``), de la pareja más parecida a la que
+    menos, y cada bloque una sola vez. Sólo por la grafía: nunca por el sitio.
+    """
+    puntos = sorted(
+        (
+            (SequenceMatcher(None, _cabeza(uno), _cabeza(otro)).ratio(), i, j)
+            for i, uno in enumerate(unos)
+            for j, otro in enumerate(otros)
+        ),
+        key=lambda punto: (-punto[0], punto[1], punto[2]),
+    )
+    casadas: dict[int, int] = {}
+    tomados: set[int] = set()
+    for parecido, i, j in puntos:
+        if parecido < PARECIDO_MINIMO:
+            break
+        if i in casadas or j in tomados:
+            continue
+        casadas[i] = j
+        tomados.add(j)
+    return casadas
+
+
+def en_el_orden_de(nombre: str | None, orden: str | None) -> str | None:
+    """Las palabras de ``nombre``, con su grafía, en el orden en que las escribe ``orden``.
+
+    El operador (2026-11-28): el nombre «en la misma posición de nombre y
+    apellido» que el papel. ``orden`` es otra lectura del mismo renglón: sólo
+    dice dónde va cada palabra; la grafía es la de ``nombre``, y no se añade ni
+    se quita ninguna. Cada bloque (``bloques_del_nombre``) casa con el suyo por
+    su parecido; los que no casan por la grafía casan por su sitio si quedan
+    tantos de un lado como del otro, y si no, siguen al bloque que tenían
+    delante en ``nombre`` (o, si eran los primeros, van delante del que los
+    seguía). Si ni dos bloques casan, no es la misma persona -- o no se sabe --
+    y el nombre queda como estaba.
+    """
+    if not nombre or not orden:
+        return nombre
+    suyos, del_papel = bloques_del_nombre(nombre), bloques_del_nombre(orden)
+    casadas = parejas_de_bloques(suyos, del_papel)
+    if len(casadas) < 2:
+        return nombre
+    sueltos = [i for i in range(len(suyos)) if i not in casadas]
+    libres = [j for j in range(len(del_papel)) if j not in casadas.values()]
+    if sueltos and len(sueltos) == len(libres):
+        casadas.update(zip(sueltos, libres, strict=True))
+        sueltos = []
+
+    def sitio(i: int) -> tuple[int, int, int]:
+        if i in casadas:
+            return casadas[i], 0, i
+        if (antes := max((k for k in casadas if k < i), default=None)) is not None:
+            return casadas[antes], 1, i
+        return casadas[min(k for k in casadas if k > i)], -1, i
+
+    return " ".join(palabra for i in sorted(range(len(suyos)), key=sitio) for palabra in suyos[i])
+
 
 def votar_nombre(
     principal: str | None, otras: Sequence[str | None], conocidas: Collection[str] = ()
 ) -> tuple[str | None, str | None]:
     """El nombre que dicen la mayoría de las lecturas, y por qué revisarlo si no hay mayoría.
 
-    Las lecturas son la de la página entera (``principal``, apellidos primero)
-    y las de cada zona donde la ficha escribe el nombre. Si dos dicen las
-    mismas palabras, vale eso, con el orden de la principal o, si ella no es
-    de la mayoría, el de la zona de Observaciones (apellidos primero). Si no,
-    se vota palabra por palabra: para cada palabra de la principal, la grafía
-    que repiten las otras; con un empate, la que está en la lista de nombres
+    Las lecturas son la ``principal`` -- la del renglón que escribe el nombre,
+    que da su orden -- y las de las otras zonas donde el papel lo repite. Si
+    dos dicen las mismas palabras, vale eso, siempre en el orden de la
+    principal (``en_el_orden_de``): hasta el 2026-11-28, si ella no era de la
+    mayoría, quedaba el orden de la zona de Observaciones, con los apellidos
+    primero, y el operador pidió el nombre «tal cual» el papel. Si no, se vota
+    palabra por palabra: para cada palabra de la principal, la grafía que
+    repiten las otras; con un empate, la que está en la lista de nombres
     conocidos. Lo que no se pueda votar se queda como lo leyó la principal, y
     a revisión.
     """
@@ -115,7 +208,8 @@ def votar_nombre(
     if votos >= 2:
         if principal and frozenset(principal.split()) == mayoria:
             return principal, None
-        return next(lectura for lectura in reversed(lecturas) if frozenset(lectura.split()) == mayoria), None
+        votada = next(lectura for lectura in reversed(lecturas) if frozenset(lectura.split()) == mayoria)
+        return en_el_orden_de(votada, principal) if principal else votada, None
     base = (principal or lecturas[0]).split()
     resto = [lectura.split() for lectura in lecturas if lectura != (principal or lecturas[0])]
     votado: list[str] = []

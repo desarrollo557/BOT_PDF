@@ -30,13 +30,23 @@ sigue cortando como antes. Cada petición tiene su tiempo límite en su adaptado
 Un proceso del pool atiende un trabajo a la vez, así que el latido es del
 proceso: lo comparten los hilos que abre el trabajo (las lecturas en paralelo
 de la IA) sin pasarlo de mano en mano.
+
+**La petición en vuelo también late** (2026-11-28, ``en_vuelo``). Una consulta
+de chat a Mistral -- el lector del estudiante, el juez del nombre -- tarda de 7
+a 60 s, y el latido de ``Consumo.peticion`` llega sólo al volver: la pantalla
+decía «el proceso parece bloqueado» con la petición en el aire. Mientras el
+adaptador espera la respuesta, un hilo late cada ``INTERVALO_EN_VUELO``
+segundos, y se apaga al volver la respuesta o la excepción. Hasta un tope: la
+petición que pasa de su propio tiempo límite ya no late, y el vigilante la
+sigue viendo callada, como antes.
 """
 
 from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 #: Cada cuánto, como mucho, sale un latido: una noticia cada pocos segundos
 #: basta para el vigilante y no llena la cola de avance con cientos por minuto.
@@ -78,3 +88,80 @@ def pulso() -> None:
         avisar()
     except Exception:  # noqa: BLE001 - la telemetría nunca rompe el trabajo
         return
+
+
+# -- la petición en vuelo ------------------------------------------------------------
+
+#: Cada cuántos segundos late una petición mientras espera su respuesta. Por
+#: debajo de ``INTERVALO``, que es quien manda: con 3 s sale un latido cada 6
+#: como mucho, muy lejos de los 45 s en que la pantalla empieza a decir «lento»
+#: (``api/jobs.SEGUNDOS_PARA_LENTO``).
+INTERVALO_EN_VUELO = 3.0
+
+
+def _activo() -> bool:
+    with _cerrojo:
+        return _avisar is not None
+
+
+@contextmanager
+def en_vuelo(
+    *,
+    tope: float | None = None,
+    sigue: Callable[[], object] | None = None,
+    intervalo: float | None = None,
+    pulsar: Callable[[], None] | None = None,
+) -> Iterator[None]:
+    """Mientras dura el bloque -- una petición HTTP en el aire --, el trabajo late cada ``intervalo`` segundos.
+
+    El latido sale de un hilo propio de la petición (un ``Event`` por bloque, sin
+    identificar hilos), que se apaga y se recoge al salir del bloque, con la
+    respuesta o con la excepción, ``Cancelled`` incluida. Deja de latir antes:
+
+    * pasados ``tope`` segundos: la petición que pasa de su tiempo límite ya
+      no está esperando una respuesta, está colgada, y el vigilante tiene que
+      verla callada;
+    * si ``sigue`` -- el control del trabajo, que levanta ``Cancelled`` si el
+      operador lo detuvo -- lanza: un trabajo cancelado no se hace pasar por
+      vivo. Su ``Cancelled`` no sube desde este hilo; lo levanta el trabajo en
+      su próxima consulta.
+
+    Sin un trabajo encendido (``activar``) y sin ``pulsar`` no se abre ningún
+    hilo. ``pulsar`` es lo que se llama en cada latido; por omisión, ``pulso``.
+    ``intervalo``, por omisión ``INTERVALO_EN_VUELO``, leído al entrar.
+    """
+    latir = pulsar or pulso
+    if pulsar is None and not _activo():
+        yield
+        return
+    cada = INTERVALO_EN_VUELO if intervalo is None else intervalo
+    parar = threading.Event()
+    desde = time.monotonic()
+
+    def latiendo() -> None:
+        while not parar.wait(cada):
+            if tope is not None and time.monotonic() - desde > tope:
+                return
+            if sigue is not None:
+                try:
+                    sigue()
+                except BaseException:  # noqa: BLE001 - cancelado o sin control: deja de latir, nada más
+                    return
+                if parar.is_set():
+                    return
+            try:
+                latir()
+            except Exception:  # noqa: BLE001 - la telemetría nunca rompe el trabajo
+                return
+
+    hilo = threading.Thread(target=latiendo, name="latido-en-vuelo", daemon=True)
+    hilo.start()
+    try:
+        yield
+    finally:
+        parar.set()
+        # ``wait`` vuelve en cuanto se pone la bandera y el hilo sale enseguida.
+        # Si está dentro de ``sigue`` -- el control en pausa lo retiene hasta
+        # reanudar o cancelar --, no se le espera más de un intervalo: es un
+        # hilo demonio y sale solo en cuanto el control lo suelta.
+        hilo.join(timeout=cada)

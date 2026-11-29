@@ -473,8 +473,13 @@ class TestEstadoDeSalud:
         assert estado["warnings"] == []
 
     def test_un_silencio_largo_pasa_a_stalled(self):
+        # 2026-11-28: el umbral pasó de 20 s a ``SEGUNDOS_PARA_BLOQUEADO`` (120):
+        # una consulta de chat a Mistral tarda hasta 60 s y la pantalla daba por
+        # bloqueado un trabajo que esperaba su respuesta. Antes eran 25 s aquí.
+        from resolutions.api.jobs import SEGUNDOS_PARA_BLOQUEADO
+
         progreso = _abierto()
-        progreso.last_event_monotonic = _time.monotonic() - 25
+        progreso.last_event_monotonic = _time.monotonic() - SEGUNDOS_PARA_BLOQUEADO - 5
         estado = progreso.as_dict()
         assert estado["health"] == "stalled"
         assert "sin novedades" in estado["warnings"][0].lower()

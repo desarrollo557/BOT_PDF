@@ -25,6 +25,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 
+from ..application import latido
 from ..application.consumo import Consumo, anotar_uso_json
 from ..application.ports import ResumenNoDisponible
 from ..domain.acta_consejo import sin_cortes
@@ -267,7 +268,13 @@ class MistralResumidor:
         with turno(self._turnos):
             if self._antes_de_pedir is not None:
                 self._antes_de_pedir()
-            with urllib.request.urlopen(request, timeout=self._config.timeout_seconds) as respuesta:
+            # Mientras la respuesta no vuelve -- de 7 a 60 s una consulta de
+            # chat --, el trabajo late: la pantalla decía «parece bloqueado»
+            # con la petición en el aire (2026-11-28). Hasta su tiempo límite.
+            with (
+                latido.en_vuelo(tope=self._config.timeout_seconds, sigue=self._antes_de_pedir),
+                urllib.request.urlopen(request, timeout=self._config.timeout_seconds) as respuesta,
+            ):
                 return json.load(respuesta)
 
     def _espera(self, intento: int) -> float:

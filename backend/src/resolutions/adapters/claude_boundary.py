@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 from anthropic import Anthropic
 
+from ..application import latido
 from ..application.consumo import Consumo, anotar_uso_anthropic
 from .boundary_prompt import (
     INSTRUCTIONS,
@@ -25,7 +26,7 @@ from .boundary_prompt import (
     describe_unusable,
     parse_answer,
 )
-from .claude_vision import REINTENTOS, SEGUNDOS_POR_PETICION
+from .claude_vision import REINTENTOS, SEGUNDOS_POR_PETICION, TOPE_DEL_LATIDO
 
 logger = logging.getLogger(__name__)
 
@@ -65,18 +66,20 @@ class ClaudeBoundaryOracle:
             return {}
 
         try:
-            message = self._client.messages.create(
-                model=self._config.model,
-                max_tokens=self._config.max_tokens,
-                system=[
-                    {
-                        "type": "text",
-                        "text": INSTRUCTIONS,
-                        "cache_control": {"type": "ephemeral"},
-                    }
-                ],
-                messages=[{"role": "user", "content": build_question(pages, seams)}],
-            )
+            # La espera de la respuesta late (2026-11-28, ``latido.en_vuelo``).
+            with latido.en_vuelo(tope=TOPE_DEL_LATIDO):
+                message = self._client.messages.create(
+                    model=self._config.model,
+                    max_tokens=self._config.max_tokens,
+                    system=[
+                        {
+                            "type": "text",
+                            "text": INSTRUCTIONS,
+                            "cache_control": {"type": "ephemeral"},
+                        }
+                    ],
+                    messages=[{"role": "user", "content": build_question(pages, seams)}],
+                )
         except Exception as error:  # noqa: BLE001 - an outage degrades, it does not fail the box
             logger.warning(
                 "Claude no respondió (%s); las costuras dudosas van a revisión",

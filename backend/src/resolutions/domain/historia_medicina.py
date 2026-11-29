@@ -20,7 +20,8 @@ los apellidos primero -- «YAMHURE MURILLO ALVARO ANIBAL» --. El operador lo
 señaló así (2026-11-03): «de esta manera podríamos relacionar; usemos la IA
 para leer los nombres». La capa de texto no basta: de 98 páginas de internados
 sólo dejaba relacionar 5 pares. La IA, leyendo sólo esos dos renglones en
-mosaico, los leyó casi todos.
+mosaico, los leyó casi todos. Desde el 2026-11-28 el nombre que se entrega va en
+el orden de la ficha, «tal cual el papel»; el pie sólo vota la grafía.
 
 Cuando el mismo estudiante vuelve a aparecer más adelante, separado por otro
 -- Baleta, Ballestas y otra vez Baleta (UPD 3859613, págs. 1 a 6) --, cada tramo
@@ -35,6 +36,7 @@ from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from functools import lru_cache
 
 from .doble_lectura import Franja
 from .historia_academica import Expediente, Ficha, plano
@@ -326,17 +328,56 @@ PARECIDO_A_MEDIAS = 0.6
 PARTE_COMUN = 0.75
 
 
-def _palabras(nombre: str) -> list[str]:
-    return [p for p in re.findall(r"[A-Z]+", plano(nombre)) if len(p) >= 3 and p not in _CONECTORES]
+#: Cuántos nombres partidos y cuántas parejas de palabras comparadas se
+#: recuerdan (2026-11-28). El revisor de nombres busca a cada graduado de un
+#: libro colectivo entre las personas parecidas del padrón, y compara MARIA con
+#: MARIA o GARCIA con GARCIA cientos de veces por graduado: cada nombre se parte
+#: y cada pareja se compara una vez. Sólo las parejas que la cota del largo no
+#: descarta, que son las caras. Medido con 2281 graduados contra un padrón de
+#: 3700 personas: de 690 s a ~70 s, con el mismo resultado. Unos megabytes.
+NOMBRES_EN_MEMORIA = 1 << 14
+PAREJAS_EN_MEMORIA = 1 << 16
+
+
+@lru_cache(maxsize=NOMBRES_EN_MEMORIA)
+def _palabras(nombre: str) -> tuple[str, ...]:
+    return tuple(p for p in re.findall(r"[A-Z]+", plano(nombre)) if len(p) >= 3 and p not in _CONECTORES)
+
+
+@lru_cache(maxsize=PAREJAS_EN_MEMORIA)
+def _parecido(una: str, otra: str) -> float:
+    return SequenceMatcher(None, una, otra).ratio()
+
+
+@lru_cache(maxsize=PAREJAS_EN_MEMORIA)
+def _distancia(una: str, otra: str) -> int:
+    return damerau_levenshtein(una, otra)
 
 
 def _parecidas(una: str, otra: str) -> bool:
-    return una == otra or SequenceMatcher(None, una, otra).ratio() >= PARECIDO_DE_PALABRA
+    """Iguales, o con ``PARECIDO_DE_PALABRA`` de ``difflib``.
+
+    Antes de comparar letra a letra, el largo (2026-11-28): el parecido nunca
+    pasa de ``2·menor/(los dos largos)``, así que dos palabras de largos muy
+    distintos no pueden parecerse. El mismo resultado, sin comparar.
+    """
+    if una == otra:
+        return True
+    if 2.0 * min(len(una), len(otra)) / (len(una) + len(otra)) < PARECIDO_DE_PALABRA:
+        return False
+    return _parecido(una, otra) >= PARECIDO_DE_PALABRA
 
 
 def _a_medias(una: str, otra: str) -> bool:
-    """Por la distancia de edición: «VELESEUZ» y «VELASQUEZ» son tres cambios en nueve letras."""
-    return 1 - damerau_levenshtein(una, otra) / max(len(una), len(otra)) >= PARECIDO_A_MEDIAS
+    """Por la distancia de edición: «VELESEUZ» y «VELASQUEZ» son tres cambios en nueve letras.
+
+    La distancia nunca es menor que la diferencia de largos: si ya con ella no
+    llegan, no se calcula (2026-11-28). El mismo resultado.
+    """
+    mas_largo = max(len(una), len(otra))
+    if 1 - abs(len(una) - len(otra)) / mas_largo < PARECIDO_A_MEDIAS:
+        return False
+    return 1 - _distancia(una, otra) / mas_largo >= PARECIDO_A_MEDIAS
 
 
 def mismo_estudiante(uno: str | None, otro: str | None) -> bool | None:
@@ -410,9 +451,11 @@ class NombreVotado:
 def nombre_por_consenso(lecturas: Sequence[str | None], conocidas: Collection[str] = ()) -> NombreVotado:
     """El nombre que dicen las lecturas del mismo estudiante, palabra por palabra.
 
-    Se parte de la primera -- el pie de las notas, con los apellidos primero --
-    y cada palabra suya se vota con su pareja en las demás lecturas, en
-    cualquier orden. Gana la grafía con más lecturas; en un empate, la de la
+    Se parte de la primera -- en Medicina el pie de las notas, a máquina -- y
+    cada palabra suya se vota con su pareja en las demás lecturas, en
+    cualquier orden. El voto elige la grafía; el orden del nombre que se
+    entrega lo pone después el campo del nombre de la ficha (``tal_cual_el_papel``
+    de ``revision_de_nombres``, 2026-11-28). Gana la grafía con más lecturas; en un empate, la de la
     lista de nombres conocidos y si no, la de la primera. Una palabra que no
     confirma ni otra lectura ni la lista queda como se leyó y en
     ``sin_confirmar``: la lista no corrige por su cuenta («CIFUENTES
@@ -951,7 +994,13 @@ def _cartulina_completa(expediente: Expediente, clases: Sequence[str | None]) ->
 
 
 def _nombre_del_expediente(expediente: Expediente, clases: Sequence[str | None], nombres: Mapping[int, str]) -> str | None:
-    """El del pie de sus notas, que va con los apellidos primero, como el FUID; si no, el de su ficha."""
+    """El del pie de sus notas, a máquina; si no, el de su ficha.
+
+    Es el que compara ``_unir_los_tramos`` y el que llevan las unidades al
+    salir de aquí. El orden del nombre que se entrega ya no es el del pie, con
+    los apellidos primero, sino el de «Nombre del alumno» de la ficha: lo pone
+    el worker al final (``_tal_cual_el_papel``; el operador, 2026-11-28).
+    """
     for clase in (NOTAS_DE_MEDICINA, FICHA_DE_MEDICINA):
         for numero in expediente.paginas:
             if clases[numero - 1] == clase and nombres.get(numero):

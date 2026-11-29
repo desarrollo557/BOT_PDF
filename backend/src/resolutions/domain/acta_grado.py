@@ -2470,6 +2470,11 @@ def nombre_a_la_perfeccion(
         # letra cambiada -- «CAHLOS», «MIOUEL», «BERMUOEZ» -- o, la primera, sin
         # su inicial -- «AURICIO», «RACIELA» --: la capa de texto del escáner
         # (1980-1999, medido el 2026-11-28). Si no, el PDF va por su cédula.
+        todas = clave(nombre or "").split()
+        if any(una == otra and una in CONECTORES for una, otra in zip(todas, todas[1:], strict=False)):
+            # «ISABSL ELISA DE DE JULIO»: un conector repetido no lo escribe nadie
+            # en un nombre; es el renglón de la fecha leído como nombre.
+            return False
         return not any(
             palabra not in conocidas
             and (palabra_imposible_en_un_nombre(palabra) or _mal_leida_a_maquina(palabra, conocidas, primera=n == 0))
@@ -2508,6 +2513,28 @@ def _a_una_letra_de_una_conocida(palabra: str, conocidas: Collection[str]) -> bo
 _FINALES_QUE_VARIAN = frozenset("AOEHY")
 
 
+#: Las letras que el OCR confunde entre sí, medidas en la capa de texto de las
+#: actas a máquina de Odontología 1980-1999 (2026-11-28): CAHLOS, ALVAHO
+#: (H/R); MIOUEL, BERMUOEZ, OUDITH, OECILIA, FLCREZ (O/G, O/D, O/J, O/C, C/O);
+#: FRAHCO (H/N); TORFES, BUSFILLO, FUELLO, RAPAEL (F/R, F/T, F/P); SARCIA,
+#: SUELVAS, BASRIOS (S/G, S/B, S/R); CAELOS, SALAZAE, FLOREE (E/R, E/Z);
+#: FLOIEZ, BELIRAN (I/R, I/T); MELELDEZ, BLELVAS (L/N, L/U); JAKIER (K/V);
+#: BARRAWA (W/Z); VENGARA (N/R); GARLOS, DARLOS (G/C, D/C); RUELLO (R/P);
+#: CARUONA, CARUOS (U/M, U/L); GUINTERO (G/Q); y las de siempre: I/L, U/V, O/Q.
+_CONFUSIONES_DEL_OCR = frozenset(
+    frozenset(par)
+    for par in (
+        "HR", "OG", "OD", "OJ", "OC", "HN", "FR", "FT", "FP", "SG", "SB", "SR", "ER", "EZ", "IR", "IT",
+        "LN", "LU", "KV", "WZ", "NR", "GC", "DC", "RP", "UM", "UL", "GQ", "IL", "UV", "OQ", "OA",
+        # El escáner de 1983-1986: CARIEN (I/M), RICABDO (B/R), MANIEL (I/U),
+        # BARCIA (B/G), MELINDEZ (I/E).
+        "IM", "BR", "IU", "BG", "IE",
+        # ISABSL (S/E), ATFREDO (T/L), BENAAMIN (A/J), LURTADO (L/H), AUAREZ (A/S).
+        "SE", "TL", "AJ", "LH", "AS",
+    )
+)
+
+
 def _mal_leida_a_maquina(palabra: str, conocidas: Collection[str], *, primera: bool) -> bool:
     """Si la palabra a máquina es una conocida con una letra cambiada, o -- la primera del nombre -- sin su inicial.
 
@@ -2516,14 +2543,26 @@ def _mal_leida_a_maquina(palabra: str, conocidas: Collection[str], *, primera: b
     -- y la terminación de género no cuenta. Lo midió la capa de texto de
     las actas 1980-1999 de Odontología (2026-11-28): «CAHLOS», «TORFES»,
     «BERMUOEZ», «FRAHCO» son CARLOS, TORRES, BERMUDEZ, FRANCO.
+
+    Y sólo un cambio que el OCR hace de verdad (``_CONFUSIONES_DEL_OCR``): H
+    por R, O por D, F por T… LAMBRAÑO no es ZAMBRANO ni ROYERO es ROMERO mal
+    leídos: son apellidos, y un OCR no confunde la L con la Z ni la Y con la M
+    (el operador, 2026-11-28, actas de Enfermería 2002 y 2004, nombre impreso
+    y claro y el PDF salió por su número).
     """
     if len(palabra) < LETRAS_DE_UNA_CONOCIDA_MAL_LEIDA:
         return False
     for otra in conocidas:
         if len(otra) == len(palabra):
             distintas = [i for i, (a, b) in enumerate(zip(palabra, otra, strict=True)) if a != b]
-            if len(distintas) == 1 and not (
-                distintas[0] == len(palabra) - 1 and palabra[-1] in _FINALES_QUE_VARIAN and otra[-1] in _FINALES_QUE_VARIAN
+            if (
+                len(distintas) == 1
+                and frozenset((palabra[distintas[0]], otra[distintas[0]])) in _CONFUSIONES_DEL_OCR
+                and not (
+                    distintas[0] == len(palabra) - 1
+                    and palabra[-1] in _FINALES_QUE_VARIAN
+                    and otra[-1] in _FINALES_QUE_VARIAN
+                )
             ):
                 return True
         elif primera and len(otra) == len(palabra) + 1 and otra[1:] == palabra:

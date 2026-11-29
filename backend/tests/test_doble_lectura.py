@@ -68,6 +68,9 @@ def test_el_nombre_se_vota_entre_la_pagina_y_sus_dos_zonas():
     """UPD3859718: la página dice «OLEA»; el renglón del nombre y Observaciones, OLGA."""
     from resolutions.domain.doble_lectura import votar_nombre
 
+    # 2026-11-28: con la página fuera de la mayoría, el orden ya no es el de
+    # Observaciones (apellidos primero) sino el de la principal, «tal cual el
+    # papel» (``en_el_orden_de``); aquí los dos coinciden.
     assert votar_nombre("ALVAREZ LONDONO OLEA", ["OLGA ALVAREZ LONDONO", "ALVAREZ LONDONO OLGA"]) == (
         "ALVAREZ LONDONO OLGA", None,
     )

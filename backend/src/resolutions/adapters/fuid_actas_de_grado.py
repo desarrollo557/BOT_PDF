@@ -254,8 +254,8 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
             # «05410249 A 05410253», si su nombre no se leyó a la perfección.
             fila = {**fila, "numero": _rango_de_la_colectiva(str(fila["acta_colectiva"]))}
         # Sólo «NOMBRE - ESPECIALIDAD», también en el acta colectiva (el
-        # operador, 2026-11-28: «ACTA DE GRADO 05410249 A 05410253 - 29-10-2010
-        # - ACOSTA OSPINO SINDY PAOLA - ENFERMERA, así está muy mal»). Antes la
+        # operador, 2026-11-28, de «ACTA DE GRADO 05410249 A 05410253 -
+        # 29-10-2010 - <NOMBRE> - ENFERMERA»: «así está muy mal»). Antes la
         # fila empezaba por el nombre del PDF de su acta (2026-11-13); el número
         # del acta va en «desde».
         asunto = asunto_del_acta_de_grado(fila)

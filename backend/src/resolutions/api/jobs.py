@@ -52,6 +52,19 @@ FAILED_MARK = "x"
 #: entero en cada sondeo de la pantalla.
 MAX_REVIEW_REASONS = 500
 
+#: Desde cuántos segundos sin noticias la salud del trabajo dice «el proceso va
+#: lento» y desde cuántos «parece bloqueado» (``JobProgress._health_summary``).
+#: Hasta el 2026-11-28 eran 8 y 20 s, y una sola consulta de chat a Mistral --
+#: el lector del estudiante, el juez del nombre -- tarda de 7 a 60 s: la pantalla
+#: daba por bloqueado un trabajo que esperaba su respuesta. Ahora la petición en
+#: vuelo late (``application.latido.en_vuelo``) y estos umbrales dejan margen
+#: para lo que todavía calla un rato -- una página de Tesseract, un PDF grande
+#: al escribirse --. Sólo es lo que se le dice al operador: el vigilante que
+#: corta un trabajo de verdad atascado es otro (``minutos_sin_avance`` de
+#: ``api/ejecucion.py``, 20 minutos) y no cambia.
+SEGUNDOS_PARA_LENTO = 45
+SEGUNDOS_PARA_BLOQUEADO = 120
+
 #: Etapas que llevan su propio contador y su propio reloj. Todas tardan lo
 #: bastante como para que callarse durante ellas parezca un cuelgue.
 STAGES_WITH_PROGRESS = frozenset(
@@ -281,11 +294,11 @@ class JobProgress:
             warnings.append(f"{self.failed_pages} páginas marcadas para comprobar")
 
         silent = self.silent_seconds
-        if silent >= 20:
+        if silent >= SEGUNDOS_PARA_BLOQUEADO:
             detalle = f"sin novedades desde hace {silent:.0f} s; el proceso parece bloqueado"
             warnings.insert(0, detalle)
             return "stalled", warnings
-        if silent >= 8:
+        if silent >= SEGUNDOS_PARA_LENTO:
             detalle = f"sin novedades desde hace {silent:.0f} s; el proceso va lento"
             warnings.insert(0, detalle)
             return "slow", warnings

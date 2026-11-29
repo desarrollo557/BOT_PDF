@@ -22,6 +22,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from .doble_lectura import bloques_del_nombre, en_el_orden_de, parejas_de_bloques
 from .historia_academica import plano
 from .historia_medicina import (
     NombreVotado,
@@ -195,3 +196,97 @@ def nombre_del_asunto(asunto: str | None) -> str | None:
 def corregida_comparando(votado: NombreVotado, respuesta: str, lecturas: Sequence[str | None]) -> str | None:
     """Lo que la IA de texto corrigió comparando las lecturas, sólo en las palabras sin confirmar."""
     return corregir_con_la_ia(votado, respuesta, lecturas)
+
+
+# -- tal cual el papel ----------------------------------------------------------------
+#
+# El operador, 2026-11-28, para toda la Universidad: «primero número
+# consecutivo, después nombre y apellido tal cual salen en el documento, en la
+# misma posición de nombre y apellido, y luego la especialidad». De las
+# historias, preguntado, eligió «Tal cual el papel», aunque la carpeta quede
+# mezclada: «Betty Luz Zabaleta Muñoz» va así, y «Arroyo Vitola Elsa» también.
+# El orden lo da el campo del nombre de la ficha; las otras apariciones -- el
+# rótulo a máquina con los apellidos primero, el pie de las notas, los padres --
+# sólo eligen la grafía de cada palabra.
+
+#: Dónde escribe el nombre la ficha de Enfermería: lo que dice la nota de Revisión.
+CAMPO_DEL_ESTUDIANTE = "el renglón «Nombre del estudiante»"
+
+
+@dataclass(frozen=True, slots=True)
+class NombreDelPapel:
+    """El nombre en el orden del papel y, si el campo dice más palabras, por qué va a Revisión."""
+
+    nombre: str | None
+    #: Por qué revisarlo: el campo del nombre trae palabras que el nombre elegido
+    #: no tiene. Empieza por ``SE_LEYO_DISTINTO``: la Revisión de nombres lo
+    #: reconoce como suyo y lo saca de la cola al confirmar o corregir.
+    motivo: str | None = None
+    #: Las palabras que se le añadieron, del campo.
+    completado_con: tuple[str, ...] = ()
+    #: La lectura del campo que dio el orden o las palabras que faltaban.
+    del_campo: str | None = None
+
+
+def tal_cual_el_papel(
+    nombre: str | None,
+    del_campo: Sequence[str | None],
+    *,
+    campo: str = CAMPO_DEL_ESTUDIANTE,
+    completar: bool = True,
+) -> NombreDelPapel:
+    """El nombre elegido, con sus palabras en el orden en que las escribe el campo del nombre de la ficha.
+
+    ``del_campo`` son las lecturas de ese campo -- el renglón ampliado, la
+    página leída por la IA, la capa de texto --, de la más fiable a la menos.
+    Sólo cuentan las del mismo estudiante: dos palabras suyas, por lo menos,
+    tienen que casar con las del nombre (``parejas_de_bloques``).
+
+    * **El orden** es el de la lectura que más palabras casa con el nombre; en
+      un empate, la primera. La grafía de cada palabra es la del nombre: la que
+      ya votaron las lecturas, la IA y el padrón (``en_el_orden_de``).
+    * **Un nombre con menos palabras que el campo** («ARROYO VITOLO» donde el
+      papel dice «Arroyo Vitola Elsa», UPD3859724, 2026-11-28) va a Revisión
+      con su motivo. Si cada palabra suya casa con una de esa lectura, se toma
+      la lectura completa: su orden y sus palabras de más, con la grafía del
+      nombre en las que comparten. Las palabras de más son del papel: no se
+      inventa ninguna. Si no casan todas, se queda como estaba, y a Revisión.
+    * **Sin** ``completar`` -- el nombre que dio el operador para esa cédula,
+      que una persona miró en el papel -- sólo se pone en orden: lo que lee
+      el OCR no le añade palabras ni lo devuelve a Revisión.
+    """
+    if not nombre:
+        return NombreDelPapel(nombre)
+    suyos = bloques_del_nombre(nombre)
+    lecturas = []
+    for lectura in dict.fromkeys(lectura for lectura in del_campo if lectura):
+        bloques = bloques_del_nombre(lectura)
+        if len(casadas := parejas_de_bloques(suyos, bloques)) >= 2:
+            lecturas.append((lectura, bloques, casadas))
+    if not lecturas:
+        return NombreDelPapel(nombre)
+    mas_larga = max(lecturas, key=lambda leida: len(leida[1]))
+    if completar and len(mas_larga[1]) > len(suyos):
+        lectura, bloques, casadas = mas_larga
+        if len(casadas) == len(suyos):
+            suyo_de = {j: i for i, j in casadas.items()}
+            completo = [suyos[suyo_de[j]] if j in suyo_de else bloque for j, bloque in enumerate(bloques)]
+            de_mas = tuple(palabra for j, bloque in enumerate(bloques) if j not in suyo_de for palabra in bloque)
+            completado = " ".join(palabra for bloque in completo for palabra in bloque)
+            return NombreDelPapel(
+                completado,
+                motivo=(
+                    f"{SE_LEYO_DISTINTO}: «{nombre}» / «{lectura}»; {campo} trae {' '.join(de_mas)}, que el "
+                    f"nombre elegido no tenía: se completó con lo que dice el papel"
+                ),
+                completado_con=de_mas,
+                del_campo=lectura,
+            )
+        motivo = (
+            f"{SE_LEYO_DISTINTO}: «{nombre}» / «{lectura}»; {campo} trae más palabras que el nombre elegido "
+            "y no todas casan: se dejó como estaba"
+        )
+    else:
+        motivo = None
+    orden = max(lecturas, key=lambda leida: len(leida[2]))[0]
+    return NombreDelPapel(en_el_orden_de(nombre, orden), motivo=motivo, del_campo=orden)

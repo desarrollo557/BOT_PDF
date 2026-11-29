@@ -42,6 +42,7 @@ from io import BytesIO
 
 from PIL import Image
 
+from ..application import latido
 from ..application.consumo import Consumo
 from ..application.control import Cancelled
 from ..application.ports import OcrResult
@@ -304,7 +305,13 @@ class MistralOcr:
             try:
                 with turno(self._turnos):
                     self._seguir()
-                    with urllib.request.urlopen(peticion, timeout=self._config.timeout_seconds) as conexion:
+                    # La espera de la respuesta late (2026-11-28): una tanda de
+                    # páginas tarda lo suyo, y el latido de ``Consumo`` llega
+                    # sólo al volver. Hasta su tiempo límite.
+                    with (
+                        latido.en_vuelo(tope=self._config.timeout_seconds, sigue=self._antes_de_pedir),
+                        urllib.request.urlopen(peticion, timeout=self._config.timeout_seconds) as conexion,
+                    ):
                         return json.load(conexion)
             except Cancelled:
                 raise
