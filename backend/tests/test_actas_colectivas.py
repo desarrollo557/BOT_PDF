@@ -463,7 +463,7 @@ class TestElInventario:
         assert f"04_{nury.asunto}.pdf" in [s.rsplit("/", 1)[-1] for s in salidas]
 
     def test_la_fila_del_graduado_es_solo_nombre_y_especialidad(self):
-        """«ACTA DE GRADO 05410249 A 05410253 - 29-10-2010 - ACOSTA OSPINO SINDY PAOLA - ENFERMERA, así está muy mal».
+        """«ACTA DE GRADO 05410249 A 05410253 - 29-10-2010 - PEREZ GOMEZ ANA LUCIA - ENFERMERA, así está muy mal» (nombre cambiado).
 
         El operador, 2026-11-28: la fila del graduado de un acta colectiva dice
         sólo «NOMBRE - ESPECIALIDAD»; el número del acta va en «desde». Su PDF
@@ -489,7 +489,7 @@ class TestElInventario:
         base = {"tipo": "ACTA DE GRADO", "acta": "N/A", "titulo": "ENFERMERA", "fecha": "29-10-2010", "cedula": "",
                 "numero": "", "acta_colectiva": "ACTA DE GRADO 05410249 A 05410253", "pagina_inicial": 40,
                 "pagina_final": 41, "archivo": "LIBRO.pdf"}
-        assert fila_del_fuid({**base, "nombre": "ACOSTA OSPINO SINDY PAOLA"}).asunto == "ACOSTA OSPINO SINDY PAOLA - ENFERMERA"
+        assert fila_del_fuid({**base, "nombre": "PEREZ GOMEZ ANA LUCIA"}).asunto == "PEREZ GOMEZ ANA LUCIA - ENFERMERA"
         # Sin nombre ni cédula, el número del acta, su fecha y sus páginas: el número es de toda la promoción.
         assert fila_del_fuid({**base, "nombre": ""}).asunto == "ACTA NO. 05410249 A 05410253 - ENFERMERA - 29-10-2010 - PAGINAS 40-41"
         con_cedula = fila_del_fuid({**base, "nombre": "", "cedula": "45761728"}).asunto
