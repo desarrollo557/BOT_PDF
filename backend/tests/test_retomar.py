@@ -209,8 +209,9 @@ class TestLeerSoloLoQueFalta:
         registros, _ = ReadDiplomaBook(ocr=None).execute(FuenteDeCuatro(), paginas=[3])
         agrupacion = group_by_record(registros, por_pagina=True)
         agrupacion.verify_integrity(total_pages=4, paginas=[3])
-        # Sin cédula ni nombre se llama por su página, no por ser la primera.
-        assert agrupacion.groups[0].code.value == "003"
+        # Sin cédula ni nombre se llama por su página, no por ser la primera; y
+        # como su página sola es un nombre simple, la lleva también detrás (2026-11-28).
+        assert agrupacion.groups[0].code.value == "PAGINAS-3-3"
 
 
 # -- la carpeta retomada, de punta a punta ----------------------------------------

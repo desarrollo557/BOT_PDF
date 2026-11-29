@@ -400,7 +400,9 @@ def test_la_ia_solo_nombra_con_palabras_del_papel():
 def test_ningun_pdf_se_llama_sin_nombre():
     from resolutions.api.worker.historias import _nombre_del_pdf
 
-    assert _nombre_del_pdf(2, Ficha(), paginas=(3, 4)) == "02_PAGINAS-3-4.pdf"
+    # Sin nombre, sus páginas en el lugar del nombre y la especialidad detrás:
+    # el formato del operador (2026-11-28), como las calificaciones.
+    assert _nombre_del_pdf(2, Ficha(), paginas=(3, 4), especialidad="ENFERMERIA") == "02_PAGINAS 3-4 - ENFERMERIA.pdf"
     assert "SIN-NOMBRE" not in _nombre_del_pdf(7, Ficha(cedula="33116012"), paginas=(13, 14))
 
 
@@ -633,19 +635,30 @@ def test_el_codigo_sin_rotulo_empieza_por_el_anio_de_ingreso():
     assert codigo_sin_rotulo("840222", None) is None
 
 
-def test_el_pdf_se_llama_orden_nombre_y_cedula():
-    """Lo dictó el operador el 2026-10-30: sin «HISTORIA-ACADEMICA»."""
+def test_el_pdf_se_llama_orden_nombre_y_especialidad():
+    """El formato que dictó el operador el 2026-11-28 para toda la Universidad: «NN_NOMBRE - ESPECIALIDAD».
+
+    Antes, «04_BARRIOS-RIVERA-HELIDA-45427277.pdf» (2026-10-30). El nombre, tal
+    cual lo escribe la ficha; la cédula, la tarjeta o la libreta van en su
+    columna del FUID, no en el nombre.
+    """
     from resolutions.api.worker.historias import _nombre_del_pdf
 
-    assert _nombre_del_pdf(4, Ficha(nombre="BARRIOS RIVERA HELIDA", cedula="45427277")) == "04_BARRIOS-RIVERA-HELIDA-45427277.pdf"
-    assert _nombre_del_pdf(8, Ficha(nombre="BERDUGO FIGUEROA GLORIA")) == "08_BERDUGO-FIGUEROA-GLORIA.pdf"
     assert (
-        _nombre_del_pdf(9, Ficha(nombre="CABARCAS PARDO CONCEPCION", tarjeta="611208-03173"))
-        == "09_CABARCAS-PARDO-CONCEPCION-61120803173.pdf"
+        _nombre_del_pdf(4, Ficha(nombre="BARRIOS RIVERA HELIDA", cedula="45427277"), especialidad="ENFERMERIA")
+        == "04_BARRIOS RIVERA HELIDA - ENFERMERIA.pdf"
     )
-    # Recortado por el nombre: la cédula queda entera.
-    largo = _nombre_del_pdf(1, Ficha(nombre="A" * 120, cedula="1047382991"))
-    assert largo.endswith("-1047382991.pdf") and len(largo) <= 80 + len(".pdf")
+    # En el orden del papel: no se reordena.
+    assert _nombre_del_pdf(8, Ficha(nombre="GLORIA BERDUGO FIGUEROA"), especialidad="MEDICINA") == (
+        "08_GLORIA BERDUGO FIGUEROA - MEDICINA.pdf"
+    )
+    # Sin programa que lo diga, el tipo documental.
+    assert _nombre_del_pdf(9, Ficha(nombre="CABARCAS PARDO CONCEPCION", tarjeta="611208-03173")) == (
+        "09_CABARCAS PARDO CONCEPCION - HISTORIA ACADEMICA.pdf"
+    )
+    # Recortado por el nombre: la especialidad queda entera.
+    largo = _nombre_del_pdf(1, Ficha(nombre="A" * 120, cedula="1047382991"), especialidad="ENFERMERIA")
+    assert largo.endswith(" - ENFERMERIA.pdf") and len(largo) <= 100 + len(".pdf")
 
 
 def test_la_cedula_de_la_ficha_de_los_90_sólo_con_su_rotulo():

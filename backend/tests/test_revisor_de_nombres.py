@@ -229,7 +229,8 @@ def test_las_nominas_y_los_certificados_usan_el_revisor_comun(tmp_path):
     # Sólo la persona: el listado no tiene nombre que asegurar.
     assert list(revisados) == [0] and recortadas == [3]
     assert tulio.nombre == "CASTELLAR MEZA TULIO" and revisados[0].estado == CORREGIDO
-    assert nombre_del_pdf(1, tulio, carpeta=tmp_path).startswith("01_CASTELLAR-MEZA-TULIO")
+    # «NN_NOMBRE - TIPO», el formato del operador (2026-11-28).
+    assert nombre_del_pdf(1, tulio, carpeta=tmp_path).startswith("01_CASTELLAR MEZA TULIO - NOMINAS")
 
     filas = [{"nombre": tulio.nombre, "observaciones": ""}, {"nombre": None, "observaciones": ""}]
     informe: dict = {}

@@ -250,8 +250,10 @@ class TestElNombreDelListado:
 
     def test_el_nombre_lleva_la_fecha_asegurada(self):
         documento = self._paquete()
-        assert nombre_del_pdf(5, documento) == "05_NOMINA-03-07-1984.pdf"
-        assert nombre_del_pdf(5, documento, inicial=(13, 7, 1984)) == "05_NOMINA-13-07-1984.pdf"
+        # Con sus páginas: la fecha sola no distingue un listado (2026-11-28).
+        # Con espacios, el formato del operador (2026-11-28).
+        assert nombre_del_pdf(5, documento) == "05_NOMINA - 03-07-1984 - PAGINAS 5-6.pdf"
+        assert nombre_del_pdf(5, documento, inicial=(13, 7, 1984)) == "05_NOMINA - 13-07-1984 - PAGINAS 5-6.pdf"
 
     def test_la_fila_la_cola_y_lo_anotado_dicen_el_nombre_nuevo(self):
         documento = self._paquete()
@@ -264,10 +266,13 @@ class TestElNombreDelListado:
         (hecho,) = _con_el_nombre_asegurado(
             [(5, documento, "05_NOMINA-03-07-1984.pdf", "03/07/1984")], [fila], cola, aparte, None
         )
-        assert hecho[2] == fila["archivo_generado"] == "05_NOMINA-13-07-1984.pdf"
-        assert cola[0]["reason"].startswith("05_NOMINA-13-07-1984.pdf: ")
-        assert "05_NOMINA-13-07-1984.pdf" in aparte["notices"][0]
-        assert aparte[CLAVE_DEL_INFORME]["detalle"][0]["documento"] == "05_NOMINA-13-07-1984.pdf"
+        nuevo = "05_NOMINA - 13-07-1984 - PAGINAS 5-6.pdf"
+        assert hecho[2] == fila["archivo_generado"] == nuevo
+        assert cola[0]["reason"].startswith(f"{nuevo}: ")
+        assert nuevo in aparte["notices"][0]
+        assert aparte[CLAVE_DEL_INFORME]["detalle"][0]["documento"] == nuevo
+        # Y su asunto, con la misma fecha que su PDF (2026-11-28).
+        assert fila["asunto"] == "NOMINA - 13-07-1984 - PAGINAS 5-6"
 
     def test_sin_correccion_el_nombre_no_cambia(self):
         documento = self._paquete()

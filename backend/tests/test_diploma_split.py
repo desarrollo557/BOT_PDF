@@ -153,7 +153,9 @@ class TestNombres:
         la esquina, no del OCR.
         """
         grupo = group_by_record([registro(152)]).groups[0]
-        assert grupo.code.value == "001"
+        # El consecutivo no está en el papel: «001_DIPLOMA» no es verídico, y va
+        # por sus páginas, que siempre son verdad (2026-11-28).
+        assert grupo.code.value == "PAGINAS-152-152"
 
     def test_una_pagina_ilegible_sigue_saliendo_como_archivo(self):
         """Para que alguien pueda mirarla, en vez de perderse en un montón común."""

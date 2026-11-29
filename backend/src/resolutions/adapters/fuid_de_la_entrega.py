@@ -30,6 +30,7 @@ campo de abajo, sin tocar nada más.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
@@ -44,6 +45,8 @@ from ..domain.nomina import NOMINA
 from . import fuid_actas_de_consejo, fuid_actas_de_grado, fuid_historias, fuid_nominas
 from .fuid_actas_de_grado import NO_LEIDO, ubicacion
 from .fuid_inventory import FuidInventory
+
+logger = logging.getLogger(__name__)
 
 #: El sufijo del FUID de cada subcarpeta: «UPD3859753__FUID.xlsx», como el de
 #: cada libro de diplomas.
@@ -341,12 +344,17 @@ CONVERSORES: dict[str, Callable[[Mapping[str, object]], FuidRow | None]] = {
 }
 
 
-def archivo_de(fila: Mapping[str, object]) -> str:
-    """El archivo de la fila: el PDF en que quedó, o el original y sus páginas."""
+def _pdf_generado(fila: Mapping[str, object]) -> str:
+    """El PDF en que quedó la fila al dividir, o ``""`` si no se escribió uno suyo."""
     generado = str(fila.get("archivo_generado") or "")
     if not generado and (dividido := _DIVIDIDO.search(str(fila.get("resultado") or ""))):
         generado = dividido.group(1)
-    if generado:
+    return generado
+
+
+def archivo_de(fila: Mapping[str, object]) -> str:
+    """El archivo de la fila: el PDF en que quedó, o el original y sus páginas."""
+    if generado := _pdf_generado(fila):
         return generado
     archivo = str(fila.get("archivo") or "")
     desde, hasta = _entero(fila.get("pagina_inicial")), _entero(fila.get("pagina_final"))
@@ -375,6 +383,7 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
         convertida = replace(
             convertida, tomo=tomo_de_la_ruta(str(fila.get("carpeta") or ""), str(fila.get("archivo") or ""))
         )
+    convertida = _sin_asunto_simple(fila, convertida)
     archivo = archivo_de(fila)
     # Una fila hecha que ya dice su archivo -- la resolución partida en
     # «03_RESOLUCION-00031.pdf» -- no lleva además el del original.
@@ -383,6 +392,49 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
             convertida, notas="; ".join(parte for parte in (convertida.notas, f"Archivo: {archivo}") if parte)
         )
     return convertida
+
+
+#: Las filas cuyo asunto no pasa por la red de los nombres simples: la historia
+#: académica, cuyo asunto es el nombre del estudiante o N/A (lo lee así la
+#: auditoría de los datos); el acta de consejo, que lleva su resumen; el PDF
+#: entregado entero con el nombre del cliente; y la fila que ya hizo su
+#: habilidad (resoluciones, diplomas), que nombra con la regla en su origen.
+_SIN_LA_RED = frozenset({HISTORIA_ACADEMICA, SIN_ESTUDIANTE, TIPO_DOCUMENTAL, PDF_ENTERO, FILA_HECHA})
+
+
+def _sin_asunto_simple(fila: Mapping[str, object], convertida: FuidRow) -> FuidRow:
+    """La fila sin un asunto simple: la red del FUID de la regla de los nombres (2026-11-28).
+
+    Cada habilidad ya nombra con lo que distingue al documento
+    (``con_identificador``). Si a una fila se le escapa un asunto que no dice
+    nada -- «CEREMONIA DE GRADO», «N/A - ODONTOLOGIA», «LISTA DE ALUMNOS» --,
+    aquí se corrige y se dice en el registro: si su PDF sí lleva un nombre que
+    lo distingue, el asunto es ése (el asunto dice lo mismo que el PDF, el
+    estándar único de la Universidad); si no, sus páginas, las mismas que le
+    añade al PDF el escritor (``sin_nombre_simple``). Sin nota en el FUID: las
+    NOTAS van al cliente vacías.
+    """
+    from ..domain.nombre_con_identificador import (
+        con_identificador,
+        es_nombre_simple,
+        raiz_del_nombre,
+    )
+
+    tipo = str(fila.get("tipo") or TIPO_DOCUMENTAL)
+    if tipo in _SIN_LA_RED or not es_nombre_simple(convertida.asunto):
+        return convertida
+    del_pdf = raiz_del_nombre(_pdf_generado(fila))
+    if del_pdf and not es_nombre_simple(del_pdf):
+        asunto = del_pdf
+    else:
+        base = convertida.asunto if convertida.asunto.strip() not in ("", NO_LEIDO) else tipo
+        asunto = con_identificador(base, paginas=(fila.get("pagina_inicial"), fila.get("pagina_final")))
+    if asunto == convertida.asunto:
+        return convertida
+    logger.warning(
+        "%s: el asunto «%s» es un nombre simple; en el FUID va «%s»", fila.get("archivo") or "fila", convertida.asunto, asunto
+    )
+    return replace(convertida, asunto=asunto)
 
 
 def filas_del_fuid(filas: Sequence[Mapping[str, object]]) -> list[FuidRow]:

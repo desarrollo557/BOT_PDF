@@ -179,9 +179,11 @@ def test_el_asunto_del_acta_lleva_su_sesion_y_su_resumen_con_los_nombres():
     )
     fila = fila_de_acta({"acta": "ACTA ORDINARIA", "numero": "022", "resumen": f"  {resumen}\n"})
     assert fila.asunto == f"ACTA DE CONSEJO DE FACULTAD - ORDINARIA - {resumen}"
-    # Sin resumen («Solo OCR»), el asunto como antes: sin un «- N/A» colgando.
+    # Sin resumen («Solo OCR»), sin un «- N/A» colgando; y como «ACTA DE CONSEJO
+    # DE FACULTAD - EXTRAORDINARIA» sola es un nombre simple, el asunto es el
+    # nombre de su PDF, con su número (2026-11-28).
     sin_resumen = fila_de_acta({"acta": "ACTA EXTRAORDINARIA", "numero": "09"})
-    assert sin_resumen.asunto == "ACTA DE CONSEJO DE FACULTAD - EXTRAORDINARIA"
+    assert sin_resumen.asunto == "ACTA DE CONSEJO DE FACULTAD - EXTRAORDINARIA - 09"
     # Y al resumidor se le pide nombrar a las personas, no la lista de asistentes.
     from resolutions.adapters.mistral_resumen import INSTRUCCIONES
 
@@ -349,7 +351,8 @@ def test_el_fuid_lleva_la_oficina_de_su_carpeta_y_las_filas_de_todas_las_habilid
     assert planilla.oficina_productora.endswith("FACULTAD DE DERECHO Y CIENCIAS POLITICAS")
     assert [fila[0] for fila in planilla.filas] == ["1", "2"]
     assert planilla.filas[0][2].startswith("RESOLUCION 00031")
-    assert planilla.filas[1][2] == "ACTA DE CONSEJO DE FACULTAD - ORDINARIA"
+    # Sin resumen, el asunto es el nombre de su PDF: nunca un nombre simple (2026-11-28).
+    assert planilla.filas[1][2] == "ACTA DE CONSEJO DE FACULTAD - ORDINARIA - 02 - 22-01-2004"
     assert planilla.filas[1][15] == ""  # NOTAS va vacía (2026-10-30)
 
 
@@ -402,7 +405,8 @@ def test_el_fuid_de_actas_es_el_formato_original_con_el_resumen_en_el_asunto(tmp
     # Se ajusta y la fila crece para que se lea; el acta sin resumen, como siempre.
     assert hoja["C14"].alignment.wrap_text
     assert hoja.row_dimensions[14].height > 20
-    assert hoja["C15"].value == "ACTA DE CONSEJO DE FACULTAD - EXTRAORDINARIA"
+    # Sin resumen, el nombre de su PDF: con su número y su fecha (2026-11-28).
+    assert hoja["C15"].value == "ACTA DE CONSEJO DE FACULTAD - EXTRAORDINARIA - 023 - 19-12-2016"
     assert hoja.row_dimensions[15].height == 20
     # Las de siempre siguen donde estaban: fechas extremas y folios.
     assert (hoja["F14"].value, hoja["L14"].value) == ("13/12/2016", 15)

@@ -320,7 +320,8 @@ class TestLasHojasPrevias:
         filas = filas_de_resoluciones(
             agrupacion.groups, nombre_del_archivo="1992-2002- tomo 2.pdf", texto_de=lambda n: paginas[n - 1]
         )
-        assert filas[0].asunto == "SOLICITUD DE EXAMEN"
+        # Su título solo no la distingue: con sus páginas (2026-11-28).
+        assert filas[0].asunto == "SOLICITUD DE EXAMEN - PAGINAS 1-1"
         assert (filas[0].consecutivo_inicial, filas[0].consecutivo_final) == ("N/A", "N/A")
         assert stats.previas == {1: "su propio documento: SOLICITUD DE EXAMEN"}
 
@@ -475,7 +476,9 @@ class TestElEscritorNombraPorElAsunto:
         escritor = PyMuPDFAssembler(asunto_de=lambda g: asuntos[g.code.value], entregado_en=hondo)
         escrito = escritor.write(origen, GroupingResult(groups=grupos_), tmp_path / "salida")
         nombres = [ruta.name for ruta in escrito.outputs]
-        assert nombres[0] == "01_SOLICITUD DE EXAMEN.pdf"
+        # Un asunto simple que se le escapó a quien lo nombra lleva sus páginas: la red del escritor (2026-11-28).
+        # Y el recorte para caber en el espejo se lleva lo de delante, nunca sus páginas.
+        assert nombres[0] == "01_SOLICITUD - PAGINAS 1-1.pdf"
         # Sin los dos puntos que Windows no admite, y recortado para caber en el espejo.
         assert nombres[1].startswith("02_RESOLUCION 007-1998") and ":" not in nombres[1]
         assert len(hondo) + 1 + len(nombres[1]) <= 260

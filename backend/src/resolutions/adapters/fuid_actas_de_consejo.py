@@ -61,10 +61,23 @@ def asunto_con_resumen(fila: Mapping[str, object], resumen: str | None = None) -
     El operador, 2026-11-09: el asunto es el acta, su sesión y su resumen, con
     el nombre de las personas que menciona. Sin resumen -- «Solo OCR» -- el
     asunto queda sin él, no con un «- N/A» al final.
+
+    Sin resumen, «ACTA DE CONSEJO DE FACULTAD - ORDINARIA» es un nombre simple
+    -- el mismo en todas las filas de la caja --: el asunto es entonces el
+    nombre de su PDF, con su número, su fecha y, si no hay número, sus páginas
+    (``nombre_del_acta_de_consejo``, el operador, 2026-11-28: «nunca un nombre
+    genérico»). Con resumen sigue sin el número, como pidió el 2026-11-11.
     """
+    from ..application.acta_consejo import nombre_del_acta_de_consejo
+
     asunto = asunto_del_acta(fila)
     resumen = _resumen(fila.get("resumen")) if resumen is None else resumen
-    return f"{asunto} - {resumen}" if resumen != NO_LEIDO else asunto
+    if resumen != NO_LEIDO:
+        # El resumen dice de qué trató esa sesión: con él no es un nombre simple.
+        return f"{asunto} - {resumen}"
+    return nombre_del_acta_de_consejo(
+        fila.get("acta"), fila.get("numero"), fila.get("fecha"), (fila.get("pagina_inicial"), fila.get("pagina_final"))
+    )
 
 
 def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow:

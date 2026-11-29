@@ -256,6 +256,12 @@ def output_filename(
                 quien = ""
             elif quien and len(quien) > sobra:
                 quien = slugify(quien, max_length=sobra)
+            if len(etiqueta) > room and literal:
+                # El nombre tal cual de la Universidad, recortado por delante:
+                # la cola que lo identifica -- «PAGINAS 5-9» -- nunca (2026-11-28).
+                from .nombre_con_identificador import recortado
+
+                etiqueta = recortado(etiqueta, room)
             if len(etiqueta) > room:
                 etiqueta = etiqueta[:room].rstrip(" .-")
         piezas = [fragment, *([quien] if quien else []), f"{etiqueta}-{radicado}" if radicado else etiqueta]

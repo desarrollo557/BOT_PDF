@@ -238,6 +238,13 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
         numero = _leido(fila.get("numero"))
         asunto = asunto_del_acta_de_grado(fila)
         desde_hasta = (numero or (str(inicial) if _es_numero(inicial) else NO_LEIDO), cedula)
+    elif acta.endswith(ANULADA) and not fila.get("acta_colectiva"):
+        # El acta individual anulada, a máquina, con su graduado: el mismo texto
+        # que su PDF, «PEDRO PEREZ GOMEZ - ODONTOLOGO - ANULADA». Antes iba por
+        # la rama de la colectiva y el FUID decía «ACTA DE GRADO No. 5 ANULADA -
+        # ODONTOLOGO», que no casa con su PDF (2026-11-28).
+        asunto = asunto_del_acta_de_grado(fila)
+        desde_hasta = (_numero_del_acta(fila).removesuffix(f" {ANULADA}"), cedula)
     elif acta.endswith(ANULADA):
         # El acta anulada no gradúa a nadie (UPD3859802, 2026-11-13): su fila
         # es la del acta, que lo dice, y no la de un graduado en blanco. Con el

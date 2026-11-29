@@ -144,6 +144,18 @@ def _record_split_job(payload: dict, task, tipo=None) -> dict:
             done=0,
             total=len(agrupacion.groups),
         )
+        # El diploma se llama como el asunto de su fila del FUID, el mismo
+        # texto, con el orden delante: «07_ALBERTO FERNANDEZ - ODONTOLOGO -
+        # 7882907.pdf» (el formato que dictó el operador el 2026-11-28: «si es
+        # diploma que vaya la cédula»). La fila es la de la página que lo abre.
+        # Las matrículas siguen con su código y su título.
+        asunto_del_diploma = None
+        if perfil_de(str((report.get("stats") or {}).get("document_type") or tipo or "diploma")).clave == "diplomas":
+            asuntos = {fila.pagina_inicial: fila.asunto for fila in filas}
+
+            def asunto_del_diploma(grupo):
+                return asuntos.get(grupo.page_numbers[0])
+
         entregado = entregar(
             agrupacion,
             origen=taller.source,
@@ -160,6 +172,8 @@ def _record_split_job(payload: dict, task, tipo=None) -> dict:
                 con_titulo=True,
                 mayusculas=True,
                 nombre=taller.name,
+                asunto_de=asunto_del_diploma,
+                entregado_en=taller.delivered_to,
             ),
             en_revision=[
                 int(item["page"]) for item in outcome.review_queue if item.get("page")

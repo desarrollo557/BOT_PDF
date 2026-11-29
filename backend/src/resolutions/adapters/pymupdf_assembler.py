@@ -146,11 +146,35 @@ def nombre_por_su_asunto(indice: int, asunto: str, budget: int, extension: str =
     """
     prefijo = f"{indice:02d}{PREFIX_SEPARATOR}"
     cabe = max(MIN_DOCUMENT_STEM, min(MAX_ASUNTO_EN_EL_NOMBRE, budget - len(prefijo) - len(extension)))
-    texto = literal_fragment(asunto.upper())
-    if len(texto) > cabe:
-        recortado = texto[:cabe]
-        texto = (recortado.rsplit(" ", 1)[0] if " " in recortado else recortado).rstrip(" .,;-–—")
+    from ..domain.nombre_con_identificador import recortado
+
+    # Recortado por delante: la cola que lo identifica -- «PAGINAS 1-1» -- no
+    # se pierde nunca (2026-11-28).
+    texto = recortado(literal_fragment(asunto.upper()), cabe)
     return f"{prefijo}{texto}{extension}"
+
+
+def sin_nombre_simple(nombre: str, paginas: list[int], documento: str | None = None) -> str:
+    """El nombre tal cual, o con sus páginas si es simple: la última red antes de escribir el PDF.
+
+    Quien parte el documento ya nombra con lo que lo distingue
+    (``con_identificador``); si algo se le escapa -- «CEREMONIA DE GRADO»,
+    «RESOLUCION» sin número --, aquí lleva sus páginas, que siempre son
+    verdad, y queda dicho en el registro (el operador, 2026-11-28: «no quiero
+    que exista un documento guardado con un nombre simple»). Son las mismas
+    páginas que su fila del FUID añade en ``fuid_de_la_entrega``: el PDF y la
+    fila dicen lo mismo.
+    """
+    from ..domain.nombre_con_identificador import con_identificador, es_nombre_simple
+
+    if not paginas or not es_nombre_simple(nombre):
+        return nombre
+    identificado = con_identificador(nombre, paginas=(min(paginas), max(paginas)))
+    if identificado != nombre:
+        logger.warning(
+            "%s: el PDF se iba a llamar «%s», un nombre simple; se escribe «%s»", documento or "documento", nombre, identificado
+        )
+    return identificado
 
 
 def presupuesto_en(carpeta: str) -> int:
@@ -447,6 +471,17 @@ class PyMuPDFAssembler:
                 # medio escribir.
                 self._control.check()
                 asunto = self._asunto_de(group) if self._asunto_de is not None else None
+                # La red de la regla de los nombres simples (2026-11-28): lo que
+                # se llama tal cual -- el acta de la Universidad, la resolución
+                # por su asunto -- y todavía no dice nada que lo distinga, lleva
+                # sus páginas, y se dice en el registro.
+                if asunto:
+                    asunto = sin_nombre_simple(asunto, group.page_numbers, self._nombre)
+                kind = (
+                    sin_nombre_simple(group.kind, group.page_numbers, self._nombre)
+                    if group.nombre_literal and group.kind
+                    else group.kind
+                )
                 name = (
                     nombre_por_su_asunto(index, asunto, budget)
                     if asunto
@@ -457,7 +492,7 @@ class PyMuPDFAssembler:
                         prefix=self._prefix,
                         con_titulo=self._con_titulo,
                         mayusculas=self._mayusculas,
-                        kind=group.kind,
+                        kind=kind,
                         sin_radicado=self._sin_radicado,
                         radicado_en=self._radicado_en,
                         literal=group.nombre_literal,

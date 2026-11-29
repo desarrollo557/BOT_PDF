@@ -37,10 +37,18 @@ def asunto(group: PageGroup, resuelve: str | None = None, *, nombre_del_archivo:
     una resolución: su asunto es el título que imprimen -- «SOLICITUD DE
     EXAMEN» -- y, si no imprimen ninguno, de dónde salieron y qué páginas
     son (``nombre_por_su_origen``). Nunca un nombre genérico (2026-11-27).
+    Y si el título que imprimen no las distingue -- «UNIVERSIDAD DE
+    CARTAGENA», «CONSTANCIA» --, también sus páginas (``con_identificador``,
+    2026-11-28): sólo las páginas, que no cambian aunque el revisor de fechas
+    corrija la fecha después de escribir el PDF.
     """
+    from ..domain.nombre_con_identificador import con_identificador
+
     if es_de_las_previas(group.code.value):
         titulo = (group.title or group.code.raw or "").strip()
-        return (titulo or nombre_por_su_origen(nombre_del_archivo, group.page_numbers)).upper()
+        previas = (titulo or nombre_por_su_origen(nombre_del_archivo, group.page_numbers)).upper()
+        paginas = (group.page_numbers[0], group.page_numbers[-1]) if group.page_numbers else None
+        return con_identificador(previas, paginas=paginas)
     if resuelve:
         return f"RESOLUCION {group.code.value} - {resuelve}".upper()
     # Con el título, la misma forma que con lo que resuelve: «RESOLUCION NNN -

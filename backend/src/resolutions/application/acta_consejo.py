@@ -166,6 +166,7 @@ from ..domain.graduado import (
 )
 from ..domain.graduado import cedula as cedula_leida
 from ..domain.grouping import GroupingResult, PageGroup
+from ..domain.nombre_con_identificador import con_identificador
 from ..domain.nombres import (
     calidad,
     clave,
@@ -656,23 +657,40 @@ def nombre_de_la_sesion(fila: FilaDeActa) -> str:
         # páginas. Nunca «CEREMONIA DE GRADO» sola (2026-11-28).
         return nombre_de_lo_que_no_es_un_graduado(_datos_de_la_fila(fila))
     if fila.tipo == TIPO_DOCUMENTAL:
-        # El acta de consejo se llama con lo que dice su fila del FUID: el
-        # comienzo del asunto, el número de la columna D y la fecha de la F,
-        # «ACTA DE CONSEJO DE FACULTAD - ORDINARIA - 022 - 17-12-2012». Lo eligió
-        # el operador el 2026-11-13: buscaba en la carpeta los PDF por lo que
-        # dice el FUID y «01_ACTA-ORDINARIA-NO-022-17-12-2012.pdf» no salía. Lo
-        # que no se leyó no entra: ni un «N/A» ni un número inventado.
-        numero = fila.numero.strip()
-        partes = [
-            serie_del_acta(fila.acta),
-            *([numero] if numero and numero != NO_APLICA else []),
-            *([fila.fecha] if fila.fecha != NO_APLICA else []),
-        ]
-        return _NO_VALE_EN_UNA_CARPETA.sub("-", " - ".join(partes)).strip(" .")
+        return nombre_del_acta_de_consejo(fila.acta, fila.numero, fila.fecha, (fila.pagina_inicial, fila.pagina_final))
     partes = [fila.acta if fila.acta != NO_APLICA else "ACTA SIN NUMERO"]
     if fila.fecha != NO_APLICA:
         partes.append(fila.fecha)
-    return _NO_VALE_EN_UNA_CARPETA.sub("-", " - ".join(partes)).strip(" .")
+    # Sin número, la fecha sola no la distingue: sus páginas (2026-11-28).
+    return con_identificador(
+        _NO_VALE_EN_UNA_CARPETA.sub("-", " - ".join(partes)).strip(" ."),
+        paginas=(fila.pagina_inicial, fila.pagina_final),
+    )
+
+
+def nombre_del_acta_de_consejo(acta: object, numero: object, fecha: object, paginas: tuple[object, object]) -> str:
+    """«ACTA DE CONSEJO DE FACULTAD - ORDINARIA - 022 - 17-12-2012»: el PDF de un acta de consejo.
+
+    Se llama con lo que dice su fila del FUID: el comienzo del asunto, el
+    número de la columna D y la fecha de la F. Lo eligió el operador el
+    2026-11-13: buscaba en la carpeta los PDF por lo que dice el FUID y
+    «01_ACTA-ORDINARIA-NO-022-17-12-2012.pdf» no salía. Lo que no se leyó no
+    entra: ni un «N/A» ni un número inventado.
+
+    Sin número leído, «ACTA DE CONSEJO DE FACULTAD» -- o con su fecha sola,
+    que no la distingue -- es un nombre simple: van sus páginas del libro,
+    «ACTA DE CONSEJO DE FACULTAD - PAGINAS 5-9» (``con_identificador``, el
+    operador, 2026-11-28). Es también el asunto de su fila del FUID cuando no
+    lleva resumen (``fuid_actas_de_consejo``).
+    """
+    del_numero = str(numero or "").strip()
+    del_dia = str(fecha or "").strip()
+    partes = [
+        serie_del_acta(str(acta or "")),
+        *([del_numero] if del_numero and del_numero != NO_APLICA else []),
+        *([del_dia] if del_dia and del_dia != NO_APLICA else []),
+    ]
+    return con_identificador(_NO_VALE_EN_UNA_CARPETA.sub("-", " - ".join(partes)).strip(" ."), paginas=paginas)
 
 
 def _leido(valor: object) -> str | None:
@@ -1385,11 +1403,16 @@ class InventariarActa:
         ]
         if reparto.previas and sesiones[0].desde != reparto.previas[0]:
             desde, hasta = reparto.previas
-            # Con el mismo formato de nombre que las del libro que preceden.
+            # Con el mismo formato de nombre que las del libro que preceden, y
+            # con sus páginas: «PAGINAS PREVIAS» sola es un nombre simple
+            # (2026-11-28).
             sesiones.insert(
                 0,
                 SesionDeActa(
-                    0, PAGINAS_PREVIAS, (PiezaDeActa(SIN_SESION, desde, hasta),), literal=sesiones[0].literal
+                    0,
+                    con_identificador(PAGINAS_PREVIAS, paginas=(desde, hasta)),
+                    (PiezaDeActa(SIN_SESION, desde, hasta),),
+                    literal=sesiones[0].literal,
                 ),
             )
         _comprobar_que_cubre(sesiones, total)

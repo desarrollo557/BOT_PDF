@@ -68,7 +68,9 @@ class TestLaCedulaDejaPasoAlNombre:
 
     def test_sin_ninguno_de_los_dos_queda_el_orden(self):
         record = DiplomaRecord(page_number=1, folio_mark=MarcaDeFolio.PRESENTE)
-        assert archivo(record) == "001_DIPLOMA.pdf"
+        # «001_DIPLOMA» es un nombre simple y su consecutivo no está en el papel:
+        # sus páginas (2026-11-28).
+        assert archivo(record) == "paginas-1-1_DIPLOMA.pdf"
 
 
 class TestUnTituloTieneQueNombrarUnaEspecialidad:

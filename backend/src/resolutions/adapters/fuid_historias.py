@@ -85,8 +85,9 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
     Universidad: el alumno (``CALIFICACIONES``) con su asunto «NOMBRE -
     ODONTOLOGIA», el código en el consecutivo inicial y la cédula (o N/A) en el
     final; la lista de la promoción (``LISTA_DE_ALUMNOS``) con su título impreso
-    en el asunto y N/A en los dos consecutivos. Las historias siguen como
-    estaban: la cédula delante y el código detrás.
+    en el asunto y N/A en los dos consecutivos. Las historias, con el asunto de
+    su fila (el formato del operador, 2026-11-28) y la cédula delante y el
+    código detrás.
     """
     tipo = fila.get("tipo")
     if tipo not in (HISTORIA_ACADEMICA, CALIFICACIONES, LISTA_DE_ALUMNOS):
@@ -104,10 +105,14 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
         asunto = str(fila.get("asunto") or "").strip() or LISTA_DE_ALUMNOS
         consecutivo_inicial = consecutivo_final = NO_LEIDO
     else:
-        # Sólo el nombre (2026-11-06). Las hojas sueltas de Medicina dicen
-        # además qué hoja son: «… - CERTIFICADO DE MATRICULA», «… - RECIBO DE
-        # CAJA» (el operador, 2026-11-03): un estudiante tiene varias.
-        asunto = f"{nombre} - {fila['clase']}" if fila.get("clase") else nombre
+        # Desde el 2026-11-28, el asunto de su fila, el mismo texto que su PDF:
+        # «NOMBRE - PROGRAMA», como lo escribe el papel, o «PAGINAS 3-4 -
+        # MEDICINA» sin nombre (``historias.asunto_de_la_historia``). Las
+        # filas de antes, sólo el nombre (2026-11-06), y las hojas sueltas de
+        # Medicina con qué hoja son: «… - CERTIFICADO DE MATRICULA» (2026-11-03).
+        asunto = str(fila.get("asunto") or "").strip() or (
+            f"{nombre} - {fila['clase']}" if fila.get("clase") else nombre
+        )
         consecutivo_inicial = _identificacion(fila)
         consecutivo_final = str(fila.get("codigo") or "") or NO_LEIDO
     return FuidRow(

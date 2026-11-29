@@ -2403,8 +2403,14 @@ def asunto_del_graduado(
     if titulo and titulo_revuelto(titulo):
         nombre_seguro = False
         titulo = "ODONTOLOGO" if "ODONTOLOG" in _plano(titulo) else None
+    from .nombre_con_identificador import es_nombre_simple
+
     limpio = " ".join(palabra for palabra in (nombre or "").split() if parece_palabra_de_nombre(clave(palabra)))
-    if limpio and nombre_seguro and es_nombre_de_persona(limpio):
+    # Lo que la regla general no tiene por el nombre de una persona tampoco
+    # nombra el PDF: «ALVARO AL», «BEATRIZ DEL ODONTOUDGO» -- el título mal
+    # leído dentro del nombre -- van por su número y su cédula (1985-1987
+    # TOMO I, medido el 2026-11-28, ``nombre_con_identificador``).
+    if limpio and nombre_seguro and es_nombre_de_persona(limpio) and not es_nombre_simple(limpio):
         partes = [limpio, *([titulo] if titulo else [])]
     elif acta and not str(acta).startswith("ACTA"):
         # Lo que no es un acta -- la constancia de calificaciones de un alumno,
@@ -2586,7 +2592,8 @@ def nombre_de_lo_que_no_es_un_graduado(fila: Mapping[str, object]) -> str:
       ceremonia de ese día y sus páginas.
 
     Lo pidió el operador el 2026-11-28: «nunca un nombre genérico como "ACTA DE
-    GRADO" sola»; antes salían cientos de «CEREMONIA DE GRADO».
+    GRADO" sola»; antes salían cientos de «CEREMONIA DE GRADO». Lo que con eso
+    sigue siendo simple pasa por la regla general (``con_identificador``).
     """
     acta = _leido(fila.get("acta")) or ROTULO_DE_CEREMONIA
     fecha = _leido(fila.get("fecha"))
@@ -2600,7 +2607,13 @@ def nombre_de_lo_que_no_es_un_graduado(fila: Mapping[str, object]) -> str:
         partes = [acta, fecha, *([paginas] if paginas else [])] if fecha else [libro or acta, *([paginas] if paginas else [])]
     else:
         partes = [acta, *([fecha] if fecha else [])]
-    return sin_tildes(_NO_VALE_EN_UN_NOMBRE.sub("-", " - ".join(str(parte) for parte in partes)).strip(" ."))
+    nombre = sin_tildes(_NO_VALE_EN_UN_NOMBRE.sub("-", " - ".join(str(parte) for parte in partes)).strip(" ."))
+    # Lo que todavía no distingue -- la portada con su fecha sola, la
+    # resolución sin número, el título que no dice de qué lista es -- lleva
+    # sus páginas: la regla general de la Universidad (2026-11-28).
+    from .nombre_con_identificador import con_identificador
+
+    return con_identificador(nombre, fecha=fecha, paginas=(fila.get("pagina_inicial"), fila.get("pagina_final")))
 
 
 def asunto_del_acta_de_grado(fila: Mapping[str, object]) -> str:

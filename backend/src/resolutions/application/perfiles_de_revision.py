@@ -230,7 +230,8 @@ def _revisar_unas_calificaciones(datos: DatosDeUnaHistoria) -> list[Hallazgo]:
 def _sin_datos_de_calificaciones(pdf: str) -> bool:
     """El PDF de la lista de la promoción: lleva su fila pero no es de un alumno."""
     base = re.sub(r"^\d{1,4}_", "", pdf.replace("\\", "/").rsplit("/", 1)[-1])
-    return plano(base).startswith(_DE_LA_LISTA) or "SIN-FICHA" in base.upper()
+    # «SIN-FICHA», con guiones o, desde el 2026-11-28, con espacios.
+    return plano(base).startswith(_DE_LA_LISTA) or "SIN-FICHA" in plano(base)
 
 
 #: Lo que se espera de un alumno de un libro de calificaciones: nombre, código,
@@ -429,10 +430,23 @@ REGLAS_DEL_LIBRO_COLECTIVO = (
 #: El de lo que no se reconoce: los patrones de cualquier papel.
 GENERICO = PerfilDeRevision(clave="generico", nombre="Sin habilidad reconocida", reglas="")
 
+#: Las habilidades del papel de la Universidad de Cartagena: las que nombran
+#: cada PDF con lo que lo distingue y nunca con un nombre simple (el operador,
+#: 2026-11-28). La correspondencia de Afinia, Kingspan y Magangué tiene sus
+#: propias reglas de nombre, con su RE y su NIC, y no entra.
+HABILIDADES_DE_LA_UNIVERSIDAD = frozenset(
+    {"diplomas", "actas-de-grado", "actas-de-consejo", "historias", "calificaciones", "nominas", "certificados", "resoluciones"}
+)
+
 
 def _plano(texto: str) -> str:
     sin_tildes = unicodedata.normalize("NFD", texto or "").encode("ascii", "ignore").decode()
     return " ".join(sin_tildes.lower().replace("_", " ").split())
+
+
+def es_de_la_universidad(habilidad: str | None) -> bool:
+    """Si la habilidad es de la Universidad de Cartagena (``HABILIDADES_DE_LA_UNIVERSIDAD``)."""
+    return perfil_de(habilidad).clave in HABILIDADES_DE_LA_UNIVERSIDAD
 
 
 def perfil_de(habilidad: str | None) -> PerfilDeRevision:

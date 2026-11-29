@@ -735,7 +735,17 @@ async def _aplicar_en_la_fila(
                         status_code=409, detail=f"No se pudo renombrar el PDF: {explicar_fallo(error)}"
                     ) from None
     nuevo_asunto = None
-    if viejo_asunto and not confirmacion:
+    if viejo_asunto and not confirmacion and fila.get("tipo") == HISTORIA_ACADEMICA and campo == NOMBRE:
+        # El asunto de la historia es el nombre de su PDF (2026-11-28): la misma
+        # función, también cuando el de antes decía sus páginas.
+        from ..worker.historias import asunto_de_la_historia
+
+        nuevo_asunto = asunto_de_la_historia(
+            Ficha(nombre=nuevo),
+            fila.get("especialidad"),
+            paginas=(int(fila.get("pagina_inicial") or 0), int(fila.get("pagina_final") or 0)),
+        )
+    elif viejo_asunto and not confirmacion:
         if campo == NOMBRE:
             nuevo_asunto = con_el_nombre_cambiado(viejo_asunto, viejo, nuevo) or viejo_asunto
         else:
@@ -811,24 +821,23 @@ async def _aplicar_en_la_fila(
 
 def _nombre_nuevo_del_pdf(ctx, job_id, fila, campo, viejo, nuevo, viejo_archivo, viejo_salida) -> str:
     """Cómo se llama el PDF con el dato corregido; el de antes si su nombre no lo lleva."""
-    if fila.get("tipo") == HISTORIA_ACADEMICA and campo in (NOMBRE, CEDULA):
-        # La historia, con el nombre que le pondría el bot.
+    if fila.get("tipo") == HISTORIA_ACADEMICA and campo in (NOMBRE, CEDULA) and fila.get("asunto"):
+        # La historia con el formato del 2026-11-28, «NN_NOMBRE - PROGRAMA»: el
+        # nombre que le pondría el bot, con la misma función que su asunto. La
+        # cédula ya no va en el nombre: corregirla no lo cambia.
+        if campo == CEDULA:
+            return viejo_archivo
         from ..worker.historias import _nombre_del_pdf
 
         prefijo = viejo_archivo.split("_", 1)[0]
         orden = int(prefijo) if prefijo.isdigit() else 0
-        ficha = Ficha(
-            nombre=nuevo if campo == NOMBRE else fila.get("nombre"),
-            cedula=nuevo if campo == CEDULA else fila.get("cedula"),
-            tarjeta=fila.get("tarjeta"),
-            libreta=fila.get("libreta"),
-        )
         ruta_vieja = nombres._dentro_del_trabajo(ctx, job_id, viejo_salida) if viejo_salida else None
         return _nombre_del_pdf(
             orden,
-            ficha,
+            Ficha(nombre=nuevo),
             carpeta=ruta_vieja.parent if ruta_vieja else None,
             paginas=(int(fila.get("pagina_inicial") or 0), int(fila.get("pagina_final") or 0)),
+            especialidad=fila.get("especialidad"),
         )
     if campo == NOMBRE:
         return con_el_nombre_cambiado(viejo_archivo, viejo, nuevo) or viejo_archivo

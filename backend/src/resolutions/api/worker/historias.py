@@ -24,6 +24,7 @@ import logging
 import re
 import threading
 import unicodedata
+from collections.abc import Collection
 from pathlib import Path
 
 from ...application.progress import Stage
@@ -44,33 +45,90 @@ def _sin_tildes(texto: str) -> str:
 LARGO_DEL_NOMBRE = 80
 
 
-def _nombre_del_pdf(orden: int, ficha, *, carpeta: Path | None = None, paginas: tuple[int, int] | None = None) -> str:
-    """«04_BARRIOS-RIVERA-HELIDA-45427277.pdf»: orden, nombre y cédula, en mayúsculas.
+def asunto_de_la_historia(
+    ficha,
+    especialidad: str | None = None,
+    *,
+    paginas: tuple[int, int] | None = None,
+    conocidas: Collection[str] = (),
+) -> str:
+    """«CASTELLAR MEZA TULIO - MEDICINA»: el asunto de la historia y el nombre de su PDF, el mismo texto.
 
-    Lo dictó el operador el 2026-10-30: sin «HISTORIA-ACADEMICA», que ya dice
-    la carpeta. Sin cédula, las cifras de la tarjeta de identidad
-    («…-61120803173»); sin ninguna de las dos, las de la libreta militar
-    (2026-11-06); o nada. Recortado para que quepa en ``carpeta`` sin pasar el límite de
-    Windows, y siempre por el nombre: la cédula no se corta nunca. Ninguno se
-    llama «SIN-NOMBRE»: si ni la IA leyó el nombre, el PDF dice sus páginas,
-    como la regla general de «UPD… PAGINAS a-b».
+    El formato que dictó el operador el 2026-11-28 para toda la Universidad:
+    «primero número consecutivo, después nombre y apellido tal cual salen en
+    el documento, en la misma posición de nombre y apellido, y luego la
+    especialidad». El nombre, como lo escribe la ficha -- no se reordena ni se
+    le cambia una palabra --, y detrás el programa de la historia o, en una
+    hoja suelta de Medicina, su clase («… - CERTIFICADO DE MATRICULA»). La
+    cédula, la tarjeta o la libreta van en su columna del FUID, no en el nombre.
+
+    Sin los parámetros, la regla verídica (``con_identificador``): sin nombre,
+    sus páginas en el lugar del nombre -- «PAGINAS 3-4 - MEDICINA», como las
+    calificaciones --; un nombre que no es de una persona -- una palabra sola,
+    el rótulo de la ficha -- con sus páginas detrás; lo de antes de la primera
+    ficha, «SIN FICHA DE ESTUDIANTE - PAGINAS 1-2». Nunca un nombre simple.
     """
-    from ...domain.naming import WINDOWS_PATH_LIMIT
+    from ...domain.historia_academica import HISTORIA_ACADEMICA
+    from ...domain.nombre_con_identificador import (
+        con_identificador,
+        es_nombre_simple,
+        paginas_del_pdf,
+    )
 
     if ficha is None:
-        return f"{orden:02d}_SIN-FICHA-DE-ESTUDIANTE.pdf"
-    sin_nombre = f"PAGINAS-{paginas[0]}-{paginas[1]}" if paginas else "NOMBRE-POR-REVISAR"
-    nombre = _sin_tildes(ficha.nombre) if ficha.nombre else sin_nombre
-    # Sólo cifras, sea cédula, tarjeta o libreta militar, en ese orden: sin
-    # «TI», guiones ni puntos (lo dictó el operador el 2026-10-30).
-    documento = ficha.identificacion[1] if ficha.identificacion else ""
-    cola = f"-{documento}" if documento else ""
-    cabe = LARGO_DEL_NOMBRE
-    if carpeta is not None:
-        cabe = min(cabe, WINDOWS_PATH_LIMIT - len(str(carpeta)) - 1 - len(".pdf"))
-    prefijo = f"{orden:02d}_"
-    nombre = nombre[: max(cabe - len(prefijo) - len(cola), 12)].rstrip("-")
-    return f"{prefijo}{nombre}{cola}.pdf"
+        return con_identificador("SIN FICHA DE ESTUDIANTE", paginas=paginas)
+    especialidad = (especialidad or HISTORIA_ACADEMICA).strip()
+    nombre = " ".join((ficha.nombre or "").split())
+    if not nombre:
+        persona = (paginas_del_pdf(*paginas) if paginas else None) or "NOMBRE POR REVISAR"
+        return f"{persona} - {especialidad}"
+    asunto = f"{nombre} - {especialidad}"
+    if paginas and es_nombre_simple(nombre, conocidas):
+        asunto = f"{asunto} - {paginas_del_pdf(*paginas)}"
+    return asunto
+
+
+#: Los programas cuyas historias llegan a esta habilidad, como los escribe la
+#: carpeta o la oficina productora: el que la nombre va tras el nombre.
+_PROGRAMAS = ("MEDICINA", "ENFERMERIA", "ODONTOLOGIA")
+
+
+def _programa_de(payload: dict, taller, *, de_medicina: bool) -> str:
+    """El programa de las historias de este PDF, para ponerlo tras el nombre: «MEDICINA», «ENFERMERIA».
+
+    Medicina lo dice su ficha (``es_de_medicina``); las demás, la oficina
+    productora que escribió el operador o la ruta de la carpeta del cliente
+    -- la carpeta «ENFERMERIA» de la caja --. Nunca se inventa: si ni la oficina
+    ni la carpeta lo dicen, el tipo documental, «HISTORIA ACADEMICA».
+    """
+    from ...domain.historia_academica import HISTORIA_ACADEMICA
+
+    if de_medicina:
+        return "MEDICINA"
+    for donde in (payload.get("oficina") or "", str(taller.source)):
+        if hallado := next((programa for programa in _PROGRAMAS if programa in _sin_tildes(donde)), None):
+            return hallado
+    return HISTORIA_ACADEMICA
+
+
+def _nombre_del_pdf(
+    orden: int,
+    ficha,
+    *,
+    carpeta: Path | None = None,
+    paginas: tuple[int, int] | None = None,
+    conocidas: Collection[str] = (),
+    especialidad: str | None = None,
+) -> str:
+    """«04_BARRIOS RIVERA HELIDA - ENFERMERIA.pdf»: el orden y el asunto de su fila (``asunto_de_la_historia``).
+
+    Hasta el 2026-11-28 era «04_BARRIOS-RIVERA-HELIDA-45427277.pdf», con la
+    cédula; desde el formato que dictó el operador ese día, el de toda la
+    Universidad, con espacios y la especialidad detrás, recortado por el
+    nombre para caber en ``carpeta`` (``_nombre_del_pdf_estandar``).
+    """
+    asunto = asunto_de_la_historia(ficha, especialidad, paginas=paginas, conocidas=conocidas)
+    return _nombre_del_pdf_estandar(orden, asunto, carpeta=carpeta)
 
 
 def historias_academicas_job(payload: dict) -> dict:
@@ -326,14 +384,15 @@ def historias_academicas_job(payload: dict) -> dict:
             # tal cual: una persona miró el papel (2026-11-17).
             _nombres_del_operador(unidades, padron, notas_del_nombre, detalle_del_nombre)
             # Los apellidos al derecho, por el orden alfabético de la caja: la
-            # IA ponía a veces el segundo delante (2026-11-06).
-            for indice, corregido in apellidos_al_derecho([u.ficha.nombre if u.ficha else None for u in unidades]).items():
-                unidad = unidades[indice]
-                unidad.dudas.append(
-                    f"nombre «{unidad.ficha.nombre}» ordenado como «{corregido}» por el orden alfabético de la caja: "
-                    "revise los apellidos en el papel"
+            # IA ponía a veces el segundo delante (2026-11-06). Desde el
+            # 2026-11-28 el nombre va tal cual lo escribe el papel -- «en la
+            # misma posición de nombre y apellido», el operador --: el orden de
+            # la caja sólo avisa, a Revisión, y no cambia el nombre.
+            for indice, sugerido in apellidos_al_derecho([u.ficha.nombre if u.ficha else None for u in unidades]).items():
+                unidades[indice].dudas.append(
+                    f"el orden alfabético de la caja sugiere «{sugerido}» para el nombre «{unidades[indice].ficha.nombre}»: "
+                    "revise los apellidos en el papel; el PDF lleva el nombre como lo escribe la ficha"
                 )
-                unidad.ficha = replace(unidad.ficha, nombre=corregido)
         # Cómo empiezan los códigos de esta caja -- «54» en Enfermería --: un
         # código que difiere en una cifra y cuyo año cuadra se corrige.
         patron = patron_de_los_codigos([u.ficha.codigo for u in unidades if u.ficha is not None])
@@ -375,13 +434,19 @@ def historias_academicas_job(payload: dict) -> dict:
         carpeta_de_salida = taller.destination / document_folder(nombre)
         if pidio_dividir:
             carpeta_de_salida.mkdir(parents=True, exist_ok=True)
+        # La especialidad que va tras el nombre (2026-11-28): el programa de la historia.
+        programa = _programa_de(payload, taller, de_medicina=de_medicina or de_hojas)
         _anunciar(payload, Stage.ASSEMBLING, detail=f"escribiendo {len(unidades)} PDF", done=0, total=len(unidades))
         with pymupdf.open(taller.source) as original:
             for orden, unidad in enumerate(unidades, start=1):
                 taller.control.check()
-                archivo = _nombre_del_pdf(
-                    orden, unidad.ficha, carpeta=carpeta_de_salida, paginas=(unidad.paginas[0], unidad.paginas[-1])
+                # «NN_NOMBRE - PROGRAMA», o la clase de la hoja suelta: el mismo
+                # texto en el PDF y en el asunto de su fila (2026-11-28).
+                especialidad = (unidad.plantilla if de_hojas else None) or programa
+                asunto = asunto_de_la_historia(
+                    unidad.ficha, especialidad, paginas=(unidad.paginas[0], unidad.paginas[-1]), conocidas=conocidas
                 )
+                archivo = _nombre_del_pdf_estandar(orden, asunto, carpeta=carpeta_de_salida)
                 if pidio_dividir:
                     en_orden = _con_la_ficha_primero(unidad, textos, de_medicina)
                     # La ficha principal primero, con su reverso: «la primera
@@ -513,6 +578,8 @@ def historias_academicas_job(payload: dict) -> dict:
                 filas.append(
                     {
                         "tipo": HISTORIA_ACADEMICA if ficha is not None else SIN_ESTUDIANTE,
+                        "asunto": asunto,
+                        "especialidad": especialidad,
                         "nombre": ficha.nombre if ficha else None,
                         "cedula": ficha.cedula if ficha else None,
                         "codigo": ficha.codigo if ficha else None,
@@ -1981,13 +2048,13 @@ def _libro_de_calificaciones(payload, taller, source, de_pago, textos, nombre, c
             asegurador.estados[unidad.paginas[0]] = {casilla: NO_APARECE for casilla in ("cedula", "tarjeta", "libreta")}
     _sin_numeros_ajenos(alumnos, asegurador)
     _nombres_del_operador(alumnos, padron, notas_del_nombre, detalle_del_nombre)
-    for indice, corregido in apellidos_al_derecho([unidad.ficha.nombre for unidad in alumnos]).items():
-        unidad = alumnos[indice]
-        unidad.dudas.append(
-            f"nombre «{unidad.ficha.nombre}» ordenado como «{corregido}» por el orden alfabético del libro: "
-            "revise los apellidos en el papel"
+    # El nombre tal cual lo escribe el papel (el operador, 2026-11-28): el
+    # orden alfabético del libro sólo avisa, a Revisión.
+    for indice, sugerido in apellidos_al_derecho([unidad.ficha.nombre for unidad in alumnos]).items():
+        alumnos[indice].dudas.append(
+            f"el orden alfabético del libro sugiere «{sugerido}» para el nombre «{alumnos[indice].ficha.nombre}»: "
+            "revise los apellidos en el papel; el PDF lleva el nombre como lo escribe la hoja"
         )
-        unidad.ficha = replace(unidad.ficha, nombre=corregido)
     patron = patron_de_los_codigos([unidad.ficha.codigo for unidad in alumnos])
     for unidad in alumnos:
         if corregido := codigo_por_el_patron(unidad.ficha.codigo, patron, unidad.anio_inicial):
@@ -2121,6 +2188,7 @@ def _libro_de_calificaciones(payload, taller, source, de_pago, textos, nombre, c
 def _fila_de_calificaciones(unidad, nombre: str, carpeta: str, asegurador, notas_del_nombre, detalle_del_nombre) -> dict:
     """La fila de una lista o de un alumno, con la estructura del estándar único (``fuid_historias``)."""
     from ...domain import calificaciones as cal
+    from ...domain.nombre_con_identificador import con_identificador
 
     primera, ultima = unidad.paginas[0], unidad.paginas[-1]
     donde = f"la página {primera}" if primera == ultima else f"las páginas {primera} a {ultima}"
@@ -2137,7 +2205,10 @@ def _fila_de_calificaciones(unidad, nombre: str, carpeta: str, asegurador, notas
         return {
             **comun,
             "tipo": cal.LISTA_DE_ALUMNOS,
-            "asunto": titulo.titulo,
+            # El título que no dice de qué lista es -- «LISTA DE ALUMNOS DE
+            # ODONTOLOGIA» a secas, o con su fecha sola -- lleva sus páginas:
+            # nunca un nombre simple (2026-11-28). Es también el nombre de su PDF.
+            "asunto": con_identificador(titulo.titulo, fecha=titulo.fecha, paginas=(primera, ultima)),
             "nombre": None,
             "anio_inicial": titulo.anio,
             "anio_final": titulo.anio,
@@ -2165,7 +2236,14 @@ def _fila_de_calificaciones(unidad, nombre: str, carpeta: str, asegurador, notas
     return {
         **comun,
         "tipo": cal.CALIFICACIONES,
-        "asunto": cal.asunto_de_calificaciones(persona),
+        # Un nombre que no distingue -- una palabra sola, «MARTHA - ODONTOLOGIA»
+        # -- lleva su cédula leída o sus páginas (2026-11-28).
+        "asunto": con_identificador(
+            cal.asunto_de_calificaciones(persona),
+            persona=ficha.nombre,
+            cedula=None if "cedula" in asegurador.estados.get(unidad.paginas[0], {}) else ficha.identificacion and ficha.identificacion[1],
+            paginas=(primera, ultima),
+        ),
         "nombre": ficha.nombre,
         "cedula": ficha.cedula,
         "codigo": ficha.codigo,

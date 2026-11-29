@@ -407,6 +407,8 @@ def cuadrar(runner, run, *, detener: Callable[[], bool] = lambda: False, avance=
                     {"pdf": entrega.relativa, "motivo": f"{suyas} filas en el índice y {pdfs} PDF entregados"}
                 )
 
+    nombres_simples = _con_nombre_simple(entregas)
+
     entregados = len(entregas) - len(sin_entregar)
     # Las carpetas del origen que traen PDF, y cuántas los tienen todos
     # entregados: vale con cualquier forma del destino (plano, espejo, UPD).
@@ -431,9 +433,35 @@ def cuadrar(runner, run, *, detener: Callable[[], bool] = lambda: False, avance=
         "registros_que_no_cuadran": no_cuadran[:DETALLE_MAXIMO],
         "pdf_con_varios_sellos": len(varios_sellos),
         "varios_sellos": varios_sellos[:DETALLE_MAXIMO],
+        # Los PDF de la Universidad con un nombre simple: error de la entrega (2026-11-28).
+        "pdf_con_nombre_simple": len(nombres_simples),
+        "nombres_simples": nombres_simples[:DETALLE_MAXIMO],
         "completa": not sin_entregar and not no_cuadran,
     }
     return comparacion, entregas
+
+
+def _con_nombre_simple(entregas: list[EntregaVista]) -> list[dict]:
+    """Los PDF entregados por una habilidad de la Universidad que se llaman con un nombre simple.
+
+    El operador, 2026-11-28: «no quiero que exista un documento guardado con
+    un nombre simple»; cada uno es un error de la entrega y va al Excel de la
+    auditoría, en «Origen y destino». De todos los PDF entregados, no de una
+    muestra, y sin abrir ninguno: es su nombre. Tiene que dar cero.
+    """
+    from ..application.acta_consejo import nombres_conocidos
+    from ..application.integridad_de_los_datos import pdf_con_nombre_simple
+    from ..application.perfiles_de_revision import es_de_la_universidad
+
+    conocidas = nombres_conocidos()
+    return [
+        {"pdf": entrega.relativa, "archivo": Path(archivo).name, "habilidad": entrega.constancia.habilidad}
+        for entrega in entregas
+        if entrega.vigencia is Vigencia.VIGENTE
+        and entrega.constancia is not None
+        and es_de_la_universidad(entrega.constancia.habilidad)
+        for archivo in pdf_con_nombre_simple(entrega.pdf_entregados, conocidas)
+    ]
 
 
 def auditar_la_muestra(
@@ -812,6 +840,8 @@ def etapa_de(comparacion: dict | None, muestra: dict | None) -> tuple[str, str]:
             partes.append(f"{len(comparacion['registros_que_no_cuadran'])} índices que no cuadran")
         if comparacion.get("pdf_con_varios_sellos"):
             partes.append(f"{comparacion['pdf_con_varios_sellos']} PDF con 2 o más sellos")
+        if comparacion.get("pdf_con_nombre_simple"):
+            partes.append(f"{comparacion['pdf_con_nombre_simple']} PDF con un nombre simple")
     margen =(muestra or {}).get("margen") or {}
     # La habilidad que se sale de su margen aunque la corrida entera no: sus
     # errores no se diluyen en los aciertos de las demás.

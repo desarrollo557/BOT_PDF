@@ -259,7 +259,8 @@ class TestLosDocumentos:
         ]
         documentos = n.documentos(hojas)
         assert [d.paginas for d in documentos] == [[1, 2, 3], [4, 5]]
-        assert n.asunto(documentos[0]) == n.ASUNTO_DEL_HABLADOR
+        # Con su fecha y sus páginas, como su PDF: nunca un nombre simple (2026-11-28).
+        assert n.asunto(documentos[0]) == f"{n.ASUNTO_DEL_HABLADOR} - 04-06-1991 - PAGINAS 1-3"
         assert n.fechas_extremas(documentos[1])[:2] == ((1, 1, 1990), (31, 12, 1990))
 
     def test_los_comprobantes_por_mes_de_pago(self):
@@ -281,7 +282,8 @@ class TestLosDocumentos:
         ]
         documentos = n.documentos(hojas)
         assert [d.paginas for d in documentos] == [[1, 2], [3]]
-        assert n.asunto(documentos[0]) == "CERTIFICADO DE TIEMPO DE SERVICIO - JAVIER SEGOVIA FUENTES"
+        # El nombre y detrás el tipo, el formato del operador (2026-11-28).
+        assert n.asunto(documentos[0]) == "JAVIER SEGOVIA FUENTES - CERTIFICADO DE TIEMPO DE SERVICIO"
 
 
 class TestElAsuntoYLasFechas:
@@ -289,8 +291,9 @@ class TestElAsuntoYLasFechas:
         tarjeta = n.Documento(clase=n.PERSONA, plantilla=n.TARJETA, lecturas=[n.DatosDeLaHoja("GUERRERO FIGUEROA ROBERTO")])
         hoja = n.Documento(clase=n.PERSONA, plantilla=n.HOJA, lecturas=[n.DatosDeLaHoja("BEATRIZ BARRIOS J")])
         sin_nombre = n.Documento(clase=n.PERSONA, plantilla=n.TARJETA)
-        assert n.asunto(tarjeta) == "NOMINAS - GUERRERO FIGUEROA ROBERTO"
-        assert n.asunto(hoja, tipo_de_hoja="LIBRO DE ANOTACIONES") == "LIBRO DE ANOTACIONES - BEATRIZ BARRIOS J"
+        # El nombre y detrás el tipo, el formato del operador (2026-11-28).
+        assert n.asunto(tarjeta) == "GUERRERO FIGUEROA ROBERTO - NOMINAS"
+        assert n.asunto(hoja, tipo_de_hoja="LIBRO DE ANOTACIONES") == "BEATRIZ BARRIOS J - LIBRO DE ANOTACIONES"
         assert n.asunto(sin_nombre) == "NOMINAS"
         assert n.asunto(n.Documento(clase=n.PAQUETE, plantilla=n.LISTADO)) == "NOMINA"
         assert n.asunto(n.Documento(clase=n.DEL_INDICE, plantilla=n.INDICE)) == "INDICE"
@@ -331,12 +334,19 @@ class TestElAsuntoYLasFechas:
         listado = n.Documento(clase=n.PAQUETE, plantilla=n.LISTADO, paginas=[5, 6], fechas=[(3, 7, 1984)])
         mes = n.Documento(clase=n.PAQUETE, plantilla=n.COMPROBANTE, paginas=[1], fechas=[(25, 1, 1991)])
         hablador = n.Documento(clase=n.PAQUETE, plantilla=n.HABLADOR, paginas=[8], anio=1990)
-        assert nombre_del_pdf(3, persona) == "03_CASTELLAR-MEZA-TULIO-9064111.pdf"
-        assert nombre_del_pdf(7, sin_nombre) == "07_PAGINAS-12-12.pdf"
-        assert nombre_del_pdf(5, listado) == "05_NOMINA-03-07-1984.pdf"
-        assert nombre_del_pdf(1, mes) == "01_NOMINA-01-1991.pdf"
-        assert nombre_del_pdf(2, hablador) == "02_LISTADO-DE-NOMINA-PERSONAL-1990.pdf"
-        assert nombre_del_pdf(1, n.Documento(clase=n.DEL_INDICE, plantilla=n.INDICE, paginas=[1])) == "01_INDICE.pdf"
+        # El formato del operador (2026-11-28): «NN_NOMBRE - TIPO», el mismo texto
+        # que el asunto; la cédula va en su columna del FUID.
+        assert nombre_del_pdf(3, persona) == "03_CASTELLAR MEZA TULIO - NOMINAS.pdf"
+        # Sin nombre, sus páginas en su lugar.
+        assert nombre_del_pdf(7, sin_nombre) == "07_PAGINAS 12-12 - NOMINAS.pdf"
+        # La fecha sola no distingue un listado: con sus páginas, nunca un nombre simple.
+        assert nombre_del_pdf(5, listado) == "05_NOMINA - 03-07-1984 - PAGINAS 5-6.pdf"
+        assert nombre_del_pdf(1, mes) == "01_NOMINA - 01-1991 - PAGINAS 1-1.pdf"
+        assert nombre_del_pdf(2, hablador) == "02_LISTADO DE NOMINA PERSONAL - 1990 - PAGINAS 8-8.pdf"
+        assert (
+            nombre_del_pdf(1, n.Documento(clase=n.DEL_INDICE, plantilla=n.INDICE, paginas=[1]))
+            == "01_INDICE - PAGINAS 1-1.pdf"
+        )
 
     def test_nada_escrito_en_la_cabecera(self):
         vacia = "|  C.C. O NIT No. Lugar de Expedición  |\n|  Cargo Dedicación |"
@@ -606,7 +616,7 @@ class TestLosCertificados:
         documentos = n.documentos(hojas)
         assert [d.paginas for d in documentos] == [[1, 2, 3], [4, 5, 6, 7, 8], [9], [10]]
         assert [d.numero for d in documentos] == [84, 83, None, None]
-        assert n.asunto(documentos[1]) == "CERTIFICADO DE TIEMPO DE SERVICIO - ROSMERIS DEL CARMEN BELTRAN NAVARRO"
+        assert n.asunto(documentos[1]) == "ROSMERIS DEL CARMEN BELTRAN NAVARRO - CERTIFICADO DE TIEMPO DE SERVICIO"
         documentos[1].fechas = [(8, 4, 1999), (12, 4, 1999)]
         assert n.fechas_extremas(documentos[1])[:2] == ((8, 4, 1999), (12, 4, 1999))
 

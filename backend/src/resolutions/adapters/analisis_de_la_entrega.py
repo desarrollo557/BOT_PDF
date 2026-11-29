@@ -223,6 +223,8 @@ def escribir_analisis(
             ["Documentos entregados", comparacion.get("documentos_entregados", 0)],
             ["Filas de los índices", comparacion.get("filas_del_indice", 0)],
             ["Entrega completa", "Sí" if comparacion.get("completa") else "No"],
+            # Error de la entrega: tiene que dar cero (2026-11-28).
+            ["PDF con un nombre simple (error)", comparacion.get("pdf_con_nombre_simple", 0)],
         ]
     if muestra:
         margen = muestra.get("margen") or {}
@@ -342,6 +344,16 @@ def escribir_analisis(
                 *[
                     [f"{v['pdf']} → {v['archivo']}", "PDF con 2 o más sellos", v.get("estado", ""), v.get("sellos", "")]
                     for v in comparacion.get("varios_sellos", [])
+                ],
+                # Los PDF de la Universidad con un nombre que no los distingue (2026-11-28).
+                *[
+                    [
+                        f"{s['pdf']} → {s['archivo']}",
+                        "Nombre simple (error)",
+                        "no lleva nada que distinga al documento: ni persona, ni número, ni cédula, ni páginas",
+                        s.get("habilidad", ""),
+                    ]
+                    for s in comparacion.get("nombres_simples", [])
                 ],
             ],
             color_en=1,

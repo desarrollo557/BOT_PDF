@@ -98,6 +98,33 @@ def _identity(
     )
 
 
+def _con_identificador(code: ResolutionCode, paginas: list[int], titulo: str | None, record: DiplomaRecord) -> ResolutionCode:
+    """El código del diploma que no tuvo cédula, nombre ni folio: sus páginas, nunca su consecutivo.
+
+    El último recurso era el consecutivo «004», que no está en el papel: el
+    diploma salía «004_DIPLOMA.pdf», un nombre que no es verídico (el
+    operador, 2026-11-28: «no quiero que exista un documento guardado con un
+    nombre simple, como DIPLOMA»). Ahora va por sus páginas, que siempre son
+    verdad: «PAGINAS-12-12_DIPLOMA.pdf». Si el título tampoco dice de quién es
+    -- la carrera sola, «ODONTOLOGO», una palabra --, con la fecha de grado
+    leída delante, como su fila del FUID (``con_identificador``):
+    «12-12-1990-PAGINAS-12-12_ODONTOLOGO_DIPLOMA.pdf».
+    """
+    from ..domain.nombre_con_identificador import (
+        con_identificador,
+        es_nombre_simple,
+        paginas_del_pdf,
+    )
+    from .diploma_fuid import fecha_fuid
+
+    if es_nombre_simple(titulo or ""):
+        identificado = con_identificador("", fecha=fecha_fuid(record.graduation_date), paginas=(paginas[0], paginas[-1]))
+    else:
+        identificado = paginas_del_pdf(paginas[0], paginas[-1]) or ""
+    valor = re.sub(r"[^A-Z0-9]+", "-", identificado.upper()).strip("-")
+    return ResolutionCode(value=valor, raw=valor) if valor else code
+
+
 def _del_nombre(record: DiplomaRecord) -> str:
     """El nombre del graduando en forma de nombre de archivo, si se leyó.
 
@@ -214,6 +241,8 @@ def group_by_record(
     taken: set[str] = set()
     creibles = _folios_creibles(records, criterio)
     abiertos: list[tuple[ResolutionCode, list[int], str | None, DiplomaRecord]] = []
+    #: Los que no tuvieron cédula, nombre ni folio con que llamarse: su consecutivo.
+    por_su_consecutivo: set[int] = set()
     for record in records:
         # Lo primero que se mira, porque es lo primero que miraría un archivista:
         # si la esquina alta lleva folio escrito a mano. Esa marca la puso quien
@@ -234,6 +263,17 @@ def group_by_record(
         orden = record.page_number if por_pagina else len(abiertos) + 1
         identity = _identity(record, taken, orden, creibles.get(record.page_number))
         abiertos.append((identity, [record.page_number], _subject(record), record))
+        if identity.value.split("-p")[0] == f"{orden:03d}":
+            por_su_consecutivo.add(len(abiertos) - 1)
+    # Lo que sólo se llama por su consecutivo -- «004_DIPLOMA», «004_ODONTOLOGO_
+    # DIPLOMA» -- no es verídico: el consecutivo no está en el papel. Va por sus
+    # páginas, y con su fecha leída si el título tampoco lo distingue (el
+    # operador, 2026-11-28: «no quiero que exista un documento guardado con un
+    # nombre simple, como DIPLOMA»).
+    abiertos = [
+        (_con_identificador(code, paginas, titulo, record) if indice in por_su_consecutivo else code, paginas, titulo, record)
+        for indice, (code, paginas, titulo, record) in enumerate(abiertos)
+    ]
     return GroupingResult(
         groups=[
             # El tipo documental viene puesto de aquí y no de la clasificación,

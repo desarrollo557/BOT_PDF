@@ -23,7 +23,7 @@ tiene ninguno no revisa datos.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 
@@ -44,6 +44,11 @@ from ..domain.datos_esperados import (
     revisar_una_nomina,
 )
 from ..domain.historia_academica import CEDULA, HISTORIA_ACADEMICA, Ficha
+from ..domain.nombre_con_identificador import (
+    es_nombre_simple,
+    lleva_una_persona,
+    sin_identificador,
+)
 from .fuid import FuidRow
 
 #: Lo que se espera de un documento, leído de una fila del informe o del FUID.
@@ -64,7 +69,8 @@ class DatosEsperados:
     entre_documentos: Callable[[Sequence[DatosDeUnaHistoria], Sequence[str]], dict[int, list[Hallazgo]]] | None = None
     #: Si un PDF entregado no es de nadie y no lleva fila con datos: las hojas
     #: de antes de la primera ficha, un listado de nómina, el índice del libro.
-    sin_datos: Callable[[str], bool] = lambda pdf: "SIN-FICHA" in pdf.upper()
+    #: Con guiones o, desde el 2026-11-28, con espacios: «SIN FICHA DE ESTUDIANTE - PAGINAS 1-2».
+    sin_datos: Callable[[str], bool] = lambda pdf: "SIN-FICHA" in plano(pdf)
 
 
 @dataclass(frozen=True, slots=True)
@@ -315,16 +321,26 @@ def historia_del_fuid(fila: FuidRow) -> DatosDeUnaHistoria | None:
     asunto = (fila.asunto or "").strip()
     if not asunto:
         return None
-    nombre, _, tipo = asunto.partition(" - ")
+    nombre, _, tipo = sin_identificador(asunto).partition(" - ")
     tipo = tipo.strip().upper()
+    # Desde el 2026-11-28 el asunto es «NOMBRE - PROGRAMA» (o la clase de la
+    # hoja suelta), y sin nombre «PAGINAS 3-4 - MEDICINA»: las páginas no son
+    # un nombre, ni el programa una hoja suelta.
+    if _SIN_NOMBRE.match(plano(nombre)):
+        nombre = ""
     return DatosDeUnaHistoria(
         nombre=_texto(nombre),
         identificacion=cifras(str(fila.consecutivo_inicial)) or None,
         codigo=cifras(str(fila.consecutivo_final)) or None,
         anio_inicial=_anio(fila.fecha_inicial),
         anio_final=_anio(fila.fecha_final),
-        hoja_suelta=bool(tipo) and tipo != HISTORIA_ACADEMICA,
+        hoja_suelta=bool(tipo) and tipo not in (HISTORIA_ACADEMICA, *_PROGRAMAS_DE_LA_HISTORIA),
     )
+
+
+#: Lo que va tras el nombre de una historia que no es una hoja suelta: su
+#: programa (``historias._programa_de``).
+_PROGRAMAS_DE_LA_HISTORIA = ("MEDICINA", "ENFERMERIA", "ODONTOLOGIA")
 
 
 def _texto(valor: object) -> str | None:
@@ -374,16 +390,27 @@ def nomina_de_la_fila(fila: Mapping[str, object]) -> DatosDeUnaHistoria | None:
 
 
 def nomina_del_fuid(fila: FuidRow) -> DatosDeUnaHistoria | None:
-    """Los datos de una persona tal como quedaron en el FUID: «NOMINAS - NOMBRE», la cédula, los años.
+    """Los datos de una persona tal como quedaron en el FUID: «NOMBRE - NOMINAS», la cédula, los años.
 
     El listado («NOMINA»), lo que abre el hablador y el índice no son de una
-    persona: ``None``. Una persona sin nombre leído queda con sólo el tipo
-    («NOMINAS»), y es la fila del PDF que se llama por sus páginas.
+    persona: ``None``. Desde el 2026-11-28 el asunto es el nombre y detrás el
+    tipo -- «CASTELLAR MEZA TULIO - NOMINAS» --, y sin nombre las páginas en
+    su lugar, «PAGINAS 12-12 - NOMINAS»; los FUID de antes, «NOMINAS -
+    NOMBRE», se leen igual.
     """
-    asunto = " ".join((fila.asunto or "").split()).upper()
-    if not asunto or asunto in _DE_NADIE or asunto.startswith(_DEL_HABLADOR):
+    # Sin lo que le añadió la regla de los nombres simples -- la fecha del
+    # listado, el número del certificado, sus páginas (2026-11-28) --: lo que dice el papel.
+    asunto = sin_identificador(" ".join((fila.asunto or "").split()).upper())
+    partes = [parte for parte in asunto.split(" - ") if parte]
+    if not partes or partes[0] in _DE_NADIE or asunto.startswith(_DEL_HABLADOR):
         return None
-    tipo, _, nombre = asunto.partition(" - ")
+    if partes[-1] in _TIPOS_DE_PERSONA or (partes[0] not in _TIPOS_DE_PERSONA and not lleva_una_persona(partes[-1])):
+        nombre, tipo = " - ".join(partes[:-1]), partes[-1]
+    else:
+        # El formato de antes del 2026-11-28: el tipo delante.
+        tipo, nombre = partes[0], " - ".join(partes[1:])
+    if _SIN_NOMBRE.match(plano(nombre)):
+        nombre = ""
     return DatosDeUnaHistoria(
         nombre=_texto(nombre),
         identificacion=cifras(str(fila.consecutivo_inicial)) or None,
@@ -395,9 +422,17 @@ def nomina_del_fuid(fila: FuidRow) -> DatosDeUnaHistoria | None:
     )
 
 
+#: El tipo que va con el nombre de una persona de la nómina: la tarjeta y el certificado.
+_TIPOS_DE_PERSONA = ("NOMINAS", "CERTIFICADO DE TIEMPO DE SERVICIO")
+
+
 def _sin_datos_de_nomina(pdf: str) -> bool:
-    """El PDF de un listado, de un año del hablador o del índice: no es de una persona."""
-    base = re.sub(r"^\d{1,4}_", "", pdf.rsplit("/", 1)[-1]).upper()
+    """El PDF de un listado, de un año del hablador o del índice: no es de una persona.
+
+    Con guiones -- «NOMINA-03-07-1984», los de antes -- o con espacios --
+    «NOMINA - 03-07-1984 - PAGINAS 5-9», desde el 2026-11-28 --.
+    """
+    base = plano(re.sub(r"^\d{1,4}_", "", pdf.rsplit("/", 1)[-1]).rsplit(".", 1)[0])
     return base.startswith(("NOMINA-", "LISTADO-DE-NOMINA", "INDICE"))
 
 
@@ -415,3 +450,20 @@ DE_UNA_NOMINA = DatosEsperados(
     entre_documentos=revisar_nominas_entre_si,
     sin_datos=_sin_datos_de_nomina,
 )
+
+
+# -- los nombres simples (2026-11-28) --------------------------------------------------
+
+
+def pdf_con_nombre_simple(pdfs: Sequence[str], conocidas: Collection[str] = ()) -> list[str]:
+    """Los PDF entregados que se llaman con un nombre simple: un error de la entrega.
+
+    El operador, 2026-11-28: «no quiero que exista un documento guardado con
+    un nombre simple, como DIPLOMA, o como CERTIFICADO DE CEREMONIA». Cada
+    habilidad de la Universidad nombra con lo que distingue al documento
+    (``con_identificador``); lo que aquí aparezca se le escapó, y la auditoría
+    de cierre lo cuenta como error en el Excel. Tiene que dar cero.
+    ``conocidas`` son los nombres y apellidos que se saben (la lista de
+    nombres hispanos): un apellido que también es del papel no se toma por él.
+    """
+    return [pdf for pdf in pdfs if es_nombre_simple(pdf.replace("\\", "/").rsplit("/", 1)[-1], conocidas)]

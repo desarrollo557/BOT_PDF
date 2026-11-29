@@ -164,8 +164,9 @@ class TestFilas:
         fila = filas_del_libro([DiplomaRecord(page_number=152)], nombre_del_archivo=LIBRO)[0]
         celdas = fila.as_cells()
         # El número de orden, los dos contadores de folios y las notas pueden no
-        # ser N/A; todo lo demás sí, porque no hay nada que escribir.
-        assert celdas[1] == NO_APLICA and celdas[2] == NO_APLICA
+        # ser N/A; todo lo demás sí, porque no hay nada que escribir. Salvo el
+        # asunto: nunca un nombre simple, va con sus páginas (2026-11-28).
+        assert celdas[1] == NO_APLICA and celdas[2] == "DIPLOMA - PAGINAS 152-152"
         assert celdas[5] == celdas[6] == NO_APLICA
 
 

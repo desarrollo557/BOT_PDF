@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import logging
 import re
-import unicodedata
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
@@ -156,11 +155,6 @@ def escribir_paginas(original, fuente: Path, paginas: list[int], destino: Path) 
         nuevo.save(destino, garbage=1)
 
 
-def _sin_tildes(texto: str) -> str:
-    plano = unicodedata.normalize("NFD", texto).encode("ascii", "ignore").decode().upper()
-    return re.sub(r"[^A-Z0-9]+", "-", plano).strip("-")
-
-
 def _letras(texto: str) -> int:
     return sum(1 for caracter in texto if caracter.isalpha())
 
@@ -169,51 +163,27 @@ def _letras(texto: str) -> int:
 LARGO_DEL_NOMBRE = 80
 
 
-def nombre_del_pdf(orden: int, documento, *, carpeta: Path | None = None, inicial=None) -> str:
-    """El nombre del PDF de un documento, en mayúsculas y con su orden delante.
+def nombre_del_pdf(orden: int, documento, *, carpeta: Path | None = None, inicial=None, tipo_de_hoja: str | None = None) -> str:
+    """«03_CASTELLAR MEZA TULIO - NOMINAS.pdf»: el orden y el asunto de su fila, el mismo texto (``nomina.asunto``).
 
-    - Una persona: sólo su nombre y su cédula, como las historias académicas
-      («quítale lo que dice historias académicas», el operador, 2026-11-06):
-      «03_CASTELLAR-MEZA-TULIO-9064111.pdf». Sin nombre, sus páginas:
-      «07_PAGINAS-12-13.pdf».
-    - Un listado: «NOMINA» y su fecha, «05_NOMINA-03-07-1984.pdf»; un mes de
-      comprobantes, «NOMINA-01-1991»; el del hablador, «LISTADO-DE-NOMINA-PERSONAL-1991».
-    - El índice: «01_INDICE.pdf».
+    El formato que dictó el operador el 2026-11-28 para toda la Universidad:
+    el consecutivo, el nombre y apellido tal cual los escribe el papel y,
+    como una nómina no tiene especialidad, su tipo documental:
+    «07_JAVIER SEGOVIA FUENTES - CERTIFICADO DE TIEMPO DE SERVICIO.pdf». Los
+    listados, por su fecha: «05_NOMINA - 03-07-1984 - PAGINAS 5-9.pdf»; el
+    índice, «01_INDICE - PAGINAS 1-2.pdf»; sin nombre, sus páginas en su
+    lugar, «07_PAGINAS 12-12 - NOMINAS.pdf». Hasta ese día era
+    «03_CASTELLAR-MEZA-TULIO-9064111.pdf»: la cédula va en su columna del FUID.
 
     ``inicial`` (día, mes, año) es la fecha inicial que aseguró el revisor de
     fechas cuando corrigió la leída: el listado se llama por ella (2026-11-10).
+    ``tipo_de_hoja``, el del libro de hojas manuscritas («LIBRO DE ANOTACIONES»).
     """
     from ...domain import nomina as n
-    from ...domain.naming import WINDOWS_PATH_LIMIT
+    from .historias import _nombre_del_pdf_estandar
 
-    paginas = f"PAGINAS-{documento.paginas[0]}-{documento.paginas[-1]}"
-    if documento.clase == n.DEL_INDICE:
-        cuerpo, cola = "INDICE", ""
-    elif documento.clase == n.PAQUETE:
-        asegurada = inicial
-        inicial = min(documento.fechas, key=lambda f: (f[2], f[1], f[0])) if documento.fechas else None
-        if asegurada is not None and inicial is not None:
-            inicial = asegurada
-        if documento.anio is not None and not documento.fechas:
-            cuerpo = f"LISTADO-DE-NOMINA-PERSONAL-{asegurada[2] if asegurada else documento.anio}"
-        elif inicial and documento.plantilla == n.COMPROBANTE:
-            cuerpo = f"NOMINA-{inicial[1]:02d}-{inicial[2]}"
-        elif inicial:
-            cuerpo = f"NOMINA-{inicial[0]:02d}-{inicial[1]:02d}-{inicial[2]}"
-        else:
-            cuerpo = f"NOMINA-{paginas}"
-        if documento.anio is not None and documento.fechas:
-            cuerpo = f"LISTADO-DE-NOMINA-PERSONAL-{documento.anio}-{cuerpo}"
-        cola = ""
-    else:
-        cuerpo = _sin_tildes(documento.nombre) if documento.nombre else paginas
-        cola = f"-{documento.cedula}" if documento.cedula else ""
-    cabe = LARGO_DEL_NOMBRE
-    if carpeta is not None:
-        cabe = min(cabe, WINDOWS_PATH_LIMIT - len(str(carpeta)) - 1 - len(".pdf"))
-    prefijo = f"{orden:02d}_"
-    cuerpo = cuerpo[: max(cabe - len(prefijo) - len(cola), 12)].rstrip("-")
-    return f"{prefijo}{cuerpo}{cola}.pdf"
+    asunto = n.asunto(documento, inicial=inicial, **({"tipo_de_hoja": tipo_de_hoja} if tipo_de_hoja else {}))
+    return _nombre_del_pdf_estandar(orden, asunto, carpeta=carpeta)
 
 
 def _fecha(fecha) -> str | None:
@@ -654,7 +624,7 @@ def nominas_job(payload: dict) -> dict:
         )
         for orden, documento in enumerate(documentos, start=1):
             taller.control.check()
-            archivo = nombre_del_pdf(orden, documento, carpeta=carpeta_de_salida)
+            archivo = nombre_del_pdf(orden, documento, carpeta=carpeta_de_salida, tipo_de_hoja=tipo_de_hoja)
             inicial, final, de_donde = n.fechas_extremas(documento, anio_del_libro=anio_del_libro, ventana=ventana)
             textos_de_las_filas.append(
                 el_papel_de_la_fila(
@@ -1295,6 +1265,7 @@ def _con_el_nombre_asegurado(por_escribir, filas: list[dict], cola: list[dict], 
     Sólo cambia el de un listado cuya fecha inicial corrigió el revisor de
     fechas: los demás no se llaman por su fecha (2026-11-10).
     """
+    from ...domain import nomina as n
     from ...domain.fechas_extremas import leer_fecha
     from .fechas_aseguradas import renombrar_en_lo_anotado
 
@@ -1309,6 +1280,9 @@ def _con_el_nombre_asegurado(por_escribir, filas: list[dict], cola: list[dict], 
             )
         if nombre != archivo:
             fila["archivo_generado"] = nombre
+            if documento.clase == n.PAQUETE:
+                # Su asunto, con la misma fecha que su PDF (2026-11-28).
+                fila["asunto"] = n.asunto(documento, inicial=(asegurada.day, asegurada.month, asegurada.year))
             for entrada in cola:
                 if str(entrada.get("reason") or "").startswith(f"{archivo}: "):
                     entrada["reason"] = nombre + entrada["reason"][len(archivo):]

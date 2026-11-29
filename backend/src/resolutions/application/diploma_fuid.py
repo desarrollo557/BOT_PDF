@@ -33,7 +33,14 @@ from ..domain.diploma import CriterioDeCorte, DiplomaRecord, pertenece_al_anteri
 from .fuid import NO_APLICA, FuidRow, Ubicacion, con_los_archivos
 
 #: Se reexporta porque nació aquí y hay quien la importa de este módulo.
-__all__ = ["asunto", "con_los_archivos", "fecha_fuid", "filas_del_libro", "folio_confiable"]
+__all__ = [
+    "asunto",
+    "asunto_con_identificador",
+    "con_los_archivos",
+    "fecha_fuid",
+    "filas_del_libro",
+    "folio_confiable",
+]
 
 _FECHA = re.compile(r"^(\d{1,2})\s*/\s*(\d{1,2})\s*/\s*(\d{2,4})$")
 
@@ -206,4 +213,40 @@ def filas_del_libro(
                 pagina_inicial=registro.page_number,
             )
         )
-    return filas
+    # Con todas sus caras ya contadas, ningún asunto simple (2026-11-28).
+    return [replace(fila, asunto=asunto_con_identificador(fila, padre)) for fila, padre in zip(filas, padres, strict=True)]
+
+
+def asunto_con_identificador(fila: FuidRow, registro: DiplomaRecord) -> str:
+    """«ALBERTO FERNANDEZ - ODONTOLOGO - 7882907»: el asunto del diploma, y el nombre de su PDF.
+
+    El formato que dictó el operador el 2026-11-28 para toda la Universidad:
+    «nombre y apellido tal cual salen en el documento… luego la especialidad,
+    y si es diploma que vaya la cédula». El nombre como lo leyó el libro, la
+    carrera y la cédula creíble; el PDF es este mismo texto con su orden
+    delante (``registros``), sin la palabra DIPLOMA.
+
+    Sin los parámetros, la regla verídica (``con_identificador``): lo que sólo
+    dice la carrera, una palabra o nada lleva, en su orden, el folio confiable,
+    la cédula creíble, la fecha y, si con eso no hay ni folio ni cédula, sus
+    páginas: «ODONTOLOGO - FOLIO 336», «DIPLOMA - PAGINAS 7-7». Lo dudoso no
+    entra: un nombre que no se sostiene, una cédula de cifras de menos.
+    """
+    from ..domain.nombre_con_identificador import con_identificador
+    from .diploma_split import TIPO_DIPLOMA
+
+    nombre = " ".join((registro.name or "").split()) if registro.nombre_creible else ""
+    carrera = (registro.degree or "").strip().upper()
+    cedula = registro.identity_number if registro.identity_creible else None
+    partes = [parte for parte in (nombre, carrera, cedula if nombre else None) if parte]
+    folio, _ = folio_confiable(registro)
+    desde = fila.pagina_inicial
+    hasta = desde + max(int(fila.folios_siar or 1), 1) - 1 if isinstance(desde, int) else None
+    return con_identificador(
+        " - ".join(partes) or TIPO_DIPLOMA,
+        persona=nombre or None,
+        folios=None if folio == NO_APLICA else folio,
+        cedula=cedula,
+        fecha=fecha_fuid(registro.graduation_date),
+        paginas=(desde, hasta) if hasta else None,
+    )

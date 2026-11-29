@@ -1069,18 +1069,66 @@ def tipo_de_la_hoja(nombre_del_libro: str) -> str:
     return " ".join(nombre.split()) or ASUNTO_DE_LA_HOJA
 
 
-def asunto(documento: Documento, *, tipo_de_hoja: str = ASUNTO_DE_LA_HOJA) -> str:
-    """El asunto del FUID: «NOMINAS - NOMBRE», «LIBRO DE ANOTACIONES - NOMBRE», «NOMINA», «INDICE»."""
+def fecha_del_paquete(documento: Documento, inicial: Fecha | None = None) -> str | None:
+    """La fecha con que se nombra un paquete: la misma en su PDF y en su asunto.
+
+    La primera de sus fechas -- o la que aseguró el revisor de fechas
+    (``inicial``, 2026-11-10) --: «03-07-1984» del listado, «01-1991» de un mes
+    de comprobantes, el año «1990» del hablador sin fechas. ``None`` si el
+    paquete no dice ninguna.
+    """
+    primera = min(documento.fechas, key=lambda f: (f[2], f[1], f[0])) if documento.fechas else None
+    if inicial is not None and primera is not None:
+        primera = inicial
+    if documento.anio is not None and not documento.fechas:
+        return str(inicial[2] if inicial else documento.anio)
+    if primera and documento.plantilla == COMPROBANTE:
+        return f"{primera[1]:02d}-{primera[2]}"
+    if primera:
+        return f"{primera[0]:02d}-{primera[1]:02d}-{primera[2]}"
+    return None
+
+
+def asunto(documento: Documento, *, tipo_de_hoja: str = ASUNTO_DE_LA_HOJA, inicial: Fecha | None = None) -> str:
+    """El asunto del FUID y el nombre de su PDF, el mismo texto: «CASTELLAR MEZA TULIO - NOMINAS».
+
+    El formato que dictó el operador el 2026-11-28 para toda la Universidad:
+    el nombre y apellido tal cual los escribe el papel y detrás, como no hay
+    especialidad, el tipo documental -- «NOMINAS», «CERTIFICADO DE TIEMPO DE
+    SERVICIO», el del libro de hojas manuscritas --. Hasta ese día el asunto
+    era «NOMINAS - NOMBRE» y el PDF «CASTELLAR-MEZA-TULIO-9064111».
+
+    Nunca un nombre simple (``con_identificador``):
+    - el listado, por su fecha y sus páginas: «NOMINA - 03-07-1984 - PAGINAS 5-9»;
+    - el índice, por sus páginas: «INDICE - PAGINAS 1-2»;
+    - la persona sin nombre, sus páginas en el lugar del nombre, como las
+      calificaciones, y el número del certificado si lo trae: «PAGINAS 3-4 -
+      CERTIFICADO DE TIEMPO DE SERVICIO - No. 123»;
+    - un nombre que no es de una persona, con su número, su cédula o sus páginas.
+    La cédula va en su columna del FUID.
+    """
+    from .nombre_con_identificador import con_identificador
+
+    paginas = (documento.paginas[0], documento.paginas[-1]) if documento.paginas else None
     if documento.clase == DEL_INDICE:
-        return ASUNTO_DEL_INDICE
+        return con_identificador(ASUNTO_DEL_INDICE, paginas=paginas)
     if documento.clase == PAQUETE:
-        return ASUNTO_DEL_HABLADOR if documento.anio is not None else ASUNTO_DEL_LISTADO
+        rotulo = ASUNTO_DEL_HABLADOR if documento.anio is not None else ASUNTO_DEL_LISTADO
+        return con_identificador(rotulo, fecha=fecha_del_paquete(documento, inicial), paginas=paginas)
     tipo = {
         TARJETA: ASUNTO_DE_LA_TARJETA,
         CERTIFICADO: ASUNTO_DEL_CERTIFICADO,
     }.get(documento.plantilla or "", tipo_de_hoja)
-    nombre = documento.nombre
-    return f"{tipo} - {nombre}" if nombre else tipo
+    numero = f"No. {documento.numero}" if documento.numero is not None else None
+    nombre = " ".join((documento.nombre or "").split())
+    if not nombre:
+        from .nombre_con_identificador import paginas_del_pdf
+
+        persona = paginas_del_pdf(*paginas) if paginas else None
+        return " - ".join([*([persona] if persona else []), tipo, *([numero] if numero else [])])
+    return con_identificador(
+        f"{nombre} - {tipo}", persona=nombre, numero=documento.numero, cedula=documento.cedula, paginas=paginas
+    )
 
 
 def fechas_extremas(
