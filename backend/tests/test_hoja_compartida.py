@@ -143,6 +143,42 @@ class TestElPipelineMarcaLaHoja:
         assert marcadas[1].tambien_abre == ()
         assert 3 in stats.hojas_compartidas
 
+    def test_las_hojas_que_siguen_son_de_la_ultima_que_abrio(self):
+        # La corrida entera de UPD3859705: el contexto ponía la 009 a hojas
+        # que son de la 010, la 011 y la 012, y la 009 se quedaba con 13 a 20.
+        def hoja(numero: int, encabezados: tuple[int, ...] = ()) -> PageAnalysis:
+            return PageAnalysis(
+                page_number=numero, candidates=[], provenance=Provenance.OCR_FULL_PAGE, text_length=1, encabezados=encabezados
+            )
+
+        analisis = [hoja(9, (9,)), hoja(10, (10,)), hoja(11), hoja(12), hoja(13), hoja(14, (11,)), hoja(15, (12,)), hoja(16), hoja(17, (13,))]
+        leidos = {9: "009", 10: "009", 11: None, 12: None, 13: "009", 14: "009", 15: "009", 16: "009", 17: "013"}
+        clasificaciones = [
+            PageClassification(page_number=n, code=codigo(f"{v}-1925") if v else None) for n, v in leidos.items()
+        ]
+        marcadas = _las_que_abren_en_la_misma_hoja(clasificaciones, analisis, PipelineStats())
+        grupos = {g.code.value: g.page_numbers for g in GroupingEngine().group(marcadas).groups}
+        assert grupos == {
+            "009-1925": [9, 10],
+            "010-1925": [10, 11, 12, 13, 14],
+            "011-1925": [14, 15],
+            "012-1925": [15, 16],
+            "013-1925": [17],
+        }
+
+    def test_la_que_trae_escrito_su_numero_no_se_toca(self):
+        # Una hoja que de verdad vuelve a encabezar la 009 (una copia, otra parte) se respeta.
+        analisis = [
+            PageAnalysis(page_number=1, candidates=[], provenance=Provenance.OCR_FULL_PAGE, text_length=1, encabezados=(9, 10)),
+            PageAnalysis(page_number=2, candidates=[], provenance=Provenance.OCR_FULL_PAGE, text_length=1, encabezados=(9,)),
+        ]
+        clasificaciones = [
+            PageClassification(page_number=1, code=codigo("009-1925")),
+            PageClassification(page_number=2, code=codigo("009-1925")),
+        ]
+        marcadas = _las_que_abren_en_la_misma_hoja(clasificaciones, analisis, PipelineStats())
+        assert marcadas[1].code.value == "009-1925"
+
 
 class TestLasFilasDelFuid:
     def test_cada_resolucion_con_su_fila_su_fecha_y_su_resuelve(self):

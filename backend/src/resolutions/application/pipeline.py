@@ -117,21 +117,46 @@ def _las_que_abren_en_la_misma_hoja(
     banda sólo daba la 2 y la 3 se perdía (carpeta 13 de Medicina,
     2026-11-30). La siguiente toma el año de la de la hoja -- «002-1924» da
     «003-1924» --: van seguidas en el mismo libro.
+
+    Y las hojas que siguen son de la **última** que abrió. El contexto les
+    ponía el número de la que la hoja compartida ya había cerrado: en la
+    corrida entera de UPD3859705 la 009-1925 se quedaba con las págs. 13 a 20,
+    que son de la 010, la 011 y la 012 (2026-11-30). Una hoja que hereda un
+    número ya cerrado, sin traerlo escrito como encabezado, pasa a la última
+    abierta; la que trae su propio número nuevo corta la herencia.
     """
     encabezados = {a.page_number: a.encabezados for a in analyses if a.encabezados}
     if not encabezados:
         return classifications
     resultado = []
+    #: Los números que una hoja compartida dejó cerrados, y el último que abrió.
+    cerrados: set[str] = set()
+    ultima: ResolutionCode | None = None
     for clasificacion in classifications:
+        codigo = clasificacion.code
+        if codigo is not None and ultima is not None and codigo.value in cerrados:
+            numero_heredado = _CONSECUTIVO.match(codigo.value)
+            lo_trae = numero_heredado is not None and int(numero_heredado.group(1)) in encabezados.get(
+                clasificacion.page_number, ()
+            )
+            if not lo_trae:
+                stats.hojas_compartidas.setdefault(
+                    clasificacion.page_number, f"heredaba la {codigo.value}, ya cerrada: va con la {ultima.value}"
+                )
+                clasificacion = replace(clasificacion, code=ultima, title=None)
+                codigo = ultima
+        elif codigo is not None and codigo.value not in cerrados and codigo != ultima:
+            # Una hoja con su propio número nuevo: se acaba la herencia.
+            cerrados, ultima = set(), None
         hallado = (
-            _CONSECUTIVO.match(clasificacion.code.value)
-            if clasificacion.code is not None and clasificacion.page_number in encabezados
+            _CONSECUTIVO.match(codigo.value)
+            if codigo is not None and clasificacion.page_number in encabezados
             else None
         )
         if hallado is None:
             resultado.append(clasificacion)
             continue
-        numero, anio = int(hallado.group(1)), clasificacion.code.value[3:]
+        numero, anio = int(hallado.group(1)), codigo.value[3:]
         otras = tuple(
             ResolutionCode(value=f"{siguiente:03d}{anio}", raw=str(siguiente))
             for siguiente in las_que_siguen(encabezados[clasificacion.page_number], numero)
@@ -139,8 +164,10 @@ def _las_que_abren_en_la_misma_hoja(
         if otras:
             clasificacion = replace(clasificacion, tambien_abre=otras)
             stats.hojas_compartidas[clasificacion.page_number] = (
-                f"la {clasificacion.code.value} y la {', '.join(o.value for o in otras)}: va en los PDF de todas"
+                f"la {codigo.value} y la {', '.join(o.value for o in otras)}: va en los PDF de todas"
             )
+            cerrados |= {codigo.value, *(o.value for o in otras[:-1])}
+            ultima = otras[-1]
         resultado.append(clasificacion)
     return resultado
 
