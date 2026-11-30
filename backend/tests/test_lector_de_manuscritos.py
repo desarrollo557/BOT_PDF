@@ -141,3 +141,96 @@ class TestLasTresLecturasDeLaHoja:
     def test_si_el_conciliador_falla_queda_el_ocr_y_si_el_ocr_no_leyo_queda_la_vision(self):
         assert self.lector("lo del OCR", "lo de la visión", falla=True).read(self.HOJA).text == "lo del OCR"
         assert self.lector("", "lo de la visión").read(self.HOJA).text == "lo de la visión"
+
+
+#: Lo que deja el escáner sobre una hoja escrita a mano: ninguna palabra.
+CAPA_DE_MANUSCRITO = "sv;\n:■-'\n♦\n^1(1 -i\n*\n/\n1\nr\nye ^,í^íí^y-\n^ X . y^-,/ ^/.y\nV\n»■\nW’ -\ny\ny/í’\ní^ fT- y6* />i Ot^ m mmm I mF- >;r"
+
+
+class TestLaHojaManuscritaSinEsperas:
+    """La hoja que la capa ya dice manuscrita: la franja y la hoja a la vez, sin Tesseract (2026-11-30)."""
+
+    ENCABEZADO = "2/V\nResolución Número 2."
+    CUERPO = (
+        "El Presidente de la Facultad, Resuelve:\nNómbrase al Dr. Belisario Montes.\n"
+        "Dada en Cartagena a los dos días de Abril de 1924.\n\n\n\n\n\nResolución Número 3.\nConcédese la licencia."
+    )
+
+    def test_la_franja_y_la_hoja_a_la_vez_por_el_lector_de_pago(self):
+        import threading
+
+        from fakes import FakePage, FakePageSource
+
+        from resolutions.application.pipeline import PageAnalyzer
+
+        pedidas = threading.Barrier(2, timeout=5)
+
+        class CascadaQueCuenta:
+            def __init__(self) -> None:
+                self.en_casa = self.de_pago = 0
+
+            def read(self, image_png: bytes) -> OcrResult:
+                self.en_casa += 1
+                return OcrResult(text="basura", mean_confidence=0.4)
+
+            def read_remote(self, image_png: bytes) -> OcrResult:
+                self.de_pago += 1
+                # Las dos lecturas tienen que estar en vuelo a la vez.
+                pedidas.wait()
+                return OcrResult(text=image_png.decode(), mean_confidence=0.0)
+
+        fuente = FakePageSource([FakePage(text=CAPA_DE_MANUSCRITO, header=self.ENCABEZADO, body=self.CUERPO)])
+        ocr = CascadaQueCuenta()
+        analisis = PageAnalyzer(ocr).analyse(fuente, 1)
+        assert (ocr.de_pago, ocr.en_casa) == (2, 0)
+        assert fuente.band_renders == 1 and fuente.full_renders == 1
+        # El número, el de la franja; la 3, que abre más abajo, comparte la hoja.
+        assert [c.code.value for c in analisis.candidates] == ["002"]
+        assert analisis.encabezados == (2, 3)
+        assert "Dada en Cartagena" in analisis.text
+
+    def test_con_solo_ocr_la_lee_el_de_casa(self):
+        from fakes import FakeOcr, FakePage, FakePageSource
+
+        from resolutions.application.pipeline import PageAnalyzer
+
+        fuente = FakePageSource([FakePage(text=CAPA_DE_MANUSCRITO, header=self.ENCABEZADO, body=self.CUERPO)])
+        ocr = FakeOcr()
+        analisis = PageAnalyzer(ocr).analyse(fuente, 1)
+        assert ocr.calls == 2 and [c.code.value for c in analisis.candidates] == ["002"]
+
+
+class TestLaVelocidad:
+    """El OCR y el paleógrafo se piden a la vez, y un lote de hojas también (2026-11-30)."""
+
+    def test_el_ocr_y_el_paleografo_a_la_vez(self):
+        import threading
+
+        from resolutions.adapters.lector_de_manuscritos import LectorDeManuscritos
+
+        empezo_el_paleografo = threading.Event()
+
+        class OcrQueEspera:
+            def read(self, image_png: bytes) -> OcrResult:
+                # Si se pidieran en fila, el paleógrafo no habría empezado nunca.
+                assert empezo_el_paleografo.wait(timeout=5), "el paleógrafo esperó al OCR"
+                return OcrResult(text="Acta Nº 1. En Cartagena", mean_confidence=0.0)
+
+        class PaleografoQueAvisa(ChatFalso):
+            def resumir(self, texto: str, imagen: bytes | None = None) -> str:
+                empezo_el_paleografo.set()
+                return super().resumir(texto, imagen)
+
+        lector = LectorDeManuscritos(OcrQueEspera(), PaleografoQueAvisa("Acta Nº 1 En Cartagena"), ChatFalso())
+        assert lector.read(TestLasTresLecturasDeLaHoja.HOJA).text == "Acta Nº 1. En Cartagena"
+
+    def test_un_lote_de_hojas_sale_en_su_orden(self):
+        from resolutions.adapters.lector_de_manuscritos import LectorDeManuscritos
+
+        class OcrPorHoja:
+            def read(self, image_png: bytes) -> OcrResult:
+                return OcrResult(text=f"hoja de {len(image_png)} bytes", mean_confidence=0.0)
+
+        lector = LectorDeManuscritos(OcrPorHoja(), ChatFalso(), ChatFalso())
+        franjas = [_imagen(1200, alto) for alto in (100, 200, 300, 400, 500)]
+        assert lector.read_many(franjas) == [f"hoja de {len(f)} bytes" for f in franjas]

@@ -37,6 +37,12 @@ coinciden no se paga la conciliación.
 **Lo que cuesta.** Cada lectura queda en la caché (``cache_de_lecturas``): la
 misma hoja no se paga dos veces. Una hoja manuscrita son una página de OCR y
 dos o tres consultas de chat con imagen.
+
+**Lo que tarda** (2026-11-30). En la corrida entera de la carpeta 13 una hoja
+manuscrita tardaba de 9 a 33 s. El OCR y el paleógrafo no dependen uno del otro
+y se piden **a la vez**; sólo el conciliador espera a los dos. Un lote de hojas
+(``read_many``) se lee de ``HOJAS_A_LA_VEZ`` en ``HOJAS_A_LA_VEZ``. El tope común
+de la IA (``turnos_de_ia``) sigue marcando el paso de todo el equipo.
 """
 
 from __future__ import annotations
@@ -46,6 +52,7 @@ import io
 import logging
 import re
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 
 from ..application.ports import OcrResult
 
@@ -85,6 +92,9 @@ ANCHO_MINIMO_DE_UNA_HOJA = 600
 PROPORCION_MINIMA_DE_UNA_HOJA = 0.9
 #: El ancho con que viaja la hoja al chat: legible y con pocos tokens de imagen.
 ANCHO_PARA_EL_CHAT = 1600
+#: Cuántas hojas de un lote se leen a la vez (``read_many``): cada una son dos
+#: o tres consultas, y el tope común de la IA reparte los turnos.
+HOJAS_A_LA_VEZ = 4
 
 
 def _palabras(texto: str) -> list[str]:
@@ -150,11 +160,19 @@ class LectorDeManuscritos:
         return getattr(self._ocr, "consumo", None)
 
     def read(self, image_png: bytes) -> OcrResult:
-        del_ocr = self._ocr.read(image_png)
         if not es_una_hoja(image_png):
-            return del_ocr
+            return self._ocr.read(image_png)
         imagen = realzada(image_png)
-        visual = self._preguntar(self._paleografo, PEDIDO_DEL_PALEOGRAFO, imagen, "el paleógrafo")
+        # El OCR y el paleógrafo no dependen uno del otro: se piden a la vez
+        # (2026-11-30). Uno tras otro, la hoja esperaba las dos respuestas en
+        # fila; sólo el conciliador necesita las dos.
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="lector-de-manuscritos") as dos:
+            pedido_al_ocr = dos.submit(self._ocr.read, image_png)
+            pedido_al_paleografo = dos.submit(
+                self._preguntar, self._paleografo, PEDIDO_DEL_PALEOGRAFO, imagen, "el paleógrafo"
+            )
+            del_ocr = pedido_al_ocr.result()
+            visual = pedido_al_paleografo.result()
         if not visual:
             return del_ocr
         if not (del_ocr.text or "").strip():
@@ -167,8 +185,15 @@ class LectorDeManuscritos:
         return OcrResult(text=conciliada or del_ocr.text, mean_confidence=0.0)
 
     def read_many(self, imagenes: list[bytes]) -> list[str]:
-        """Una por una: cada hoja necesita su propia conciliación."""
-        return [self.read(imagen).text for imagen in imagenes]
+        """Cada hoja con su propia conciliación, ``HOJAS_A_LA_VEZ`` a la vez y en el orden en que llegaron.
+
+        El tope común de consultas a la IA (``turnos_de_ia``) sigue marcando el
+        paso: aquí sólo se deja de esperar una hoja para empezar la siguiente.
+        """
+        if len(imagenes) <= 1:
+            return [self.read(imagen).text for imagen in imagenes]
+        with ThreadPoolExecutor(max_workers=HOJAS_A_LA_VEZ, thread_name_prefix="hojas-manuscritas") as pool:
+            return [lectura.text for lectura in pool.map(self.read, imagenes)]
 
     @staticmethod
     def _preguntar(quien, texto: str, imagen: bytes, nombre: str) -> str:

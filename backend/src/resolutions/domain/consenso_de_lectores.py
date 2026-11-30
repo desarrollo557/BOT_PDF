@@ -129,6 +129,14 @@ def _nivel(apoyo: int, familias: int, discrepan: bool, confianza: float | None) 
     return Nivel.BAJA
 
 
+def _sumar(votos: dict[str, list], texto: str, familia: str, confianza: float | None) -> None:
+    """Un voto por ``texto``: su familia y, si la trae, la mejor confianza de quienes lo leyeron."""
+    voto = votos.setdefault(plano(texto), [texto, set(), None])
+    voto[1].add(familia)
+    if confianza is not None and (voto[2] is None or confianza > voto[2]):
+        voto[2] = confianza
+
+
 def votar(lecturas: Sequence[Lectura]) -> TextoVotado:
     """El texto de la primera lectura con cada palabra decidida por el voto de las familias.
 
@@ -153,18 +161,11 @@ def votar(lecturas: Sequence[Lectura]) -> TextoVotado:
     for i, (palabra, inicio, fin) in enumerate(de_la_base):
         # forma plana -> (texto escrito, familias, mejor confianza)
         votos: dict[str, list] = {}
-
-        def sumar(texto: str, familia: str, confianza: float | None) -> None:
-            voto = votos.setdefault(plano(texto), [texto, set(), None])
-            voto[1].add(familia)
-            if confianza is not None and (voto[2] is None or confianza > voto[2]):
-                voto[2] = confianza
-
-        sumar(palabra, base.familia, base.confianzas[i] if i < len(base.confianzas) else None)
+        _sumar(votos, palabra, base.familia, base.confianzas[i] if i < len(base.confianzas) else None)
         for lectura, suyas, pares in otras:
             j = pares.get(i)
             if j is not None:
-                sumar(suyas[j][0], lectura.familia, lectura.confianzas[j] if j < len(lectura.confianzas) else None)
+                _sumar(votos, suyas[j][0], lectura.familia, lectura.confianzas[j] if j < len(lectura.confianzas) else None)
         forma_base = plano(palabra)
         ganadora = max(
             votos,

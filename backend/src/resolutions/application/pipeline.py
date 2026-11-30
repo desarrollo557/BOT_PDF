@@ -517,6 +517,9 @@ class PageAnalyzer:
                 garble_score(text),
             )
 
+        if es_capa_de_manuscrito(text):
+            return self._hoja_manuscrita(source, page_number, text)
+
         band_image = source.render(page_number, config.header_band, config.ocr_dpi)
         band = self._ocr.read(band_image)
         candidates = extract_candidates(band.text)
@@ -572,6 +575,46 @@ class PageAnalyzer:
             # La hoja manuscrita que abre con el número en blanco: «Resolución
             # Número ...» (UPD3859705, 2026-11-30).
             sin_numero=manuscrita and not candidatos_de_la_hoja and abre_sin_numero_en_el_libro(full.text),
+        )
+
+    def _hoja_manuscrita(self, source: PageSource, page_number: int, text: str) -> PageAnalysis:
+        """La hoja que la capa del escáner ya dice escrita a mano: la franja y la hoja, a la vez y sin Tesseract.
+
+        Antes se leía en fila: la franja del encabezado -- Tesseract, que en la
+        letra a mano saca basura, y después el OCR de pago -- y luego la hoja
+        entera, otra vez Tesseract en balde y el lector de manuscritos. En la
+        corrida entera de la carpeta 13 una hoja tardaba de 9 a 33 s
+        (2026-11-30). Ahora las dos lecturas van directo al lector de pago
+        (``read_remote``) y **a la vez**: la hoja espera la más lenta, no la suma.
+
+        La franja se queda: leer el número sólo de la hoja entera perdió cortes
+        en la muestra -- «Resolución Número 4» queda bajo el folio y el sello, y
+        una cifra sola sólo se admite en los primeros renglones -- (38 cortes
+        bien frente a 41). Con «Solo OCR» no hay lector de pago y lee el de casa.
+        """
+        config = self._config
+        leer = getattr(self._ocr, "read_remote", None) or self._ocr.read
+        with hilos(2) as dos:
+            de_la_franja = dos.submit(leer, source.render(page_number, config.header_band, config.ocr_dpi))
+            de_la_hoja = dos.submit(leer, source.render(page_number, None, config.ocr_dpi))
+            band, full = de_la_franja.result(), de_la_hoja.result()
+        lo_leido.recordar(source, page_number, full.text)
+        # El número, el de la franja del encabezado; si no lo trae, el de la hoja
+        # entera: la misma regla que antes, con las mismas lecturas.
+        de_la_banda = extract_candidates(band.text)
+        candidatos = de_la_banda or extract_candidates(full.text)
+        return PageAnalysis(
+            page_number=page_number,
+            candidates=candidatos,
+            provenance=Provenance.OCR_REGION if de_la_banda else Provenance.OCR_FULL_PAGE,
+            text_length=len(full.text),
+            text=full.text[: config.sample_chars],
+            title=(extract_title(band.text, titulo_encima=True) if de_la_banda else None)
+            or extract_title(full.text, titulo_encima=True),
+            mis_decoded=True,
+            plantilla=plantilla_de(full.text),
+            encabezados=tuple(n for n, _ in encabezados_de_la_hoja(full.text)),
+            sin_numero=not candidatos and abre_sin_numero_en_el_libro(full.text),
         )
 
     def _numero_en_blanco(self, source: PageSource, page_number: int, text: str) -> list[RawCandidate]:
