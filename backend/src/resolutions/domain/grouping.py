@@ -43,10 +43,18 @@ class PageGroup:
     #: al final (lo dictó el operador el 2026-11-12). ``page_numbers`` sigue en el
     #: orden del papel, que es con el que se inventaría y se fecha.
     orden: tuple[int, ...] | None = None
+    #: Sus hojas que van también en el PDF de otra resolución: la que comparten
+    #: dos resoluciones de un libro manuscrito (``domain.hoja_compartida``,
+    #: 2026-11-30). Las dos la llevan marcada: de ella, cada una lee sólo su tramo.
+    compartidas: tuple[int, ...] = ()
+    #: De ``compartidas``, las que se cuentan en la otra: la carpeta no suma dos
+    #: veces la misma hoja. Están en el PDF, no en sus folios.
+    contadas_en_otra: tuple[int, ...] = ()
 
     @property
     def size(self) -> int:
-        return len(self.page_numbers)
+        """Sus hojas, sin las que se cuentan en otra resolución."""
+        return len(self.page_numbers) - len(self.contadas_en_otra)
 
     @property
     def en_el_pdf(self) -> list[int]:
@@ -93,6 +101,9 @@ class GroupingResult:
         duplicated: set[int] = set()
         for group in self.groups:
             for page_number in group.page_numbers:
+                if page_number in group.contadas_en_otra:
+                    # La hoja compartida, en su segundo PDF: se cuenta en el primero.
+                    continue
                 if page_number in seen:
                     duplicated.add(page_number)
                 seen.add(page_number)
@@ -132,6 +143,8 @@ class GroupingEngine:
         titles: dict[ResolutionCode, str] = {}
         quarantine: list[int] = []
         active: ResolutionCode | None = None
+        compartidas: dict[ResolutionCode, list[int]] = {}
+        contadas_en_otra: dict[ResolutionCode, list[int]] = {}
 
         for page in repaired:
             if page.code is not None:
@@ -150,9 +163,27 @@ class GroupingEngine:
                 # follows the code. That is what makes a reappearing code rejoin
                 # its original group instead of opening a new one.
                 buckets.setdefault(active, []).append(page.page_number)
+                # Las que abren en la misma hoja detrás de la suya: la hoja va
+                # también en su PDF y se cuenta en la primera. Lo que sigue en
+                # la hoja siguiente es de la última que abrió.
+                for otra in page.tambien_abre if page.code is not None else ():
+                    if otra == active or page.page_number in buckets.get(otra, ()):
+                        continue
+                    for codigo in (active, otra):
+                        if page.page_number not in compartidas.setdefault(codigo, []):
+                            compartidas[codigo].append(page.page_number)
+                    buckets.setdefault(otra, []).append(page.page_number)
+                    contadas_en_otra.setdefault(otra, []).append(page.page_number)
+                    active = otra
 
         groups = [
-            PageGroup(code=code, page_numbers=numbers, title=titles.get(code))
+            PageGroup(
+                code=code,
+                page_numbers=numbers,
+                title=titles.get(code),
+                compartidas=tuple(compartidas.get(code, ())),
+                contadas_en_otra=tuple(contadas_en_otra.get(code, ())),
+            )
             for code, numbers in buckets.items()
         ]
         return GroupingResult(groups=groups, quarantine=quarantine, repairs=repairs)

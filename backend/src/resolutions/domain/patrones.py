@@ -97,12 +97,23 @@ NOMBRES: tuple[tuple[DocumentType, str], ...] = (
     # (el libro entero en un «RESOLUCION_023», caja 00C003362, 2026-11-04).
     # Y los tomos de Odontología «ACTAS DECADA. 1980-1984 TOMO I» (cajas
     # 3194-3198, 2026-11-27): la carpeta los llama actas de grado sin decirlo.
+    # Y los de Medicina de 1913-1975 (carpeta «13. ACTA 15 FACULTAD MEDICINA
+    # 3270-3276», 2026-11-30): «EXAMENES SUPLETORIOS, REVISION, HABILITACION Y
+    # REVALIDACION» son actas de examen de un alumno, como los preparatorios.
     (
         DocumentType.ACTA,
         r"ACTAS? DE GRADO|(?<!NO )GRADUADOS|ACTAS? DE (?:PRE|POS)T?GRADO"
-        r"|EXAMEN(?:ES)? (?:PREPARATORIOS? |FINAL(?:ES)? )?DE GRADO|\bACTAS? DECADA\b",
+        r"|EXAMEN(?:ES)? (?:PREPARATORIOS? |FINAL(?:ES)? )?DE GRADO|\bACTAS? DECADA\b"
+        r"|EXAMEN(?:ES)? (?:SUPLETORIOS?|DE (?:REVISION|HABILITACION|REVALIDACION))",
     ),
-    (DocumentType.ACTA_CONSEJO, r"SESION|CONSEJO DE FACULTAD|ACTAS? DE CONSEJO"),
+    # Las sesiones de un órgano colegiado: «ACTAS DEL CONSEJO DIRECTIVO», «ACTAS
+    # DE COMITÉ EDUCACION MEDICA» y las del jurado que califica la oposición a
+    # una cátedra, «ACTAS DE CALIFICACION DE OPOSICION» (2026-11-30).
+    # «RESOLUCIONES PRESIDENCIAL Y CONSEJO DIRECTIVO» no: no dice «actas».
+    (
+        DocumentType.ACTA_CONSEJO,
+        r"SESION|CONSEJO DE FACULTAD|ACTAS? DE CONSEJO|ACTAS? DEL? (?:CONSEJO|COMITE)|\bOPOSICION\b",
+    ),
     (DocumentType.DIPLOMA, r"DIPLOMA"),
     (DocumentType.RESOLUCION, r"RESOLUCION"),
     (DocumentType.MATRICULA, r"MATRICULA|HISTORIA ACADEMICA"),

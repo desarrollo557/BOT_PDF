@@ -219,8 +219,9 @@ def _acta_consejo_job(payload: dict, *, grado: bool = False) -> dict:
             motivo_sin_resumidor=taller.motivo_sin_resumidor(),
             perfil=perfil,
             # Con «OCR + IA», la IA lee también la hoja de cada acta -- de consejo
-            # y de grado -- para cruzar cada dato con el OCR (2026-10-31).
-            relector_de_pago=taller.lector_de_pago(),
+            # y de grado -- para cruzar cada dato con el OCR (2026-10-31). La hoja
+            # manuscrita entera, con sus tres lecturas conciliadas (2026-11-30).
+            relector_de_pago=taller.lector_de_pago_de_manuscritos(),
             lector_de_cifras=_lector_de_cifras(taller) if grado else None,
             lector_de_franja=_lector_de_franja(taller) if grado else None,
             lectores_de_tinta_clara=_lectores_de_tinta_clara(taller),

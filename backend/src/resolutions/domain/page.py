@@ -35,4 +35,8 @@ class PageClassification:
     #: Qué plantilla mostró la página -- «resolución de rectoría», «oficio»,
     #: «tabla»... -- por lo que trae impreso (``plantilla_de_pagina``).
     plantilla: str | None = None
+    #: Las resoluciones que abren en esta misma hoja detrás de la suya: la hoja
+    #: de un libro manuscrito que trae la Número 2 y la Número 3 (UPD3859705,
+    #: 2026-11-30). Va en el PDF de cada una y se cuenta en la de ``code``.
+    tambien_abre: tuple[ResolutionCode, ...] = ()
 

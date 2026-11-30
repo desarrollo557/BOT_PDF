@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterator, Sequence
 
 from ..domain.fechas import fecha_de_expedicion
 from ..domain.grouping import PageGroup
+from ..domain.hoja_compartida import texto_de_su_tramo
 from ..domain.serie_del_legajo import es_de_las_previas
 from ..domain.title import lo_que_resuelve
 from ..domain.titulo_impreso import nombre_por_su_origen
@@ -76,10 +77,14 @@ def asunto_del_grupo(
 
 
 def _textos(group: PageGroup, texto_de: Callable[[int], str]) -> Iterator[str]:
-    """El texto de cada página de la resolución, uno a uno: se para en el primer RESUELVE."""
+    """El texto de cada página de la resolución, uno a uno: se para en el primer RESUELVE.
+
+    De la hoja que comparte con otra resolución del libro, sólo su tramo: el
+    Resuelve y la fecha de la vecina no son los suyos (2026-11-30).
+    """
     for numero in group.page_numbers:
         try:
-            yield texto_de(numero)
+            yield texto_de_su_tramo(group.compartidas, group.code.value, numero, texto_de(numero))
         except Exception:  # noqa: BLE001 - el asunto es un dato más, no un requisito
             logger.debug("no se pudo leer la página %s", numero, exc_info=True)
 

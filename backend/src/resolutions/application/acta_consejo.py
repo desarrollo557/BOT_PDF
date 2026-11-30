@@ -1160,12 +1160,15 @@ class InventariarActa:
         self._report(ProgressEvent(stage=Stage.OPENED, page_count=total))
 
         self._textos_de_la_ia: dict[int, str] = {}
-        if self._perfil.reparte_con_folios and self._relector_de_pago is not None and self._es_manuscrito(source):
+        if self._relector_de_pago is not None and self._es_manuscrito(source):
             # Un libro escrito a mano -- los exámenes de grado de 1924-1946 (20.
             # ACTAS DE GRADO 3362) --: ni la capa ni Tesseract leen la letra, y
             # pasarlo por Tesseract eran minutos para nada. Lo lee la IA
             # directamente, cada página, a más resolución (lo pidió el operador
             # el 2026-10-31: «para ese tipo de documentos, la IA directamente»).
+            # Y el de las actas de consejo: el libro del Consejo Directivo de
+            # Medicina 1945-1954 se leía con Tesseract, ninguna «Acta Nº 2» se
+            # veía y salía entero como una sola acta (2026-11-30).
             self._textos_de_la_ia = self._leer_el_libro_con_la_ia(source, total)
         if self._textos_de_la_ia:
             paginas = [self._textos_de_la_ia.get(numero) or self._capa(source, numero) for numero in range(1, total + 1)]

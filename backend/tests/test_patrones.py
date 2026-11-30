@@ -519,3 +519,50 @@ class TestLaSugerenciaDeLasCalificaciones:
         from resolutions.api.routers.reconocer import _muy_grande
 
         assert _muy_grande(relativa, 60 * 1024 * 1024)["tipo"] == tipo
+
+
+class TestLosLibrosDeMedicinaPorSuNombre:
+    """Carpeta «13. ACTA 15 FACULTAD MEDICINA 3270-3276» (2026-11-30): libros manuscritos cuya capa no dice nada."""
+
+    CARPETA = "13. ACTA 15 FACULTAD MEDICINA 3270-3276/"
+
+    def test_cada_libro_por_su_nombre(self):
+        esperado = {
+            "UPD0000001 ACTAS DE EXAMENES PREPARATORIOS DE GRADO 1913-1928.pdf": T.ACTA,
+            "UPD0000002 EXAMENES SUPLETORIOS, REVISION,HABILITACION Y REVALIDACION D.pdf": T.ACTA,
+            "UPD0000003 ACTAS DE CALIFICACION DE OPOSICION 1926-1947.pdf": T.ACTA_CONSEJO,
+            "UPD0000004 ACTAS DE COMITÉ EDUCACION MEDICA 1970-1972.pdf": T.ACTA_CONSEJO,
+            "UPD0000005 ACTAS DEL CONSEJO DIRECTIVO N° 11-23-1960-1963.pdf": T.ACTA_CONSEJO,
+            "UPD0000006 LIBRO DE ACTAS DEL CONSEJO DIRECTIVO N°1-19 1945-1954.pdf": T.ACTA_CONSEJO,
+            # Dice «consejo directivo» pero no «actas»: un libro de resoluciones.
+            "UPD0000007 RESOLUCIONES PRESIDENCIAL Y CONSEJO DIRECTIVO 1924-1928.pdf": T.RESOLUCION,
+            "UPD0000008 RESOLUCIONES DEL DECANO N°38-341 1939-1946.pdf": T.RESOLUCION,
+        }
+        for nombre, tipo in esperado.items():
+            # La carpeta dice «ACTA 15» y no decide nada.
+            assert pista_del_nombre(self.CARPETA + nombre) is tipo, nombre
+
+
+class TestElManuscritoVaPorSuRuta:
+    """Con «Detectar automáticamente», la capa basura de un manuscrito cede a la ruta (2026-11-30)."""
+
+    @staticmethod
+    def despachar(monkeypatch, nombre: str) -> list[str]:
+        from resolutions.api import worker
+
+        llamadas: list[str] = []
+        monkeypatch.setattr(worker, "_capa_de_texto", lambda payload: [MANUSCRITO] * 6)
+        monkeypatch.setattr(worker, "_reconocimiento_gratis", lambda payload: None)
+        monkeypatch.setattr(worker, "_familia_de_historias", lambda payload, capa=None: None)
+        monkeypatch.setattr(worker, "_anunciar", lambda *a, **k: None)
+        monkeypatch.setattr(worker, "_recognise", lambda payload: pytest.fail("no va al orquestador"))
+        monkeypatch.setattr(worker, "_acta_consejo_job", lambda payload, **k: llamadas.append("consejo") or {})
+        monkeypatch.setattr(worker, "_split_job", lambda payload, task: llamadas.append(f"resoluciones:{payload['tipo']}") or {})
+        worker._despachar({"task": "both", "tipo": "auto", "settings": {}, "filename": nombre, "source": "x.pdf"})
+        return llamadas
+
+    def test_el_libro_de_resoluciones_se_parte_por_su_numero(self, monkeypatch):
+        assert self.despachar(monkeypatch, "UPD0000008 RESOLUCIONES DEL DECANO 1939-1946.pdf") == ["resoluciones:resolucion"]
+
+    def test_el_libro_de_actas_del_consejo_se_inventaria_entero(self, monkeypatch):
+        assert self.despachar(monkeypatch, "UPD0000006 LIBRO DE ACTAS DEL CONSEJO DIRECTIVO 1945-1954.pdf") == ["consejo"]

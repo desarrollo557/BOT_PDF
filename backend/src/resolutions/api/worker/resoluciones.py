@@ -25,10 +25,14 @@ def _split_job(payload: dict, task) -> dict:
     from ...adapters.pymupdf_source import PyMuPDFDocumentStore
 
     taller = Taller.desde(payload)
+    from ...application import lo_leido
+
     fuente = PyMuPDFDocumentStore(taller.name).open(taller.source)
     try:
         return _partir_y_fichar(payload, task, taller, fuente)
     finally:
+        # Lo leído de sus hojas manuscritas, fuera: el trabajo terminó.
+        lo_leido.olvidar(fuente)
         fuente.close()
 
 
@@ -38,8 +42,16 @@ def _partir_y_fichar(payload: dict, task, taller: Taller, fuente) -> dict:
     from ...adapters.huellas_pdf import huellas_de
     from ...adapters.pymupdf_assembler import PyMuPDFAssembler
     from ...adapters.pymupdf_source import PyMuPDFDocumentStore
+    from ...application.lo_leido import texto_de_la_hoja
     from ...application.process_document import ProcessDocument
     from ...application.resolution_fuid import asunto_del_grupo
+
+    # El texto de cada hoja: su capa, o -- la escrita a mano, cuya capa es
+    # basura -- lo que la cascada leyó de ella con el lector de pago
+    # (``application.lo_leido``, 2026-11-30). Sin esto la resolución
+    # manuscrita salía sin fecha y sin lo que resuelve.
+    def texto_de(pagina: int) -> str:
+        return texto_de_la_hoja(fuente, pagina)
 
     # 1. Decidir los grupos: la cascada lee el número de cada página y el
     #    agrupador decide quién manda sobre quién. Lo demás -- describir,
@@ -53,7 +65,7 @@ def _partir_y_fichar(payload: dict, task, taller: Taller, fuente) -> dict:
             nombre=taller.name,
             # Cada PDF se llama como su fila del FUID, con el orden delante:
             # «01_RESOLUCION 007-1998 - FIJAR LA FECHA….pdf».
-            asunto_de=lambda grupo: asunto_del_grupo(grupo, fuente.text_of, nombre_del_archivo=taller.name),
+            asunto_de=lambda grupo: asunto_del_grupo(grupo, texto_de, nombre_del_archivo=taller.name),
             # Y recortado para caber en la carpeta a la que la corrida lo copia.
             entregado_en=taller.delivered_to,
         ),
@@ -94,7 +106,7 @@ def _partir_y_fichar(payload: dict, task, taller: Taller, fuente) -> dict:
             resultado.grouping.groups,
             nombre_del_archivo=taller.name,
             ubicacion=taller.ubicacion(),
-            texto_de=fuente.text_of,
+            texto_de=texto_de,
         )
         # El revisor de fechas (2026-11-10), con la fuente todavía abierta: la
         # fecha de cada resolución contra su fórmula «Dada en…», en el mismo
@@ -105,7 +117,7 @@ def _partir_y_fichar(payload: dict, task, taller: Taller, fuente) -> dict:
             report,
             filas,
             resultado.grouping.groups,
-            fuente.text_of,
+            texto_de,
             regla=regla_de("resoluciones", EXPEDICION),
             juez=juez_del_trabajo(taller),
             # «Detener» entre una fila y la siguiente (2026-11-10).
@@ -116,7 +128,15 @@ def _partir_y_fichar(payload: dict, task, taller: Taller, fuente) -> dict:
         # El inventario y la carpeta son las dos mitades de la misma entrega, y
         # esto es lo que permite cruzarlas sin contar filas.
         if archivos:
-            filas = con_los_archivos(filas, archivos)
+            # Y por su número: la 002 y la 003 de un libro manuscrito pueden
+            # abrir en la misma hoja (2026-11-30).
+            filas = con_los_archivos(
+                filas,
+                archivos,
+                por_numero={item.code: item.file_name for item in resultado.inventory.items}
+                if resultado.inventory is not None
+                else None,
+            )
 
         if task.writes_inventory:
             _escribir_fuid(

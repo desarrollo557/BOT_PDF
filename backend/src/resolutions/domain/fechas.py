@@ -63,8 +63,8 @@ CONTEXTO_DE_CITA = 60
 ANIO_MINIMO = 1990
 
 
-def _valida(dia: int, mes: int, anio: int, hoy: date | None = None) -> date | None:
-    if anio < ANIO_MINIMO:
+def _valida(dia: int, mes: int, anio: int, hoy: date | None = None, *, anio_minimo: int = ANIO_MINIMO) -> date | None:
+    if anio < anio_minimo:
         return None
     try:
         fecha = date(anio, mes, dia)
@@ -361,6 +361,25 @@ def _todas_las_formas(plano: str) -> str:
     return _ANIO_CON_PUNTO.sub(r"\1\2\3", plano)
 
 
+_DIAS_DEL_MES_DE = re.compile(r"\b(\d{1,2})\s+d[ií]as?\s+del\s+mes\s+de\s+", re.IGNORECASE)
+_DEL_ANIO_DE = re.compile(r"\bdel?\s+a[ñn]o\s+(?:de\s+)?((?:19|20)\d\d)\b", re.IGNORECASE)
+
+
+def con_las_fechas_en_cifras(texto: str) -> str:
+    """Las fechas escritas en letras, con el día y el año en cifras, como las lee quien las busca.
+
+    «a los cinco días del mes de septiembre de mil novecientos cuarenta y
+    cinco» es «a los 5 de septiembre de 1945»; «del año de mil novecientos
+    cuarenta» es «de 1940». Así escriben sus fechas las actas y resoluciones
+    manuscritas de la Universidad, 1913-1963 (carpeta 13 de Medicina,
+    2026-11-30). Lo demás del texto no cambia.
+    """
+    texto = _ANIO_EN_LETRA.sub(_anio_en_letra, texto or "")
+    texto = _DIA_EN_LETRA.sub(_dia_en_letra, texto)
+    texto = _DIAS_DEL_MES_DE.sub(r"\1 de ", texto)
+    return _DEL_ANIO_DE.sub(r"de \1", texto)
+
+
 def _del_formulario(hallazgo: re.Match[str]) -> str:
     dia, mes, anio = hallazgo.groups()
     return f"{dia}/{mes}/{anio}" if mes.isdigit() else f"{dia} de {mes} de {anio}"
@@ -517,16 +536,51 @@ def fecha_del_encabezado(texto: str, *, hoy: date | None = None) -> date | None:
 #: «Días» va con sus bordes de palabra: «Indias» lo lleva dentro.
 _DADA = re.compile(
     r"\b(?:DAD[AO]|EXPEDID[AO])\s+EN\b(?P<dia>.{1,90}?)\bD[I1]AS?\b\W{0,3}(?:DEL?\s+MES\s+)?DE\s*"
-    r"(?P<mes>[A-Z]{3,})(?P<cola>.{0,40})"
+    # La cola, hasta donde cabe el año en letras: «… del año de mil novecientos
+    # treinta y nueve» son 45 letras (carpeta 13 de Medicina, 2026-11-30).
+    r"(?P<mes>[A-Z]{3,})(?P<cola>.{0,70})"
+)
+#: La fórmula con el lugar y «días del mes» aunque no se lea «Dada»: «Todo en
+#: Cartagena, a los 3 días del mes de enero del año de mil novecientos treinta
+#: y nueve» (la «Dada» a mano leída «Todo», 2026-11-30). Con «días del mes»
+#: entero, que es lo que la hace una fecha y no una cita.
+_EN_CARTAGENA_A_LOS = re.compile(
+    r"\bCARTAGENA\b[^.]{0,20}?\bA\s+(?:LOS\s+)?(?P<dia>[^,;.]{1,30}?)\s*\bD[I1]AS\s+DEL\s+MES\s+DE\s+"
+    r"(?P<mes>[A-Z]{3,})(?P<cola>.{0,70})"
 )
 #: «2.025»: el año con punto de miles, como lo escribe la fórmula.
 _ANIO_CON_PUNTO_DE_MILES = re.compile(r"\b2[.,]0(\d{2})\b")
+#: Y el de los manuscritos de la Universidad, «de 1.946» (carpeta 13 de
+#: Medicina, 2026-11-30).
+_ANIO_DEL_SIGLO_PASADO_CON_PUNTO = re.compile(r"\b1[.,]9(\d{2})\b")
+#: La fórmula sin «días»: «Dado en Cartagena, a 2º de mayo de 1.946», «Dada en
+#: Cartagena, a primero (1º) de Diciembre de 1939». El mes, uno de verdad: sin
+#: «días» delante, «Cartagena de Indias» no puede pasar por día y mes.
+_DADA_SIN_DIAS = re.compile(
+    r"\b(?:DAD[AO]|EXPEDID[AO])\s+EN\s+[A-Z ]{3,40}?\W{0,3}\bA\s+(?:LOS\s+)?(?P<dia>[^,;]{1,30}?)\s+DE\s+"
+    r"(?P<mes>ENERO|FEBRERO|MARZO|ABRIL|MAYO|JUNIO|JULIO|AGOSTO|SEPTIEMBRE|SETIEMBRE|OCTUBRE|NOVIEMBRE|DICIEMBRE)\b"
+    r"(?P<cola>.{0,60})"
+)
+#: El año que se le cree a la fecha de expedición de una resolución: la
+#: Universidad archiva las suyas desde 1913 (carpeta 13 de Medicina; antes, con
+#: ``ANIO_MINIMO`` de la correspondencia, ninguna resolución anterior a 1990
+#: tenía fecha, 2026-11-30). Es el mismo de las actas de consejo.
+ANIO_MINIMO_DE_UNA_RESOLUCION = 1900
+
+
+def _anio_de_la_cola(cola: str) -> int | None:
+    """El año que sigue al mes de la fórmula: «de 1925», «de 2.025», «de 1.946», «de mil novecientos cuarenta (1940)»."""
+    cola = _ANIO_CON_PUNTO_DE_MILES.sub(r"20\1", cola)
+    cola = _ANIO_DEL_SIGLO_PASADO_CON_PUNTO.sub(r"19\1", cola)
+    anio = _ANIO.search(cola) or _ANIO.search(_ANIO_EN_LETRA.sub(_anio_en_letra, cola))
+    return int(anio.group(1)) if anio else None
 #: El número que declara el encabezado de una página, para saber si ya es otra
 #: resolución: la del decano o la copia que viene detrás.
 _NUMERO_DEL_ENCABEZADO = re.compile(r"\bRESOLUCI[O0]N\s*N\W{0,3}[O0]?\W{0,3}\s*(\d[\d ]{0,7}\d|\d)")
 #: Cuánto del principio de una página es su encabezado.
 _CABEZA = 400
-_DIA_EN_CIFRAS = re.compile(r"\(\s*(\d{1,2})\s*\)|\b(\d{1,2})\b")
+#: Con el ordinal pegado: «a 2º de mayo», «primero (1º)» (2026-11-30).
+_DIA_EN_CIFRAS = re.compile(r"\(\s*(\d{1,2})\s*[º°]?\s*\)|\b(\d{1,2})(?=[º°]|\b)")
 _ANIO = re.compile(r"\b((?:19|20)\d{2})\b")
 #: El año del encabezado: «RESOLUCIÓN No. 00004 de 2025». Va impreso, así que
 #: suple al de la fecha cuando el OCR lo rompe -- «del añe^lOlS» --.
@@ -600,25 +654,28 @@ def fecha_de_expedicion(
     """
     anio_del_encabezado: int | None = None
     for indice, pagina in enumerate(paginas):
-        plano = _plegada(pagina)
+        # La palabra partida al final del renglón, unida: «Dada en Cartá- gena»
+        # (carpeta 13 de Medicina, 2026-11-30).
+        plano = re.sub(r"(\w)-\s+(\w)", r"\1\2", _plegada(pagina))
         if numero and indice and _es_otra_resolucion(plano, numero):
             break
         if anio_del_encabezado is None:
             encabezado = _ANIO_DEL_ENCABEZADO.search(plano)
             if encabezado:
                 anio_del_encabezado = int(encabezado.group(1))
-        for hallazgo in _DADA.finditer(plano):
-            mes = _mes(hallazgo.group("mes"))
-            dia = _dia(hallazgo.group("dia"))
-            if mes is None or dia is None:
-                continue
-            anio = _ANIO.search(_ANIO_CON_PUNTO_DE_MILES.sub(r"20\1", hallazgo.group("cola")))
-            for candidato in ([int(anio.group(1))] if anio else []) + (
-                [anio_del_encabezado] if anio_del_encabezado else []
-            ):
-                fecha = _valida(dia, mes, candidato, hoy)
-                if fecha is not None:
-                    return fecha
+        # La fórmula con «días» primero, como siempre; sin ellos, la de los
+        # manuscritos: «Dado en Cartagena, a 2º de mayo de 1.946» (2026-11-30).
+        for patron in (_DADA, _DADA_SIN_DIAS, _EN_CARTAGENA_A_LOS):
+            for hallazgo in patron.finditer(plano):
+                mes = _mes(hallazgo.group("mes"))
+                dia = _dia(hallazgo.group("dia"))
+                if mes is None or dia is None:
+                    continue
+                anio = _anio_de_la_cola(hallazgo.group("cola"))
+                for candidato in ([anio] if anio else []) + ([anio_del_encabezado] if anio_del_encabezado else []):
+                    fecha = _valida(dia, mes, candidato, hoy, anio_minimo=ANIO_MINIMO_DE_UNA_RESOLUCION)
+                    if fecha is not None:
+                        return fecha
     return None
 
 

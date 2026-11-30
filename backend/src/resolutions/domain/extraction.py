@@ -76,7 +76,14 @@ def _looks_like_a_code(token: str) -> bool:
     return sum(ch.isdigit() for ch in token) >= _MIN_DIGITS
 
 
-def _first_code(segment: str) -> tuple[ResolutionCode, bool] | None:
+#: En cuántos renglones de arriba un encabezado puede traer un número de una
+#: cifra: «Resolución Número 2.», «Resolución Nº 5» (Presidencia de la Facultad
+#: de Medicina, 1924-1928; carpeta 13, 2026-11-30). Más abajo es una cita.
+RENGLONES_DEL_NUMERO_DE_UNA_CIFRA = 3
+_UNA_CIFRA = re.compile(r"^(\d)[-.:–]?$")
+
+
+def _first_code(segment: str, *, admite_una_cifra: bool = False) -> tuple[ResolutionCode, bool] | None:
     """Read the first plausible code in ``segment``, and how it was announced.
 
     The scan stops at the first token that is neither a separator nor a code.
@@ -118,6 +125,10 @@ def _first_code(segment: str) -> tuple[ResolutionCode, bool] | None:
             numbered = True
             continue
         cleaned = _cifras_del_ocr(cleaned)
+        if admite_una_cifra and numbered and (sola := _UNA_CIFRA.match(cleaned)):
+            # El número de una cifra con su partícula, en el encabezado: la 005
+            # (Presidencia de la Facultad de Medicina, 1924-1928).
+            cleaned = f"{int(sola.group(1)):03d}"
         cleaned = _unido_si_el_ocr_lo_partio(cleaned, tokens[indice + 1 : indice + 2])
         # "No.00086" glues the token to the number; the prefix is stripped
         # while parsing, so the announcement still counts.
@@ -378,12 +389,15 @@ def extract_candidates(
     candidates: list[RawCandidate] = []
     for anchor in find_anchors(page_text):
         line = lines[anchor.line_index]
-        found = _first_code(line[anchor.end :])
+        sin_letras_delante = not any(c.isalpha() for c in line[: anchor.start])
+        found = _first_code(
+            line[anchor.end :],
+            admite_una_cifra=sin_letras_delante and anchor.line_index < RENGLONES_DEL_NUMERO_DE_UNA_CIFRA,
+        )
         if found is None and anchor.line_index + 1 < total:
             # Centred headers wrap: the word ends the line and the number starts
             # the next one.
             found = _first_code(lines[anchor.line_index + 1])
-        sin_letras_delante = not any(c.isalpha() for c in line[: anchor.start])
         if (
             found is None
             and sin_letras_delante

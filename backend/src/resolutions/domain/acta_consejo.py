@@ -31,7 +31,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 
-from .fechas import MESES
+from .fechas import MESES, con_las_fechas_en_cifras
 
 #: El consejo que dice el papel, por la palabra que lo nombra en el rótulo del
 #: acta. El que no dice ninguno es el de facultad.
@@ -112,8 +112,9 @@ _DIA = "lunes|martes|miercoles|jueves|viernes|sabado|domingo"
 #: Delante sólo se toleran unos pocos signos, que es lo que el OCR deja de los
 #: bordes. Lo que no abre el renglón no es un encabezado: es una cita.
 _ENCABEZADO = re.compile(
-    # «ACTAN° 002»: el OCR pega la N a ACTA.
-    r"^[^\w\n]{0,6}ACTA(?:\s+|(?=N[°º”“»\"']))"
+    # «ACTAN° 002»: el OCR pega la N a ACTA. Y «Acta. N° 1.», con su punto,
+    # como lo escribe la mano del Consejo Directivo de 1945 (2026-11-30).
+    r"^[^\w\n]{0,6}ACTA\.?(?:\s+|(?=N[°º”“»\"']))"
     r"(?:DEL?\s+)?"
     r"(?:(?:LA\s+)?(?:SESION|REUNION)\s+)?"
     r"(?:CONSEJO\s+DE\s+[A-Z]{5,10}\s+)?"
@@ -151,6 +152,12 @@ HOJAS_PARA_CONFIRMAR = 2
 _ROTULOS_DE_APERTURA = (
     "FECHA", "HORA", "LUGAR", "ASISTENTES", "ORDEN DEL DIA", "MIEMBROS", "INVITADOS",
 )
+
+#: La apertura narrada de un acta antigua, sin la tabla de rótulos: «se reunió…
+#: el Consejo Directivo», «el Consejo… se reunió» (2026-11-30).
+_APERTURA_NARRADA = re.compile(r"\bSE\s+REUNI[OÓ]\b.{0,250}?\bCONSEJO\b|\bCONSEJO\b.{0,150}?\bSE\s+REUNI[OÓ]\b", re.DOTALL)
+#: Cuánto detrás del encabezado se busca esa apertura.
+VENTANA_DE_LA_APERTURA_NARRADA = 700
 
 #: Qué órgano sesiona, dicho cerca del encabezado. Un libro del Consejo de
 #: Facultad trae anexadas actas de comités, de reuniones de departamento o del
@@ -330,6 +337,10 @@ def encabezados_de_acta(paginas: Sequence[str]) -> list[EncabezadoDeActa]:
         mayusculas = plano.upper()
         apertura = sum(1 for rotulo in _ROTULOS_DE_APERTURA if rotulo in mayusculas) >= 2
         for match in _ENCABEZADO.finditer(plano):
+            # La apertura narrada de las actas antiguas, sin rótulos: «Acta Nº 1.
+            # En Cartagena, a los 21 días… se reunió… el Consejo Directivo»
+            # (Consejo Directivo de Medicina, 1945-1963; 2026-11-30).
+            narrada = bool(_APERTURA_NARRADA.search(mayusculas, match.end(), match.end() + VENTANA_DE_LA_APERTURA_NARRADA))
             crudo = match.group("numero")
             cifras = crudo.translate(_CIFRAS_DEL_OCR)
             # Sin una sola cifra de verdad, sólo se cree si va detrás de «No.»:
@@ -356,7 +367,7 @@ def encabezados_de_acta(paginas: Sequence[str]) -> list[EncabezadoDeActa]:
                     pagina=numero_de_pagina,
                     numero=cifras,
                     sesion=sesion,
-                    fuerte=(bool(sesion) or apertura) and not corrido,
+                    fuerte=(bool(sesion) or apertura or narrada) and not corrido,
                     organo=_organo(mayusculas, match.start(), match.end()),
                     fin=match.end(),
                     bis=_BIS.match(plano, match.end()) is not None,
@@ -630,7 +641,10 @@ def _fecha_en(
     ``al_principio`` exige que la fecha abra el texto, que es lo que pide una
     fecha rotulada: lo que va detrás de «FECHA:» y no cualquiera de más allá.
     """
-    plano = _fechas_sin_ocr(_plano(texto))
+    # «a los cinco días del mes de septiembre de mil novecientos cuarenta y
+    # cinco»: el día y el año en letras, en cifras (actas manuscritas del
+    # Consejo Directivo de Medicina, 1945; 2026-11-30).
+    plano = _fechas_sin_ocr(_plano(con_las_fechas_en_cifras(texto)))
     candidatas: list[tuple[int, date, str | None]] = []
     for match in _FECHA_DIA_MES.finditer(plano):
         dia_semana, dia, mes, anio = match.groups()
@@ -685,7 +699,9 @@ def fechas_del_texto(texto: str, *, hoy: date | None = None) -> set[date]:
     # número con letras y en cifras; se queda la cifra.
     texto = _CON_LETRAS_Y_CIFRAS.sub(r"\1", texto or "")
     # «a los 17 días del mes de diciembre»: el día y el mes, como «17 de diciembre».
-    texto = _DIAS_DEL_MES.sub(r"\1 de ", texto)
+    # Y el día y el año en letras: «a los cinco días… de mil novecientos
+    # cuarenta y cinco» (actas manuscritas de Medicina, 2026-11-30).
+    texto = con_las_fechas_en_cifras(_DIAS_DEL_MES.sub(r"\1 de ", texto))
     plano = _fechas_sin_ocr(_plano(texto))
     fechas: set[date] = set()
     for match in _FECHA_DIA_MES.finditer(plano):

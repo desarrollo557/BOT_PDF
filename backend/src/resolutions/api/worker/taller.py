@@ -141,10 +141,42 @@ class Taller:
         from ...adapters.mistral_ocr import MistralOcr
         from ...adapters.ocr_cascada import OcrEnCascada
 
-        return OcrEnCascada(
-            local=local,
-            remoto=MistralOcr(api_key=llave, consumo=self.consumo, turnos=self.turnos_de_ia, antes_de_pedir=self.control.check),
-            consumo=self.consumo,
+        ocr = MistralOcr(api_key=llave, consumo=self.consumo, turnos=self.turnos_de_ia, antes_de_pedir=self.control.check)
+        return OcrEnCascada(local=local, remoto=self.lector_de_manuscritos(ocr, llave), consumo=self.consumo)
+
+    def lector_de_manuscritos(self, ocr, llave: str):
+        """El lector de pago de la hoja escrita a mano: OCR, paleógrafo y conciliador (2026-11-30).
+
+        Ver ``adapters.lector_de_manuscritos``: la hoja manuscrita entera se lee
+        dos veces -- el OCR de documentos y la transcripción literal con visión
+        -- y la conciliación decide cada diferencia mirando la imagen. Una franja
+        o una esquina siguen con el OCR sólo.
+        """
+        from ...adapters.lector_de_manuscritos import (
+            ENCABEZADO_DEL_CONCILIADOR,
+            ENCABEZADO_DEL_PALEOGRAFO,
+            INSTRUCCIONES_DEL_CONCILIADOR,
+            INSTRUCCIONES_DEL_PALEOGRAFO,
+            LectorDeManuscritos,
+        )
+        from ...adapters.mistral_resumen import MistralResumenConfig, MistralResumidor
+
+        def chat(instrucciones: str, encabezado: str, proveedor: str) -> MistralResumidor:
+            return MistralResumidor(
+                llave,
+                config=MistralResumenConfig(model="mistral-medium-latest", max_tokens=2200, temperatura=0.0),
+                consumo=self.consumo,
+                turnos=self.turnos_de_ia,
+                instrucciones=instrucciones,
+                encabezado=encabezado,
+                antes_de_pedir=self.control.check,
+                proveedor=proveedor,
+            )
+
+        return LectorDeManuscritos(
+            ocr,
+            paleografo=chat(INSTRUCCIONES_DEL_PALEOGRAFO, ENCABEZADO_DEL_PALEOGRAFO, "mistral-paleografo"),
+            conciliador=chat(INSTRUCCIONES_DEL_CONCILIADOR, ENCABEZADO_DEL_CONCILIADOR, "mistral-conciliador"),
         )
 
     def vision(self):
@@ -761,6 +793,20 @@ class Taller:
         from ...adapters.mistral_ocr import MistralOcr
 
         return MistralOcr(api_key=llave, consumo=self.consumo, turnos=self.turnos_de_ia, antes_de_pedir=self.control.check)
+
+    def lector_de_pago_de_manuscritos(self):
+        """El lector de pago de los libros de actas: la hoja manuscrita entera con sus tres lecturas (2026-11-30).
+
+        Las actas -- de consejo, de grado, los exámenes manuscritos -- releen
+        con la IA la hoja que el de casa no supo leer; desde hoy esa hoja pasa
+        por el lector de manuscritos (``adapters.lector_de_manuscritos``). Sus
+        franjas -- el renglón del nombre, la esquina del folio -- siguen con el
+        OCR sólo. Con «Solo OCR», o sin llave, nadie.
+        """
+        ocr = self.lector_de_pago()
+        if ocr is None:
+            return None
+        return self.lector_de_manuscritos(ocr, self.settings["mistral_api_key"])
 
     def motivo_sin_resumidor(self) -> str:
         """Por qué este trabajo no tiene resumidor, dicho para la columna de notas."""

@@ -189,6 +189,19 @@ class PyMuPDFPageSource:
         """
         self._al_reves.add(page_number)
 
+    @property
+    def clave_de_lo_leido(self) -> str:
+        """Con qué se reconoce este documento en lo que se leyó de él (``application.lo_leido``)."""
+        try:
+            return str(Path(self._path).resolve())
+        except OSError:
+            return str(self._path)
+
+    @property
+    def nombre(self) -> str:
+        """Cómo lo llamó el operador: «UPD… RESOLUCIONES … 1924-1928.pdf». Dice los años del libro (2026-11-30)."""
+        return self._nombre
+
     def text_of(self, page_number: int) -> str:
         """La capa de texto de una página, extraída una sola vez.
 

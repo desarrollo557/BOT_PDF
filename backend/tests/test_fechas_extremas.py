@@ -75,6 +75,15 @@ ACTA_CON_LA_PROXIMA = (
     "se reunió el Consejo de Facultad.\nVERSIÓN 00 FECHA 04-05-2011\n"
     "Se citó a la próxima reunión el 6 de marzo de 2012."
 )
+#: La que cita la próxima reunión antes de su propia fecha: el lector de la
+#: apertura toma la próxima. Hasta el 2026-11-30 era ``ACTA_CON_LA_PROXIMA`` la
+#: que dejaba esa duda, porque «a los 21 días del mes de febrero» no se leía;
+#: desde que la fecha en letras se lee (``con_las_fechas_en_cifras``), ésa se
+#: confirma sola y la duda la deja este papel.
+ACTA_QUE_CITA_LA_PROXIMA_PRIMERO = (
+    "ACTA ORDINARIA No. 003\nSe citó a la próxima reunión el 6 de marzo de 2012.\n"
+    "El Consejo de Facultad sesionó en Cartagena el 21 de febrero de 2012."
+)
 #: El acta 019 de Odontología: el OCR deshizo el día de la apertura y una fecha
 #: de respaldo, más abajo, es otra. La primera versión la corregía al 17/11/2007.
 ACTA_I3DF = (
@@ -572,9 +581,9 @@ class TestElRevisor:
         # El lector de la apertura toma la próxima reunión; la de la fila está
         # escrita: duda. La IA la confirma con su cita.
         assert contrastar_las_fechas(
-            _par("21-02-2012"), [ACTA_CON_LA_PROXIMA], regla=SESION
+            _par("21-02-2012"), [ACTA_QUE_CITA_LA_PROXIMA_PRIMERO], regla=SESION
         ).preguntas
-        cita = "a los 21 días del mes de febrero de 2012"
+        cita = "el 21 de febrero de 2012"
         juez = _JuezFalso(
             {
                 "fecha_inicial": VeredictoDeDato("esta", cita),
@@ -582,7 +591,7 @@ class TestElRevisor:
             }
         )
         revisadas = revisar_las_fechas(
-            _par("21-02-2012"), [ACTA_CON_LA_PROXIMA], regla=SESION, juez=juez
+            _par("21-02-2012"), [ACTA_QUE_CITA_LA_PROXIMA_PRIMERO], regla=SESION, juez=juez
         )
         assert revisadas.estado == CONFIRMADA
         assert revisadas.preguntadas_a_la_ia == 2

@@ -433,15 +433,27 @@ def _despachar(payload: dict) -> dict:
     # llegaban igual a actas de grado por el nombre, pero al final del
     # orquestador, donde una hoja legible -- las tres resoluciones de 1972 con
     # que empieza el de 1960-1965 -- o una página vacía leída con Tesseract
-    # podían decidir antes que la ruta (2026-11-27).
-    if pedido is TipoPedido.AUTO and capa and (por_la_ruta := _acta_por_la_ruta(capa, payload)):
+    # podían decidir antes que la ruta (2026-11-27). Y los libros manuscritos
+    # de actas del consejo y de resoluciones de Medicina de 1924-1963 (carpeta
+    # 13, 2026-11-30), que también acababan en el orquestador.
+    if pedido is TipoPedido.AUTO and capa and (por_la_ruta := _por_la_ruta(capa, payload)):
+        from ...domain.doctype import DocumentType as _Tipo
+
+        tipo, motivo = por_la_ruta
+        segun_la_ruta = next(opcion for opcion in TipoPedido if opcion.document_type is tipo)
         payload["reconocimiento"] = {
-            "tipo": str(TipoPedido.ACTA),
-            "etiqueta": TipoPedido.ACTA.label,
+            "tipo": str(segun_la_ruta),
+            "etiqueta": segun_la_ruta.label,
             "decidido_por": "nombre",
             "por": "nombre",
-            "motivo": por_la_ruta,
+            "motivo": motivo,
         }
+        if tipo is _Tipo.ACTA_CONSEJO:
+            return _acta_consejo_job(payload)
+        if tipo is _Tipo.RESOLUCION:
+            # Como si el operador lo hubiera declarado: se parte por su número.
+            payload["tipo"] = str(segun_la_ruta)
+            return _split_job(payload, task) if task.writes_documents else _inventory_job(payload)
         return _actas_de_grado(payload)
 
     if not task.writes_documents:
@@ -669,9 +681,14 @@ def _libro_de_calificaciones(capa: list[str], payload: dict) -> str | None:
     return f"libro de calificaciones: {', '.join(partes) or 'sus hojas'} en {len(capa)} hojas"
 
 
-def _acta_por_la_ruta(capa: list[str], payload: dict) -> str | None:
-    """Si la capa de texto es basura y la ruta dice actas de grado, el motivo; ``None`` si no."""
-    from ...domain.doctype import DocumentType
+#: Lo que la ruta decide sola cuando la capa de texto es basura: los libros
+#: manuscritos son actas de grado o de examen, actas de un órgano colegiado o
+#: libros de resoluciones (carpeta 13 de Medicina, 2026-11-30).
+_LO_QUE_DECIDE_LA_RUTA = ("acta", "acta-consejo", "resolucion")
+
+
+def _por_la_ruta(capa: list[str], payload: dict):
+    """Si la capa de texto es basura y la ruta dice qué es, ``(tipo, motivo)``; ``None`` si no."""
     from ...domain.patrones import (
         capa_que_no_dice_nada,
         hojas_de_cada_tipo,
@@ -679,13 +696,14 @@ def _acta_por_la_ruta(capa: list[str], payload: dict) -> str | None:
     )
 
     nombre = str(payload.get("filename") or "")
-    if pista_del_nombre(nombre) is not DocumentType.ACTA:
+    tipo = pista_del_nombre(nombre)
+    if tipo is None or tipo.value not in _LO_QUE_DECIDE_LA_RUTA:
         return None
     if not capa_que_no_dice_nada(capa, hojas_de_cada_tipo(capa)):
         return None
-    return (
+    return tipo, (
         f"la capa de texto no dice qué es ({len(capa)} hojas sin evidencia de ningún tipo: un manuscrito); "
-        f"la ruta «{nombre}» dice actas de grado. Conviene revisarlo"
+        f"la ruta «{nombre}» dice {tipo.label.lower()}. Conviene revisarlo"
     )
 
 

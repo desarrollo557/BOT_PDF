@@ -21,6 +21,7 @@ import logging
 import time
 
 from ..application.ports import OcrResult
+from ..domain.lectura_de_manuscritos import es_lectura_de_manuscrito
 from .tesseract_ocr import TesseractError
 
 logger = logging.getLogger(__name__)
@@ -70,7 +71,10 @@ class OcrEnCascada:
             )
             local = OcrResult(text="", mean_confidence=0.0)
 
-        if _utiles(local.text) >= self._minimo:
+        # Doce letras no bastan: de una hoja escrita a mano Tesseract saca
+        # basura de sobra, «fT- y6* />i Ot^», que contaba como lectura y nunca
+        # se le preguntaba al de pago (carpeta 13 de Medicina, 2026-11-30).
+        if _utiles(local.text) >= self._minimo and not es_lectura_de_manuscrito(local.text, local.mean_confidence):
             return local
 
         try:
@@ -80,6 +84,10 @@ class OcrEnCascada:
             return local
 
         if _utiles(remoto.text) > _utiles(local.text):
+            return remoto
+        # La basura de la letra a mano no gana a la lectura de pago por tener más
+        # signos: la IA que leyó algo de la hoja manuscrita manda.
+        if _utiles(remoto.text) and es_lectura_de_manuscrito(local.text, local.mean_confidence):
             return remoto
         return local
 

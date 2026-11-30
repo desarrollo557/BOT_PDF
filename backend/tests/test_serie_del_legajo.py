@@ -11,8 +11,11 @@ from __future__ import annotations
 from datetime import date
 
 from resolutions.domain.serie_del_legajo import (
+    anios_corregidos_por_la_serie,
     completar_por_la_serie,
     copias_fuera_de_la_serie,
+    fechas_con_el_anio_de_la_serie,
+    rango_de_anios_del_nombre,
     serie_del_legajo,
 )
 
@@ -81,3 +84,44 @@ class TestLasFechasPorLaSerie:
         enero = date(2025, 1, 30)
         assert completar_por_la_serie([None, enero, None]) == [enero, enero, enero]
         assert completar_por_la_serie([None, None]) == [None, None]
+
+
+class TestElAnioMalLeido:
+    """El año escrito a mano mal leído vuelve al de su serie (carpeta 13 de Medicina, 2026-11-30)."""
+
+    @staticmethod
+    def anios(leidos):
+        return [anio for anio, _ in anios_corregidos_por_la_serie(leidos)]
+
+    def test_el_anio_que_cambia_una_cifra_vuelve_al_de_sus_vecinas(self):
+        # «1935» y «1959» al abrir un legajo de 1939.
+        assert self.anios([1935, 1959, 1939, 1939, 1940, 1940]) == [1939, 1939, 1939, 1939, 1940, 1940]
+        assert self.anios([None, 1924, 1924, 1974, 1924, 1924]) == [None, 1924, 1924, 1924, 1924, 1924]
+
+    def test_el_cambio_de_anio_de_verdad_se_queda(self):
+        assert self.anios([1939, 1939, 1940, 1940, 1941]) == [1939, 1939, 1940, 1940, 1941]
+
+    def test_un_tomo_que_alterna_anios_no_se_toca(self):
+        # Cada año aparece varias veces: son dos series, no una mala lectura.
+        assert self.anios([2006, 2003, 2006, 2003]) == [2006, 2003, 2006, 2003]
+
+    def test_el_anio_que_cambia_dos_cifras_es_otro_papel(self):
+        assert self.anios([1939, 1939, 1939, 1945]) == [1939, 1939, 1939, 1945]
+
+    def test_la_fecha_conserva_su_dia_y_su_mes(self):
+        fechas = [date(1935, 5, 11), date(1939, 5, 20), date(1939, 6, 2), date(1939, 6, 9)]
+        assert fechas_con_el_anio_de_la_serie(fechas)[0] == date(1939, 5, 11)
+
+    def test_fuera_de_los_anios_del_libro_vuelve_aunque_cambie_dos_cifras(self):
+        # «1947» por 1924 en un libro «… 1924-1928»: sin el rango se queda.
+        leidos = [1947, 1924, 1924, 1924, 1925]
+        assert self.anios(leidos)[0] == 1947
+        corregidos = [anio for anio, _ in anios_corregidos_por_la_serie(leidos, (1924, 1928))]
+        assert corregidos == [1924, 1924, 1924, 1924, 1925]
+
+    def test_los_anios_del_nombre_del_libro(self):
+        assert rango_de_anios_del_nombre("UPD0000007 RESOLUCIONES PRESIDENCIAL Y CONSEJO DIRECTIVO 1924-1928.pdf") == (1924, 1928)
+        assert rango_de_anios_del_nombre("UPD0000008 RESOLUCIONES DEL DECANO N°38-341 1939-1946.pdf") == (1939, 1946)
+        assert rango_de_anios_del_nombre("UPD0000009 ACTAS DE GRADO 1946-1953-1.pdf") == (1946, 1953)
+        # Un rango de cajas no es de años.
+        assert rango_de_anios_del_nombre("13. ACTA 15 FACULTAD MEDICINA 3270-3276/UPD1.pdf") is None

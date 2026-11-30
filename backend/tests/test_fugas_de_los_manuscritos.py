@@ -365,6 +365,11 @@ class TestElConsumoPorPapel:
         for metodo, proveedor in papeles.items():
             assert getattr(taller, metodo)()._proveedor == proveedor, metodo
         assert len(set(papeles.values())) == len(papeles)
+        # Y los dos chats del lector de manuscritos (2026-11-30), cada uno con el suyo.
+        lector = taller.lector_de_pago_de_manuscritos()
+        suyos = {lector._paleografo._proveedor, lector._conciliador._proveedor}
+        assert suyos == {"mistral-paleografo", "mistral-conciliador"}
+        assert not suyos & set(papeles.values())
 
 
 class TestElTopeDeTokensDeChat:

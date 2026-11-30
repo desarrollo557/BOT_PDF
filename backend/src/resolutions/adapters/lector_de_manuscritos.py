@@ -1,0 +1,181 @@
+"""El lector de manuscritos: tres lecturas de la hoja escrita a mano y su conciliación (2026-11-30).
+
+El operador, sobre la carpeta «13. ACTA 15 FACULTAD MEDICINA 3270-3276»:
+«necesito que el agente de leer manuscritos sea muy minucioso, porque son muy
+enredados… que quede lo más perfecto posible», y después: «perfecciona al
+agente para que sea un experto en manuscritos». Eligió leer sólo con Mistral.
+
+**Medido el 2026-11-30** sobre 32 hojas manuscritas de cuatro libros (1924-1945)
+contra su verdad transcrita a mano, campo por campo:
+
+| lector | número | fecha | palabras de los nombres | palabras del resuelve |
+| --- | --- | --- | --- | --- |
+| OCR de documentos (``mistral-ocr``) | 91 % | 55 % | 74 % | 78 % |
+| visión, transcripción literal (``mistral-medium``) | 91-95 % | 69-76 % | 74-75 % | 80 % |
+| conciliada, primera versión | 91 % | 72 % | 79 % | 84 % |
+| **conciliada, los nombres de A** | 91 % | **76 %** | **83 %** | **86 %** |
+
+La primera versión del conciliador todavía se quedaba a veces con el nombre
+«común» de la visión -- con nombres inventados: «ANSELMO RIVERA SALAZAR» donde
+el OCR leyó «ANSELNO RIVEBO SALCEDO» y el papel dice Anselmo Rivero Salcedo --:
+los nombres y apellidos se toman del OCR, letra por letra, y sólo se corrige la
+letra que la imagen muestra distinta.
+
+Los dos lectores se equivocan en cosas distintas: el OCR acierta los apellidos
+raros -- del estilo de «Valdeblánquez» o «Barrenechea» -- y rompe palabras
+comunes y números -- «Resolución 9: 5» --; la visión acierta la estructura, las
+palabras comunes y los números, y cambia los nombres por otros más comunes --
+«Valderrama» por «Valdeblánquez» --. El conciliador mira la imagen y decide cada
+diferencia. Es lo que hace un paleógrafo con dos borradores.
+
+**Cuándo.** Sólo en la hoja entera que la cascada manda al lector de pago, que
+desde hoy es toda hoja manuscrita (``domain.lectura_de_manuscritos``). Una
+franja o una esquina -- el número del encabezado, el folio -- sigue con el OCR
+sólo: tres lecturas de un folio no dicen más que una. Si el OCR y la visión
+coinciden no se paga la conciliación.
+
+**Lo que cuesta.** Cada lectura queda en la caché (``cache_de_lecturas``): la
+misma hoja no se paga dos veces. Una hoja manuscrita son una página de OCR y
+dos o tres consultas de chat con imagen.
+"""
+
+from __future__ import annotations
+
+import difflib
+import io
+import logging
+import re
+import unicodedata
+
+from ..application.ports import OcrResult
+
+logger = logging.getLogger(__name__)
+
+#: El paleógrafo: la segunda lectura, independiente del OCR.
+INSTRUCCIONES_DEL_PALEOGRAFO = """Eres un paleógrafo experto en documentos manuscritos colombianos de 1900 a 1970 (actas, resoluciones y exámenes de la Universidad de Cartagena, en español).
+Transcribe LITERALMENTE todo el texto escrito a mano de la imagen, renglón por renglón y en el orden en que aparece, también encabezados, fechas, números, notas al margen y nombres bajo las firmas.
+Reglas:
+- No corrijas la ortografía ni modernices; conserva las abreviaturas tal cual (Nº, Dr., Sr., Fac., M. y C. N.).
+- Escribe los números y las fechas como están en el papel.
+- Una palabra que no se lee con seguridad: escribe tu mejor lectura seguida de [?]; si no se lee nada, escribe [ilegible].
+- No inventes ni completes lo que no se ve. No resumas. No agregues comentarios, títulos ni formato markdown.
+- Las notas al margen, entre corchetes: [margen: …]."""
+
+#: El conciliador: la imagen y las dos lecturas, cada diferencia decidida mirando el papel.
+INSTRUCCIONES_DEL_CONCILIADOR = """Eres un paleógrafo experto en manuscritos colombianos de 1900 a 1970 (actas, resoluciones y exámenes de la Universidad de Cartagena, en español).
+Recibes la imagen de una hoja escrita a mano y dos transcripciones de dos lectores distintos:
+- A, un OCR: suele acertar los nombres propios, los apellidos y las letras raras, pero rompe palabras comunes y a veces números;
+- B, un lector visual: suele acertar las palabras comunes, los números, las fechas y el orden, pero cambia nombres propios por otros más comunes.
+Ninguno es perfecto. Escribe la transcripción final, LITERAL, renglón por renglón, decidiendo cada diferencia MIRANDO LA IMAGEN:
+- donde A y B coinciden, consérvalo salvo que la imagen muestre claramente otra cosa;
+- donde difieren, copia lo que se ve en el papel;
+- NOMBRES Y APELLIDOS DE PERSONAS: toma los de A, letra por letra; sólo cambia una letra de A si la imagen la muestra claramente distinta. Nunca pongas el nombre de B en lugar del de A, ni un nombre más común, ni otro nombre que se le parezca; si A no trae el nombre o es ilegible, copia el que se ve, con [?] si dudas;
+- números, fechas, abreviaturas y ortografía tal como están en el papel;
+- si no puedes decidir, tu mejor lectura seguida de [?]; si no se lee nada, [ilegible];
+- no inventes, no resumas, no agregues comentarios ni formato markdown."""
+
+ENCABEZADO_DEL_PALEOGRAFO = "Hoja a transcribir"
+ENCABEZADO_DEL_CONCILIADOR = "Las dos lecturas de la hoja"
+PEDIDO_DEL_PALEOGRAFO = "Transcribe la hoja."
+
+#: Desde cuánto se parecen las dos lecturas para no pagar la conciliación.
+PARECIDO_PARA_NO_CONCILIAR = 0.97
+#: Lo que hace de una imagen una hoja entera y no una franja o una esquina.
+ANCHO_MINIMO_DE_UNA_HOJA = 600
+PROPORCION_MINIMA_DE_UNA_HOJA = 0.9
+#: El ancho con que viaja la hoja al chat: legible y con pocos tokens de imagen.
+ANCHO_PARA_EL_CHAT = 1600
+
+
+def _palabras(texto: str) -> list[str]:
+    plano = unicodedata.normalize("NFD", texto or "").encode("ascii", "ignore").decode().upper()
+    return re.findall(r"[A-Z0-9]+", plano)
+
+
+def lecturas_iguales(una: str, otra: str) -> bool:
+    """Si dos lecturas de la hoja dicen lo mismo, palabra por palabra."""
+    a, b = _palabras(una), _palabras(otra)
+    if not a or not b:
+        return False
+    return difflib.SequenceMatcher(None, a, b, autojunk=False).ratio() >= PARECIDO_PARA_NO_CONCILIAR
+
+
+def es_una_hoja(imagen: bytes) -> bool:
+    """Si la imagen es una hoja entera y no una franja o una esquina."""
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(imagen)) as img:
+            ancho, alto = img.size
+    except Exception:  # noqa: BLE001 - lo que no se deja abrir no se trata como hoja
+        return False
+    return ancho >= ANCHO_MINIMO_DE_UNA_HOJA and alto >= ancho * PROPORCION_MINIMA_DE_UNA_HOJA
+
+
+def realzada(imagen: bytes, ancho: int = ANCHO_PARA_EL_CHAT) -> bytes:
+    """La hoja en gris, con el contraste estirado y la tinta más nítida, en JPEG para el chat.
+
+    Para la letra a mano se queda en gris: pasarla a blanco y negro se come los
+    trazos finos. Contraste automático y una máscara de enfoque suave, con
+    Pillow, que ya va en la imagen del servicio.
+    """
+    from PIL import Image, ImageFilter, ImageOps
+
+    with Image.open(io.BytesIO(imagen)) as img:
+        gris = img.convert("L")
+    if gris.width > ancho:
+        gris = gris.resize((ancho, round(gris.height * ancho / gris.width)), Image.LANCZOS)
+    gris = ImageOps.autocontrast(gris, cutoff=1).filter(ImageFilter.UnsharpMask(radius=2, percent=120, threshold=3))
+    salida = io.BytesIO()
+    gris.save(salida, "JPEG", quality=85)
+    return salida.getvalue()
+
+
+class LectorDeManuscritos:
+    """El lector de pago de la cascada para la hoja manuscrita. Satisface ``OcrEngine``.
+
+    ``ocr`` es el OCR de documentos; ``paleografo`` y ``conciliador`` saben
+    ``resumir(texto, imagen)`` (``MistralResumidor``). Si una de las consultas
+    de chat falla, se queda la mejor lectura que haya: la conciliada, si no la
+    del OCR, si no la visual. Nunca se pierde lo que ya se leyó.
+    """
+
+    def __init__(self, ocr, paleografo, conciliador) -> None:
+        self._ocr = ocr
+        self._paleografo = paleografo
+        self._conciliador = conciliador
+
+    @property
+    def consumo(self):
+        return getattr(self._ocr, "consumo", None)
+
+    def read(self, image_png: bytes) -> OcrResult:
+        del_ocr = self._ocr.read(image_png)
+        if not es_una_hoja(image_png):
+            return del_ocr
+        imagen = realzada(image_png)
+        visual = self._preguntar(self._paleografo, PEDIDO_DEL_PALEOGRAFO, imagen, "el paleógrafo")
+        if not visual:
+            return del_ocr
+        if not (del_ocr.text or "").strip():
+            return OcrResult(text=visual, mean_confidence=0.0)
+        if lecturas_iguales(del_ocr.text, visual):
+            return del_ocr
+        conciliada = self._preguntar(
+            self._conciliador, f"Lector A (OCR):\n{del_ocr.text}\n\nLector B (visual):\n{visual}", imagen, "el conciliador"
+        )
+        return OcrResult(text=conciliada or del_ocr.text, mean_confidence=0.0)
+
+    def read_many(self, imagenes: list[bytes]) -> list[str]:
+        """Una por una: cada hoja necesita su propia conciliación."""
+        return [self.read(imagen).text for imagen in imagenes]
+
+    @staticmethod
+    def _preguntar(quien, texto: str, imagen: bytes, nombre: str) -> str:
+        try:
+            respuesta = quien.resumir(texto, imagen)
+        except Exception as error:  # noqa: BLE001 - la consulta que falla deja la lectura que había
+            logger.warning("%s no contestó (%s); se queda la lectura que había", nombre, error)
+            return ""
+        respuesta = (respuesta or "").strip()
+        return "" if respuesta.startswith("[FALLO") else respuesta

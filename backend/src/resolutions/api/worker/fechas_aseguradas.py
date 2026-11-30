@@ -373,8 +373,15 @@ def asegurar_las_filas_del_fuid(
     """
     from ...application.revisor_de_fechas import A_REVISION, CORREGIDA
     from ...domain.fechas_extremas import fechas_de_un_par
+    from ...domain.hoja_compartida import texto_de_su_tramo
 
-    hojas_de = {g.page_numbers[0]: list(g.page_numbers) for g in grupos if g.page_numbers}
+    # Los grupos por la página que los abre. Dos resoluciones de un libro
+    # manuscrito pueden abrir en la misma hoja (2026-11-30): entonces la fila
+    # se casa con el suyo por su número.
+    por_primera: dict[int, list] = {}
+    for g in grupos:
+        if g.page_numbers:
+            por_primera.setdefault(g.page_numbers[0], []).append(g)
     nombres = archivos or {}
     otras = aparte or {}
     revisadas_las_filas = []
@@ -382,10 +389,18 @@ def asegurar_las_filas_del_fuid(
         if control is not None:
             control.check()
         primera = fila.pagina_inicial
-        hojas = hojas_de.get(primera) or (
+        candidatos = por_primera.get(primera) or []
+        grupo = next(
+            (g for g in candidatos if g.code.value == getattr(fila, "consecutivo_inicial", None)),
+            candidatos[0] if candidatos else None,
+        )
+        hojas = list(grupo.page_numbers) if grupo is not None else (
             list(range(primera, primera + max(1, int(fila.folios or 1)))) if primera else []
         )
         capas = {p: _texto(texto_de, p) for p in hojas}
+        if grupo is not None and grupo.compartidas:
+            # De la hoja que comparte con otra resolución, sólo su tramo.
+            capas = {p: texto_de_su_tramo(grupo.compartidas, grupo.code.value, p, capas[p]) for p in hojas}
         textos = [con_lo_que_leyeron(capas[p]) for p in hojas]
         textos += [con_lo_que_leyeron(otras[p]) for p in hojas if otras.get(p)]
         completo = all(len(capas[p].strip()) >= minimo or (otras.get(p) or "").strip() for p in hojas)
@@ -410,14 +425,16 @@ def asegurar_las_filas_del_fuid(
                 if revisadas.final
                 else fila.fecha_final,
             )
-            _con_la_fecha_corregida(report, primera, revisadas)
+            _con_la_fecha_corregida(
+                report, primera, revisadas, codigo=grupo.code.value if grupo is not None and len(candidatos) > 1 else None
+            )
         if revisadas is not None and revisadas.estado in (CORREGIDA, A_REVISION):
             fila = replace(fila, notas="; ".join(p for p in (fila.notas, revisadas.nota) if p))
         revisadas_las_filas.append(fila)
     return revisadas_las_filas
 
 
-def _con_la_fecha_corregida(report: dict, primera: int, revisadas) -> None:
+def _con_la_fecha_corregida(report: dict, primera: int, revisadas, *, codigo: str | None = None) -> None:
     """La fecha corregida en el FUID, también en el ítem del inventario de ese documento.
 
     De ese ítem salen la planilla que va junto a los PDF, el acta del lote y
@@ -429,11 +446,17 @@ def _con_la_fecha_corregida(report: dict, primera: int, revisadas) -> None:
 
     if not primera or revisadas.inicial is None or revisadas.precision != DIA:
         return
+    # ``codigo``, cuando dos resoluciones abren en la misma hoja: sólo la suya.
     for item in (report.get("inventory") or {}).get("items") or []:
-        if isinstance(item, dict) and item.get("first_page") == primera:
+        if isinstance(item, dict) and item.get("first_page") == primera and codigo in (None, item.get("code")):
             item["fecha"] = revisadas.inicial.isoformat()
     for grupo in report.get("groups") or []:
-        if isinstance(grupo, dict) and "fecha" in grupo and (grupo.get("pages") or [None])[0] == primera:
+        if (
+            isinstance(grupo, dict)
+            and "fecha" in grupo
+            and (grupo.get("pages") or [None])[0] == primera
+            and codigo in (None, grupo.get("code"))
+        ):
             grupo["fecha"] = revisadas.inicial.isoformat()
 
 

@@ -19,6 +19,12 @@ from ..domain.extraction import (
     siguiente_en_la_cabecera,
 )
 from ..domain.fechas import fecha_de_expedicion
+from ..domain.hoja_compartida import (
+    abre_sin_numero_en_el_libro,
+    encabezados_de_la_hoja,
+    las_que_siguen,
+)
+from ..domain.lectura_de_manuscritos import es_capa_de_manuscrito
 from ..domain.legibility import garble_score, is_garbled
 from ..domain.page import PageClassification, Provenance
 from ..domain.plantilla_de_pagina import (
@@ -32,12 +38,15 @@ from ..domain.scoring import Selection, opens_a_resolution, select_best
 from ..domain.serie_del_legajo import (
     PREVIAS,
     anio_de_su_papel,
+    anios_corregidos_por_la_serie,
     anios_del_legajo,
     copias_fuera_de_la_serie,
     numeros_por_la_serie,
+    rango_de_anios_del_nombre,
 )
 from ..domain.title import extract_title
 from ..domain.titulo_impreso import titulo_impreso
+from . import lo_leido
 from .control import Cancelled, NullRunControl, RunControl, hilos, mapear
 from .diagnostico import explicar
 from .ports import HEADER_BAND, Band, Crop, OcrEngine, PageSource, VisionOracle
@@ -98,6 +107,43 @@ def _un_numero_por_resolucion(classifications: list[PageClassification]) -> list
         else clasificacion
         for clasificacion in classifications
     ]
+
+def _las_que_abren_en_la_misma_hoja(
+    classifications: list[PageClassification], analyses: list[PageAnalysis], stats: PipelineStats
+) -> list[PageClassification]:
+    """Cada hoja manuscrita con las resoluciones que abren en ella detrás de la suya.
+
+    La pág. 3 de UPD3859705 trae la Resolución Número 2 y la Número 3; la
+    banda sólo daba la 2 y la 3 se perdía (carpeta 13 de Medicina,
+    2026-11-30). La siguiente toma el año de la de la hoja -- «002-1924» da
+    «003-1924» --: van seguidas en el mismo libro.
+    """
+    encabezados = {a.page_number: a.encabezados for a in analyses if a.encabezados}
+    if not encabezados:
+        return classifications
+    resultado = []
+    for clasificacion in classifications:
+        hallado = (
+            _CONSECUTIVO.match(clasificacion.code.value)
+            if clasificacion.code is not None and clasificacion.page_number in encabezados
+            else None
+        )
+        if hallado is None:
+            resultado.append(clasificacion)
+            continue
+        numero, anio = int(hallado.group(1)), clasificacion.code.value[3:]
+        otras = tuple(
+            ResolutionCode(value=f"{siguiente:03d}{anio}", raw=str(siguiente))
+            for siguiente in las_que_siguen(encabezados[clasificacion.page_number], numero)
+        )
+        if otras:
+            clasificacion = replace(clasificacion, tambien_abre=otras)
+            stats.hojas_compartidas[clasificacion.page_number] = (
+                f"la {clasificacion.code.value} y la {', '.join(o.value for o in otras)}: va en los PDF de todas"
+            )
+        resultado.append(clasificacion)
+    return resultado
+
 
 def _corridas(
     classifications: list[PageClassification], cortes: frozenset[int] = frozenset()
@@ -180,7 +226,9 @@ class PipelineConfig:
     #: Cuánto texto se conserva de cada página para ese reconocimiento. Lo justo
     #: para que quepan las leyendas impresas del encabezado y del pie; guardar
     #: la página entera de cuatrocientas páginas sería medio megabyte por
-    #: documento a cambio de nada.
+    #: documento a cambio de nada. La hoja manuscrita leída entera lleva su
+    #: fecha al pie, pasados esos 1500 caracteres: lo leído entero queda en
+    #: ``lo_leido`` para quien la fecha y le lee el asunto (2026-11-30).
     sample_chars: int = 1500
 
     #: Crops per request to the vision model. Header bands are small, so tiling
@@ -231,6 +279,10 @@ class PageAnalysis:
     #: Abre una resolución -- encabezado y, debajo, su asunto o quien la
     #: expide -- y su número no se dejó leer ni en la capa ni en la banda.
     sin_numero: bool = False
+    #: Los números de los encabezados de resolución de la hoja manuscrita leída
+    #: entera, en el orden del papel: la hoja del libro que trae dos
+    #: (``domain.hoja_compartida``, 2026-11-30).
+    encabezados: tuple[int, ...] = ()
 
     def is_degraded(self, config: PipelineConfig) -> bool:
         """Whether "no code found" might mean "we could not read the page".
@@ -301,6 +353,8 @@ class PipelineStats:
     #: la serie si el hueco lo decía (``_los_sin_numero``); si no, van con la
     #: anterior, ante la duda se une.
     sin_numero: dict[int, str] = field(default_factory=dict)
+    #: Páginas que comparten dos resoluciones de un libro manuscrito, y cuáles.
+    hojas_compartidas: dict[int, str] = field(default_factory=dict)
 
     @property
     def mis_decoded(self) -> int:
@@ -340,6 +394,7 @@ class PipelineStats:
             "numero_por_la_serie": {str(page): que for page, que in sorted(self.numero_por_la_serie.items())},
             "previas": {str(page): que for page, que in sorted(self.previas.items())},
             "sin_numero": {str(page): que for page, que in sorted(self.sin_numero.items())},
+            "hojas_compartidas": {str(page): que for page, que in sorted(self.hojas_compartidas.items())},
         }
 
 
@@ -404,7 +459,10 @@ class PageAnalyzer:
         # heredando en silencio el número de la resolución anterior. Cuando el
         # texto no se sostiene, la página baja a los peldaños que miran la
         # imagen, que es donde los glifos dibujados sí dicen lo que dicen.
-        mal_decodificada = is_garbled(text)
+        # Y la capa que el escáner dejó sobre una hoja escrita a mano: «m mmm I
+        # mF- >;r» no es la «Resolución Nº 341» que está en la imagen (carpeta
+        # 13 de Medicina, 2026-11-30).
+        mal_decodificada = is_garbled(text) or es_capa_de_manuscrito(text)
         if len(text) >= config.min_text_layer_chars and not mal_decodificada:
             # Free rung. On digital PDFs this answers the whole document.
             candidatos = extract_candidates(text, _geometry_of(source, page_number, text))
@@ -435,7 +493,14 @@ class PageAnalyzer:
         band_image = source.render(page_number, config.header_band, config.ocr_dpi)
         band = self._ocr.read(band_image)
         candidates = extract_candidates(band.text)
-        if candidates:
+        # La hoja escrita a mano se lee entera aunque su cabeza ya dijera el
+        # número: la fecha va al pie («Dada en Cartagena a…») y lo que resuelve
+        # en el cuerpo, y la banda sola dejaba la resolución sin los dos datos
+        # obligatorios (carpeta 13 de Medicina, 2026-11-30). Es manuscrita si
+        # su capa es la basura de la letra a mano, o si la banda la leyó el
+        # lector de pago (su confianza es cero: el de casa no pudo).
+        manuscrita = es_capa_de_manuscrito(text) or (bool(band.text.strip()) and band.mean_confidence <= 0)
+        if candidates and not manuscrita:
             return PageAnalysis(
                 page_number=page_number,
                 candidates=candidates,
@@ -451,15 +516,35 @@ class PageAnalyzer:
         # the page or this is a continuation page; the full render tells us which.
         full_image = source.render(page_number, None, config.ocr_dpi)
         full = self._ocr.read(full_image)
+        lo_leido.recordar(source, page_number, full.text)
+        encabezados = tuple(n for n, _ in encabezados_de_la_hoja(full.text)) if manuscrita else ()
+        if candidates:
+            # El número, el de la cabeza; el texto, el de la hoja entera.
+            return PageAnalysis(
+                page_number=page_number,
+                candidates=candidates,
+                provenance=Provenance.OCR_REGION,
+                text_length=len(full.text),
+                text=full.text[: config.sample_chars],
+                title=extract_title(band.text, titulo_encima=True) or extract_title(full.text, titulo_encima=True),
+                mis_decoded=mal_decodificada,
+                plantilla=plantilla_de(full.text),
+                encabezados=encabezados,
+            )
+        candidatos_de_la_hoja = extract_candidates(full.text)
         return PageAnalysis(
             page_number=page_number,
-            candidates=extract_candidates(full.text),
+            candidates=candidatos_de_la_hoja,
             provenance=Provenance.OCR_FULL_PAGE,
             text_length=len(full.text),
             text=full.text[: config.sample_chars],
             title=extract_title(full.text, titulo_encima=True),
             mis_decoded=mal_decodificada,
             plantilla=plantilla_de(full.text),
+            encabezados=encabezados,
+            # La hoja manuscrita que abre con el número en blanco: «Resolución
+            # Número ...» (UPD3859705, 2026-11-30).
+            sin_numero=manuscrita and not candidatos_de_la_hoja and abre_sin_numero_en_el_libro(full.text),
         )
 
     def _numero_en_blanco(self, source: PageSource, page_number: int, text: str) -> list[RawCandidate]:
@@ -549,7 +634,7 @@ class ClassificationPipeline:
             classifications = self._los_sin_numero(classifications, analyses, stats)
             classifications = self._con_su_anio(classifications, analyses, source, stats)
             classifications = self._las_previas(classifications, analyses, stats)
-        return _un_numero_por_resolucion(classifications), stats
+        return _las_que_abren_en_la_misma_hoja(_un_numero_por_resolucion(classifications), analyses, stats), stats
 
     @staticmethod
     def _los_sin_numero(
@@ -618,11 +703,16 @@ class ClassificationPipeline:
         texto_leido = {a.page_number: a.text for a in analyses}
 
         def texto_de(pagina: int) -> str:
-            leido = texto_leido.get(pagina, "")
+            # Lo leído entero de la hoja, si se leyó: la hoja manuscrita lleva
+            # su fecha al pie (2026-11-30).
+            leido = lo_leido.leido(source, pagina) or texto_leido.get(pagina, "")
             try:
                 capa = source.text_of(pagina)
             except Exception:  # noqa: BLE001 - el año es un dato más, no un requisito
                 return leido
+            # La capa de la hoja escrita a mano es basura aunque sea larga.
+            if lo_leido.capa_que_no_dice(capa):
+                return leido or capa
             return capa if len(capa.strip()) >= len(leido.strip()) else leido
 
         otra_vez = _abre_otra_vez(classifications, analyses)
@@ -644,6 +734,11 @@ class ClassificationPipeline:
                 numeros.append(None)
                 anios.append(None)
             fechas.append(fecha)
+        # El año de la fecha mal leída de la mano -- «1935», «1959» entre las de
+        # 1939 --, por el de su serie; y el que cae fuera de los años que el
+        # nombre del libro declara, siempre (2026-11-30).
+        rango = rango_de_anios_del_nombre(getattr(source, "nombre", "") or "")
+        anios = [anio for anio, _ in anios_corregidos_por_la_serie(anios, rango)]
         completos = anios_del_legajo(numeros, anios, fechas)
         # El número leído con OCR en la banda, si choca con otra del mismo año,
         # es el siguiente al de la anterior (``numeros_por_la_serie``).
@@ -711,6 +806,18 @@ class ClassificationPipeline:
             for indice, clasificacion in enumerate(previas):
                 resultado[indice] = replace(clasificacion, code=codigo, title=None, ambiguous=False)
                 stats.previas[clasificacion.page_number] = "en blanco: va con la primera resolución"
+            return resultado
+        sin_numero = {a.page_number for a in analyses if a.sin_numero}
+        siguiente = _CONSECUTIVO.match(classifications[primera].code.value)
+        if siguiente is not None and int(siguiente.group(1)) >= 2 and any(c.page_number in sin_numero for c in previas):
+            # Es una resolución con el número en blanco, la primera del libro: la
+            # serie dice el anterior a la siguiente -- la 001 antes de la 002 --,
+            # y va a Revisión como las de los huecos (UPD3859705, 2026-11-30).
+            valor = f"{int(siguiente.group(1)) - 1:03d}{classifications[primera].code.value[3:]}"
+            codigo = ResolutionCode(value=valor, raw="")
+            for indice, clasificacion in enumerate(previas):
+                resultado[indice] = replace(clasificacion, code=codigo, title=None, ambiguous=True)
+                stats.sin_numero[clasificacion.page_number] = f"sin número legible; la serie dice {valor}"
             return resultado
         titulo = next((t for c in legibles if (t := titulo_impreso(texto.get(c.page_number, "")))), None)
         codigo = ResolutionCode(value=f"{PREVIAS}-{previas[0].page_number}", raw=titulo or "")

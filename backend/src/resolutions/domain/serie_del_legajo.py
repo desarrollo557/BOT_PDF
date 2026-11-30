@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Sequence
 from datetime import date
 
@@ -255,6 +256,98 @@ def serie_del_legajo(codigos: Sequence[str | None]) -> set[str]:
         serie.add(orden[final])
         final = antes[final]
     return serie
+
+
+#: Cuántas resoluciones a cada lado se miran para juzgar el año de una.
+VENTANA_DEL_ANIO = 3
+#: Desde cuántos años de diferencia con la mediana de sus vecinas el año leído
+#: es una mala lectura de la mano, y no un cambio de año del legajo.
+DESVIO_DEL_ANIO = 2
+
+
+def anios_corregidos_por_la_serie(
+    anios: Sequence[int | None], rango: tuple[int, int] | None = None
+) -> list[tuple[int | None, bool]]:
+    """Cada año leído, o el de su serie si es una mala lectura: ``(año, corregido)``.
+
+    En un legajo las resoluciones van seguidas y sus años no saltan. El año
+    escrito a mano se lee mal -- «1935» y «1959» entre resoluciones de 1939,
+    «1974» entre las de 1924 (carpeta 13 de Medicina, 2026-11-30) --: el que
+    se aparta ``DESVIO_DEL_ANIO`` años o más de la mediana de sus vecinas, si
+    al menos dos de ellas coinciden con esa mediana, es el de la serie.
+
+    Y sólo si tiene la forma de una mala lectura: el año aparece **una sola
+    vez** en el legajo y se diferencia de la mediana en **una sola cifra**. Un
+    tomo que alterna años de verdad -- resoluciones del consejo de 2003 entre
+    las del decano de 2006, cada año varias veces -- no se toca, ni un año que
+    difiere en dos cifras (1945 entre las de 1939), que es otro papel y no
+    otra lectura. Un cambio de año de verdad -- diciembre de 1939, enero de
+    1940 -- se queda.
+
+    ``rango`` son los años que el nombre del libro declara
+    (``rango_de_anios_del_nombre``): «RESOLUCIONES … 1924-1928». Un año fuera
+    de él es una mala lectura aunque cambie dos cifras o se repita -- «1947»
+    por 1924 --, y toma el de sus vecinas si cae dentro.
+    """
+    cuantas = Counter(anio for anio in anios if anio is not None)
+    resultado: list[tuple[int | None, bool]] = []
+    for indice, anio in enumerate(anios):
+        if anio is None:
+            resultado.append((None, False))
+            continue
+        desde = max(0, indice - VENTANA_DEL_ANIO)
+        vecinos = [a for j, a in enumerate(anios[desde : indice + VENTANA_DEL_ANIO + 1], start=desde) if j != indice and a is not None]
+        fuera_del_rango = rango is not None and not rango[0] <= anio <= rango[1]
+        if len(vecinos) < 2 or (cuantas[anio] > 1 and not fuera_del_rango):
+            resultado.append((anio, False))
+            continue
+        mediana = sorted(vecinos)[len(vecinos) // 2]
+        apoyan = sum(1 for a in vecinos if abs(a - mediana) <= 1)
+        # Fuera del libro, vuelve si sus vecinas caen dentro; dentro, sólo si
+        # tiene la forma de una mala lectura.
+        por_el_rango = fuera_del_rango and rango[0] <= mediana <= rango[1]
+        por_la_forma = abs(anio - mediana) >= DESVIO_DEL_ANIO and _una_cifra_distinta(anio, mediana)
+        corregido = apoyan >= 2 and (por_el_rango or por_la_forma)
+        resultado.append((mediana, True) if corregido else (anio, False))
+    return resultado
+
+
+#: Los años que declara el nombre de un libro: «… 1924-1928», «N°38-341
+#: 1939-1946», «1946-1953-1». Sólo años de 1800 a 2099 y un tramo de menos de
+#: un siglo: «3270-3276» es un rango de cajas, no de años.
+_RANGO_DEL_NOMBRE = re.compile(r"(?<!\d)((?:18|19|20)\d{2})\s*-\s*((?:18|19|20)\d{2})(?!\d)")
+TRAMO_MAXIMO_DE_UN_LIBRO = 99
+
+
+def rango_de_anios_del_nombre(nombre: str) -> tuple[int, int] | None:
+    """Los años que el nombre del libro dice cubrir, ``(desde, hasta)``; ``None`` si no dice ninguno."""
+    for hallado in _RANGO_DEL_NOMBRE.finditer(nombre or ""):
+        desde, hasta = int(hallado.group(1)), int(hallado.group(2))
+        if desde <= hasta and hasta - desde <= TRAMO_MAXIMO_DE_UN_LIBRO:
+            return desde, hasta
+    return None
+
+
+def _una_cifra_distinta(uno: int, otro: int) -> bool:
+    """Si dos años se escriben igual salvo en una cifra: lo que cambia una mala lectura."""
+    a, b = str(uno), str(otro)
+    return len(a) == len(b) and sum(x != y for x, y in zip(a, b, strict=True)) == 1
+
+
+def fechas_con_el_anio_de_la_serie(
+    fechas: Sequence[date | None], rango: tuple[int, int] | None = None
+) -> list[date | None]:
+    """Las fechas con el año mal leído cambiado por el de su serie (``anios_corregidos_por_la_serie``); el día y el mes, los leídos."""
+    corregidos = anios_corregidos_por_la_serie([fecha.year if fecha else None for fecha in fechas], rango)
+    resultado: list[date | None] = []
+    for fecha, (anio, corregido) in zip(fechas, corregidos, strict=True):
+        if fecha is not None and corregido and anio is not None:
+            try:
+                fecha = fecha.replace(year=anio)
+            except ValueError:  # el 29 de febrero de un año que no lo tiene
+                fecha = None
+        resultado.append(fecha)
+    return resultado
 
 
 def completar_por_la_serie(fechas: Sequence[date | None]) -> list[date | None]:

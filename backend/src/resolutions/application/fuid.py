@@ -84,7 +84,7 @@ class FuidRow:
 
 
 def con_los_archivos(
-    filas: Sequence[FuidRow], archivos: Mapping[int, str]
+    filas: Sequence[FuidRow], archivos: Mapping[int, str], *, por_numero: Mapping[str, str] | None = None
 ) -> list[FuidRow]:
     """Las mismas filas, cada una diciendo cómo se llama su archivo.
 
@@ -105,11 +105,18 @@ def con_los_archivos(
     escribir: desaparece de la lista de archivos, y emparejar por posición
     correría una fila todos los nombres siguientes. Una fila sin nombre es un
     hueco que se ve; una fila con el nombre del archivo de al lado, no.
+
+    ``por_numero`` nombra el archivo por el número de la unidad
+    (``consecutivo_inicial``) y manda sobre la página: dos resoluciones de un
+    libro manuscrito abren en la misma hoja (2026-11-30).
     """
+    numeros = por_numero or {}
+
+    def archivo_de(fila: FuidRow) -> str | None:
+        return numeros.get(fila.consecutivo_inicial) or archivos.get(fila.pagina_inicial)
+
     return [
-        replace(fila, notas=_con_archivo(fila.notas, archivos.get(fila.pagina_inicial)))
-        if fila.pagina_inicial in archivos
-        else fila
+        replace(fila, notas=_con_archivo(fila.notas, archivo_de(fila))) if archivo_de(fila) else fila
         for fila in filas
     ]
 

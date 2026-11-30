@@ -76,3 +76,20 @@ class TestSlugify:
     def test_returns_an_empty_string_for_unusable_input(self):
         assert slugify("///") == ""
         assert slugify("") == ""
+
+
+class TestLasAbreviaturasNoCierranLaOrden:
+    """«Dr.», «Sr.» y las iniciales no son el punto que cierra lo que resuelve (2026-11-30)."""
+
+    def test_el_tratamiento_y_las_iniciales_siguen(self):
+        from resolutions.domain.title import lo_que_resuelve
+
+        texto = "Resuelve:\nNómbrase al Señor Dr. Belisario Montes y al Sr. J. C. Pardo, Profesores del curso. Comuníquese."
+        orden = lo_que_resuelve([texto])
+        assert orden == "Nómbrase al Señor Dr. Belisario Montes y al Sr. J. C. Pardo, Profesores del curso"
+
+    def test_el_resuelvo_de_quien_resuelve_solo(self):
+        from resolutions.domain.title import lo_que_resuelve
+
+        texto = "El Presidente de la Facultad, considerando\nResuelvo:\nLamentase profundamente la muerte del Señor Doctor Casimiro Ledesma;"
+        assert lo_que_resuelve([texto]) == "Lamentase profundamente la muerte del Señor Doctor Casimiro Ledesma"

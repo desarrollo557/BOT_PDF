@@ -9,7 +9,11 @@ from ..domain.conciliacion import Huella
 from ..domain.fechas import fecha_de_expedicion
 from ..domain.grouping import GroupingEngine, GroupingResult
 from ..domain.page import PageClassification
-from ..domain.serie_del_legajo import completar_por_la_serie
+from ..domain.serie_del_legajo import (
+    completar_por_la_serie,
+    fechas_con_el_anio_de_la_serie,
+    rango_de_anios_del_nombre,
+)
 from ..domain.validation import summarise, validate_resolutions
 from .control import NullRunControl, RunControl
 from .diagnostico import explicar
@@ -286,17 +290,32 @@ class ProcessDocument:
         50 bien --. Cada unidad es una resolución, se fecha por su fórmula de
         cierre en sus propias páginas y, si no se deja leer, por la serie.
         """
+        from ..domain.hoja_compartida import texto_de_su_tramo
+        from . import lo_leido
+
         fechas = []
         for grupo in result.groups:
             try:
-                paginas = [source.text_of(numero) for numero in grupo.page_numbers]
+                # La capa, o lo que se leyó de la hoja manuscrita: su fórmula de
+                # cierre no está en la capa del escáner (2026-11-30).
+                # De la hoja que comparte con otra resolución, sólo su tramo.
+                paginas = [
+                    texto_de_su_tramo(grupo.compartidas, grupo.code.value, numero, lo_leido.texto_de_la_hoja(source, numero))
+                    for numero in grupo.page_numbers
+                ]
             except Exception:  # noqa: BLE001 - la fecha es un dato más, no un requisito
                 logger.debug("no se pudo leer %s para fecharlo", grupo.code.value, exc_info=True)
                 paginas = []
             fechas.append(fecha_de_expedicion(paginas, numero=grupo.code.value))
+        # El año mal leído de la mano, por el de su serie -- y fuera de los años
+        # que el nombre del libro declara, siempre --, antes de completar las
+        # que faltan (carpeta 13 de Medicina, 2026-11-30).
+        rango = rango_de_anios_del_nombre(getattr(source, "nombre", "") or "")
         grupos = [
             replace(grupo, kind=TIPO_RESOLUCION, fecha=fecha.isoformat() if fecha else None)
-            for grupo, fecha in zip(result.groups, completar_por_la_serie(fechas), strict=True)
+            for grupo, fecha in zip(
+                result.groups, completar_por_la_serie(fechas_con_el_anio_de_la_serie(fechas, rango)), strict=True
+            )
         ]
         return replace(result, groups=grupos)
 

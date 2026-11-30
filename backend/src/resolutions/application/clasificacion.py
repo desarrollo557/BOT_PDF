@@ -35,6 +35,7 @@ from dataclasses import replace
 
 from ..domain.fechas import fecha_de_expedicion, ultima_fecha
 from ..domain.grouping import GroupingResult, PageGroup
+from ..domain.hoja_compartida import texto_de_su_tramo
 from ..domain.tipo_documental import PAGINAS_MIRADAS, identificar_documento
 
 logger = logging.getLogger(__name__)
@@ -127,7 +128,10 @@ def fechar(
             grupos.append(group)
             continue
         try:
-            paginas = [texto_de(numero) for numero in group.page_numbers]
+            paginas = [
+                texto_de_su_tramo(group.compartidas, group.code.value, numero, texto_de(numero))
+                for numero in group.page_numbers
+            ]
         except Exception:  # noqa: BLE001 - la fecha es un dato más, no un requisito
             logger.debug("no se pudo leer %s para fecharlo", group.code.value)
             grupos.append(group)

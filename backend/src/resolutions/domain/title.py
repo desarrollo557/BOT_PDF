@@ -240,8 +240,10 @@ def extract_title(
 
 # -- lo que ordena la resolución -----------------------------------------------------
 
-#: «RESUELVE:», también espaciado como lo imprimen algunas («R E S U E L V E»).
-_RESUELVE = re.compile(r"\bR\s?E\s?S\s?U\s?E\s?L\s?V\s?E\b\s*[:.;]?", re.IGNORECASE)
+#: «RESUELVE:», también espaciado como lo imprimen algunas («R E S U E L V E»), y
+#: «Resuelvo:», la de quien resuelve solo -- «El Presidente de la Facultad…
+#: Resuelvo:» (UPD3859705, 1924; 2026-11-30) --.
+_RESUELVE = re.compile(r"\bR\s?E\s?S\s?U\s?E\s?L\s?V\s?[EO]\b\s*[:.;]?", re.IGNORECASE)
 #: El rótulo del artículo con que empieza lo que se ordena: «ARTÍCULO 1°»,
 #: «ARTICULO PRIMERO:», ««ARTÍCULO ÚNICO:», «ARTICUL01°», «PRIMERO.-», y el
 #: de una letra que el OCR deja por el ordinal («ARTICULO F»).
@@ -261,9 +263,16 @@ _PRIMER_ARTICULO = re.compile(
 )
 #: Donde termina la orden: los dos puntos de una lista («integrado por los
 #: siguientes miembros:»), el punto y seguido, el artículo segundo o la raya
-#: que llena el renglón («EDUCACIÓN. ________»).
+#: que llena el renglón («EDUCACIÓN. ________»). El punto de una abreviatura de
+#: tratamiento o de una inicial no la cierra: «Nómbrase al Señor Dr. Belisario
+#: Montes», «al Sr. J. C. Pardo» se cortaban en «NÓMBRASE AL SEÑOR DR»
+#: (carpeta 13 de Medicina, 2026-11-30).
+_NO_CIERRA = (
+    r"(?<!\bDr)(?<!\bDra)(?<!\bSr)(?<!\bSra)(?<!\bSrta)(?<!\bDn)(?<!\bLic)(?<!\bProf)"
+    r"(?<!\bIng)(?<!\bPbro)(?<!\bGral)(?<!\bNo)(?<!\bArt)(?<!\b[A-ZÁÉÍÓÚÑ])"
+)
 _FIN_DE_LA_ORDEN = re.compile(
-    r"[:;](?=\s|$)|\.(?=\s+[A-ZÁÉÍÓÚÑ_]|\s*$)|[_\-]{3,}"
+    r"[:;](?=\s|$)|" + _NO_CIERRA + r"\.(?=\s+[A-ZÁÉÍÓÚÑ_]|\s*$)|[_\-]{3,}"
     r"|\b(?:ART[IÍ]CUL[O0]|ART\.)\s*(?:SEGUNDO|2\b)|\bSEGUNDO\s*[:.\-–—]",
     re.IGNORECASE,
 )
