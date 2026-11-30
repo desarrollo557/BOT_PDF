@@ -68,6 +68,7 @@ from ..domain.acta_consejo import (
     leer_acta,
     numeros_del_nombre,
     numeros_escritos,
+    organo_del_libro,
     renglones_repetidos,
     serie_del_acta,
     sin_actas_ajenas_al_nombre,
@@ -660,7 +661,9 @@ def nombre_de_la_sesion(fila: FilaDeActa) -> str:
         # páginas. Nunca «CEREMONIA DE GRADO» sola (2026-11-28).
         return nombre_de_lo_que_no_es_un_graduado(_datos_de_la_fila(fila))
     if fila.tipo == TIPO_DOCUMENTAL:
-        return nombre_del_acta_de_consejo(fila.acta, fila.numero, fila.fecha, (fila.pagina_inicial, fila.pagina_final))
+        return nombre_del_acta_de_consejo(
+            fila.acta, fila.numero, fila.fecha, (fila.pagina_inicial, fila.pagina_final), libro=fila.archivo
+        )
     partes = [fila.acta if fila.acta != NO_APLICA else "ACTA SIN NUMERO"]
     if fila.fecha != NO_APLICA:
         partes.append(fila.fecha)
@@ -671,7 +674,9 @@ def nombre_de_la_sesion(fila: FilaDeActa) -> str:
     )
 
 
-def nombre_del_acta_de_consejo(acta: object, numero: object, fecha: object, paginas: tuple[object, object]) -> str:
+def nombre_del_acta_de_consejo(
+    acta: object, numero: object, fecha: object, paginas: tuple[object, object], *, libro: object = None
+) -> str:
     """«ACTA DE CONSEJO DE FACULTAD - ORDINARIA - 022 - 17-12-2012»: el PDF de un acta de consejo.
 
     Se llama con lo que dice su fila del FUID: el comienzo del asunto, el
@@ -685,9 +690,22 @@ def nombre_del_acta_de_consejo(acta: object, numero: object, fecha: object, pagi
     «ACTA DE CONSEJO DE FACULTAD - PAGINAS 5-9» (``con_identificador``, el
     operador, 2026-11-28). Es también el asunto de su fila del FUID cuando no
     lleva resumen (``fuid_actas_de_consejo``).
+
+    El acta de otro órgano -- el que dice el nombre del ``libro`` --: «ACTA No.
+    11 - CONSEJO DIRECTIVO - 24-02-1961», «ACTA No. 2 - COMITE DE EDUCACION
+    MEDICA - fecha», «ACTA - CALIFICACION DE OPOSICION - fecha» (el operador,
+    2026-11-30).
     """
     del_numero = str(numero or "").strip()
     del_dia = str(fecha or "").strip()
+    if organo := organo_del_libro(str(libro or "")):
+        sesion = " - EXTRAORDINARIA" if "EXTRAORDINARI" in serie_del_acta(str(acta or "")) else ""
+        partes = [
+            f"ACTA No. {del_numero}" if del_numero and del_numero != NO_APLICA else "ACTA",
+            f"{organo}{sesion}",
+            *([del_dia] if del_dia and del_dia != NO_APLICA else []),
+        ]
+        return con_identificador(_NO_VALE_EN_UNA_CARPETA.sub("-", " - ".join(partes)).strip(" ."), paginas=paginas)
     partes = [
         serie_del_acta(str(acta or "")),
         *([del_numero] if del_numero and del_numero != NO_APLICA else []),

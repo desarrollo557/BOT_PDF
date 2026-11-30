@@ -1367,7 +1367,9 @@ class TestElFuidDeLosExamenes:
         from resolutions.adapters.fuid_actas_de_grado import fila_del_fuid
 
         fila = fila_del_fuid(self.fila(titulo="", folio_inicial="N/A", folio_final="N/A"))
-        assert fila.asunto == "JESUS MA BARRIOS"
+        # Sin cuál preparatorio, el examen que dice el nombre del libro: «NOMBRE -
+        # EXAMEN», el estándar (el operador, 2026-11-30).
+        assert fila.asunto == "JESUS MA BARRIOS - EXAMEN PREPARATORIO"
         assert (fila.consecutivo_inicial, fila.consecutivo_final) == ("N/A", "N/A")
 
     def test_el_examen_de_odontologia_con_su_numero(self):

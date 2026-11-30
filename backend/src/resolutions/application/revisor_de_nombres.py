@@ -57,6 +57,7 @@ from ..domain.revision_de_nombres import (
     SIN_DATO,
     corregida_comparando,
     decidir_el_nombre,
+    es_una_negativa,
 )
 from . import modelos_en_uso
 from .control import Cancelled
@@ -210,9 +211,13 @@ def revisar_los_nombres(
                 candidatos[clave] = suyos
 
     a_mirar = [persona for persona in personas if persona.clave not in del_operador]
-    miradas = (
+    respuestas = (
         _mirar(a_mirar, votados, lecturas, candidatos, juez, control, lectores, documento, avance=avance) if juez else {}
     )
+    # La IA que dice no ver ningún nombre no opina sobre él: no lo confirma ni
+    # lo desmiente (``es_una_negativa``, 2026-11-30). Su respuesta queda en el
+    # detalle, para que se vea qué contestó.
+    miradas = {clave: respuesta for clave, respuesta in respuestas.items() if not es_una_negativa(respuesta)}
 
     modelo = modelos_en_uso.activo("nombres")
     libro = libro_de(documento)
@@ -263,7 +268,7 @@ def revisar_los_nombres(
             leido=votado.leido,
             lecturas=tuple(dict.fromkeys(lectura for lectura in suyas if lectura)),
             motivo=decision.motivo or rastro,
-            de_la_ia=miradas.get(clave),
+            de_la_ia=respuestas.get(clave),
             candidatos=tuple(nombres_de_candidatos),
             pagina=persona.pagina,
             preguntado_a_la_ia=clave in miradas or (corregida is not None and rastro is None),

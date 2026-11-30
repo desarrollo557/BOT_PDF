@@ -82,6 +82,30 @@ def palabras(texto: str | None) -> list[str]:
     return re.findall(r"[A-Z]+", plano(texto or ""))
 
 
+#: Lo que contesta la IA cuando en la imagen no ve ningún nombre: «No hay
+#: suficiente información en la imagen proporcionada para identificar el nombre»,
+#: «No se puede leer», «ilegible».
+_NEGATIVA = re.compile(
+    r"\bNO\s+(?:HAY|PUEDO|APARECE|CONTIENE|ES\s+POSIBLE|SE\s+(?:VE|LEE|PUEDE|DISTINGUE|APRECIA|OBSERVA|IDENTIFICA|ENCUENTRA))\b"
+    r"|\bINSUFICIENTE\b|\bILEGIBLE\b|\bNINGUN[OA]?\b"
+)
+#: Más palabras que esto no es un nombre: es una frase.
+PALABRAS_DE_UNA_RESPUESTA_CON_NOMBRE = 8
+
+
+def es_una_negativa(respuesta: str | None) -> bool:
+    """Si la IA, en vez de un nombre, dijo que no lo ve: eso no es una opinión sobre el nombre.
+
+    En los supletorios de la carpeta 13 (2026-11-30) el recorte del renglón no
+    caía donde está el alumno, la IA contestaba «No hay suficiente información
+    en la imagen…» y eso contaba como que no confirmaba: un nombre,
+    bien leído, se iba del nombre del PDF. Una negativa no confirma ni desmiente.
+    """
+    if not respuesta or not respuesta.strip():
+        return True
+    return bool(_NEGATIVA.search(plano(respuesta))) or len(palabras(respuesta)) > PALABRAS_DE_UNA_RESPUESTA_CON_NOMBRE
+
+
 def dice_lo_mismo(respuesta: str | None, nombre: str | None) -> bool:
     """Si la respuesta de la IA es el mismo nombre, palabra por palabra: eso lo confirma."""
     return bool(nombre) and " ".join(palabras(respuesta)) == " ".join(palabras(nombre))

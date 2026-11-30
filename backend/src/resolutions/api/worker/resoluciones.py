@@ -16,11 +16,10 @@ from .taller import Taller, _anunciar
 def _split_job(payload: dict, task) -> dict:
     """Partir el documento en uno por resolución, y dejar su FUID si se pidió.
 
-    El texto de las páginas da el asunto de cada resolución -- lo que ordena su
-    RESUELVE --, que es a la vez el nombre de su PDF y su fila del FUID (el
-    estándar único de la UdeC, 2026-11-27). Por eso la fuente se abre antes de
-    escribir y se cierra al terminar, y las dos cosas lo piden a la misma
-    función, ``asunto_del_grupo``: no pueden decir dos cosas distintas.
+    El texto de las páginas da el asunto de cada resolución en su fila del FUID
+    -- lo que ordena su RESUELVE --, y por eso la fuente se abre antes de
+    escribir y se cierra al terminar. El PDF se llama por su número, sin frases
+    («01_RESOLUCION 007-1998.pdf», el operador, 2026-11-30).
     """
     from ...adapters.pymupdf_source import PyMuPDFDocumentStore
 
@@ -44,7 +43,7 @@ def _partir_y_fichar(payload: dict, task, taller: Taller, fuente) -> dict:
     from ...adapters.pymupdf_source import PyMuPDFDocumentStore
     from ...application.lo_leido import texto_de_la_hoja
     from ...application.process_document import ProcessDocument
-    from ...application.resolution_fuid import asunto_del_grupo
+    from ...application.resolution_fuid import nombre_del_pdf
 
     # El texto de cada hoja: su capa, o -- la escrita a mano, cuya capa es
     # basura -- lo que la cascada leyó de ella con el lector de pago
@@ -63,9 +62,10 @@ def _partir_y_fichar(payload: dict, task, taller: Taller, fuente) -> dict:
         assembler=PyMuPDFAssembler(
             control=taller.control,
             nombre=taller.name,
-            # Cada PDF se llama como su fila del FUID, con el orden delante:
-            # «01_RESOLUCION 007-1998 - FIJAR LA FECHA….pdf».
-            asunto_de=lambda grupo: asunto_del_grupo(grupo, texto_de, nombre_del_archivo=taller.name),
+            # Cada PDF se llama por su número, con el orden delante,
+            # «01_RESOLUCION 007-1998.pdf», sin frases: lo que resuelve va en
+            # el asunto de su fila del FUID (el operador, 2026-11-30).
+            asunto_de=lambda grupo: nombre_del_pdf(grupo, nombre_del_archivo=taller.name),
             # Y recortado para caber en la carpeta a la que la corrida lo copia.
             entregado_en=taller.delivered_to,
         ),

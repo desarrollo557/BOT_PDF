@@ -58,15 +58,28 @@ def asunto(group: PageGroup, resuelve: str | None = None, *, nombre_del_archivo:
     return (f"RESOLUCION {group.code.value} - {titulo}" if titulo else f"RESOLUCION {group.code.value}").upper()
 
 
+def nombre_del_pdf(group: PageGroup, *, nombre_del_archivo: str = "") -> str:
+    """«RESOLUCION 007-1998»: el nombre del PDF de una resolución, su número y nada más.
+
+    El operador, 2026-11-30, al ver «01_RESOLUCION 001-1924 - LAMENTASE
+    PROFUNDAMENTE LA MUERTE DEL SEÑOR…»: «no quiero frases en el nombre de los
+    archivos en ninguno… seguir el estándar que llevábamos». Lo que resuelve va
+    en el asunto de su fila del FUID (``asunto_del_grupo``); el PDF se busca por
+    su número, que es único en el legajo. Las hojas de antes de la primera
+    resolución, como su asunto: su título impreso o sus páginas.
+    """
+    if es_de_las_previas(group.code.value):
+        return asunto(group, None, nombre_del_archivo=nombre_del_archivo)
+    return f"RESOLUCION {group.code.value}".upper()
+
+
 def asunto_del_grupo(
     group: PageGroup, texto_de: Callable[[int], str] | None, *, nombre_del_archivo: str = ""
 ) -> str:
-    """El asunto de la fila de ``group``, leído de sus páginas: es también el nombre de su PDF.
+    """El asunto de la fila de ``group``, leído de sus páginas: «RESOLUCION NNN-AAAA - lo que resuelve».
 
-    El PDF de cada resolución se llama como su fila del FUID, «NN_RESOLUCION
-    007-1998 - FIJAR LA FECHA…» (el estándar único de la UdeC, 2026-11-27): el
-    escritor y el FUID lo piden aquí, a la misma función, para que no puedan
-    decir dos cosas distintas.
+    Sólo el asunto del FUID: el nombre del PDF es su número, sin frases
+    (``nombre_del_pdf``, 2026-11-30).
     """
     resuelve = (
         lo_que_resuelve(_textos(group, texto_de))

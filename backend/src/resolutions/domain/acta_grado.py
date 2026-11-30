@@ -1883,6 +1883,35 @@ _TITULO_ANTIGUO = re.compile(
 )
 
 
+#: Los otros exámenes de los libros de Medicina: «examen supletorio», «examen de
+#: habilitación», «de revalidación», «de revisión» (UPD3859689, «EXAMENES
+#: SUPLETORIOS, REVISION, HABILITACION Y REVALIDACION», 2026-11-30).
+_OTRO_EXAMEN = re.compile(r"\bEXAMEN(?:ES)?\s+(SUPLETORIOS?|DE\s+(?:REVISION|HABILITACION|REVALIDACION))\b")
+
+
+def _el_otro_examen(hallado: re.Match[str]) -> str:
+    cual = " ".join(hallado.group(1).split())
+    return "EXAMEN SUPLETORIO" if cual.startswith("SUPLETORIO") else f"EXAMEN {cual}"
+
+
+def examen_del_libro(libro: str | None) -> str | None:
+    """El examen que dice el nombre del libro, para el acta que no dice cuál; ``None`` si no dice ninguno.
+
+    «UPD3859689 EXAMENES SUPLETORIOS, REVISION, HABILITACION…» → «EXAMEN
+    SUPLETORIO»; «… EXAMENES PREPARATORIOS DE GRADO …» → «EXAMEN PREPARATORIO».
+    Sólo para nombrar el PDF de un acta cuyo papel no dice el examen: así no
+    queda «ACTA DE EXAMEN DE GRADO» (el operador, 2026-11-30).
+    """
+    plano = " ".join(re.sub(r"[^A-Z ]", " ", _plano(libro or "")).split())
+    if hallado := _OTRO_EXAMEN.search(plano):
+        return _el_otro_examen(hallado)
+    if "PREPARATORI" in plano:
+        return "EXAMEN PREPARATORIO"
+    if re.search(r"\bEXAMEN(?:ES)?\s+FINAL(?:ES)?\b", plano):
+        return "EXAMEN FINAL"
+    return None
+
+
 def examen_antiguo(texto: str) -> tuple[str | None, str | None]:
     """El nombre del examinado y lo que obtuvo, de un acta manuscrita de 1924-1946; ``(None, None)`` si no lo es.
 
@@ -1898,10 +1927,15 @@ def examen_antiguo(texto: str) -> tuple[str | None, str | None]:
     preparatorio = _PREPARATORIO.search(plano)
     de_arriba = _PREPARATORIO_DE_ARRIBA.search(plano[: plano.find("CARTAGENA")])
     grado = _TITULO_ANTIGUO.search(plano) or _TITULO_DE_ODONTOLOGO.search(plano)
+    otro = _OTRO_EXAMEN.search(plano)
     if preparatorio:
         titulo = f"{preparatorio.group(1)} EXAMEN PREPARATORIO DE GRADO"
     elif de_arriba and de_arriba.group(1) in _ORDINALES:
         titulo = f"{_ORDINALES[de_arriba.group(1)]} EXAMEN PREPARATORIO DE GRADO"
+    elif otro:
+        # El supletorio, la habilitación, la revalidación, la revisión: lo que
+        # el acta dice que fue (UPD3859689, 2026-11-30).
+        titulo = _el_otro_examen(otro)
     elif grado:
         titulo = grado.group(1).strip()
     else:
@@ -2603,12 +2637,20 @@ def identificador_del_acta(
     """
     numero, cedula, fecha = _leido(numero), _leido(cedula), _leido(fecha)
     folio = _leido(folio)
+    if folio is not None and str(folio).strip() in ("0", "00", "000"):
+        # «ACTA FOLIO 0»: un folio cero no es un folio (UPD3859700, 2026-11-30).
+        folio = None
     desde, hasta = paginas if paginas else (None, None)
     de_paginas = f"PAGINAS {desde}-{hasta}" if _leido(desde) and _leido(hasta) else None
     if numero:
         cabeza = f"ACTA No. {numero}"
     elif folio:
         cabeza = f"ACTA FOLIO {folio}"
+    elif examen and titulo:
+        # El examen sin número ni folio: lo que fue, de cuándo y sus páginas,
+        # «PRIMER PREPARATORIO - 16-06-1913 - PAGINAS 12-13», nunca «ACTA DE
+        # EXAMEN DE GRADO» (el operador, 2026-11-30: sin nombres genéricos).
+        return " - ".join([titulo, *([fecha] if fecha else []), *([de_paginas] if de_paginas else [])])
     elif cedula or fecha:
         cabeza = "ACTA DE EXAMEN DE GRADO" if examen else ROTULO
     else:
@@ -2958,7 +3000,10 @@ def asunto_del_acta_de_grado(fila: Mapping[str, object]) -> str:
         "nombre_seguro": fila.get("nombre_seguro", True) is not False,
     }
     if es_acta_de_examen(acta):
-        return asunto_del_examen(_leido(fila.get("nombre")), _leido(fila.get("titulo")), folio=fila.get("folio_inicial"), **datos)
+        # El examen que el papel no dice, el que dice el nombre del libro:
+        # «NOMBRE - EXAMEN SUPLETORIO», nunca «ACTA DE EXAMEN DE GRADO» (2026-11-30).
+        titulo = _leido(fila.get("titulo")) or examen_del_libro(datos["libro"])
+        return asunto_del_examen(_leido(fila.get("nombre")), titulo, folio=fila.get("folio_inicial"), **datos)
     return asunto_del_graduado(_leido(fila.get("nombre")), _leido(fila.get("titulo")), cedula=_leido(fila.get("cedula")), **datos)
 
 
@@ -3309,7 +3354,9 @@ _DEL_GRADO = re.compile(
     r"ESPECIALIST|ENFERMER|LICENCIAD|MAGISTER|MAESTR|DOCTOR|ODONTOLOG|MEDIC|BACTERIOLOG|QUIMIC|"
     r"FARMACEUT|INGENIER|ABOGAD|ADMINISTRAD|ECONOMIST|CONTADOR|PSICOLOG|TRABAJADOR|TECNOLOG|TECNIC|"
     r"NUTRICION|FONOAUDIOLOG|BIOLOG|MATEMATIC|FISIC|HISTORIADOR|FILOSOF|COMUNICADOR|ARQUITECT|"
-    r"PROFESIONAL|NORMALISTA|SOCIOLOG|ANTROPOLOG|LINGUIST|ESTADISTIC|ZOOTECNIST|AGRONOM|VETERINARI|PREPARATORIO"
+    r"PROFESIONAL|NORMALISTA|SOCIOLOG|ANTROPOLOG|LINGUIST|ESTADISTIC|ZOOTECNIST|AGRONOM|VETERINARI|PREPARATORIO|"
+    # Los otros exámenes de Medicina (UPD3859689, 2026-11-30).
+    r"SUPLETORIO|HABILITACION|REVALIDACION|EXAMEN DE REVISION|EXAMEN FINAL"
 )
 
 

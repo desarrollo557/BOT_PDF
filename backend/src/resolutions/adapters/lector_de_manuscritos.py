@@ -93,8 +93,9 @@ PROPORCION_MINIMA_DE_UNA_HOJA = 0.9
 #: El ancho con que viaja la hoja al chat: legible y con pocos tokens de imagen.
 ANCHO_PARA_EL_CHAT = 1600
 #: Cuántas hojas de un lote se leen a la vez (``read_many``): cada una son dos
-#: o tres consultas, y el tope común de la IA reparte los turnos.
-HOJAS_A_LA_VEZ = 4
+#: o tres consultas, y el tope común de la IA reparte los turnos. 8 desde el
+#: 2026-11-30: con 4, el libro de actas 3714 leía 2,2 hojas por minuto.
+HOJAS_A_LA_VEZ = 8
 
 
 def _palabras(texto: str) -> list[str]:

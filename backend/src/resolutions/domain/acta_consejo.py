@@ -42,6 +42,35 @@ _CONSEJOS = (
 )
 ACTA_DE_FACULTAD = "ACTA DE CONSEJO DE FACULTAD"
 
+#: El órgano que dice el nombre de un libro de actas: «ACTAS DEL CONSEJO
+#: DIRECTIVO N° 11-23…», «ACTAS DE COMITÉ EDUCACION MEDICA 1970-1972», «ACTAS DE
+#: CALIFICACION DE OPOSICION 1926-1947» (carpeta 13 de Medicina, 2026-11-30).
+_ORGANO_DEL_LIBRO = re.compile(r"\bACTAS?\s+DEL?\s+((?:CONSEJO|COMITE|JUNTA|CALIFICACION)(?:\s+(?!N\b|NO\b)[A-Z]+)*)")
+
+
+def organo_del_libro(libro: str | None) -> str | None:
+    """El órgano del libro si no es un consejo de facultad: «CONSEJO DIRECTIVO», «COMITE DE EDUCACION MEDICA».
+
+    El operador, 2026-11-30: las actas de un órgano colegiado se nombran «con el
+    órgano que dice el libro», no todas «ACTA DE CONSEJO DE FACULTAD». ``None``
+    si el nombre no dice ninguno, o si dice uno que ya tiene su forma: el
+    consejo o el comité a secas -- «1ACTAS DE CONSEJO N°22 Y 23 2016», de
+    Odontología --, el de facultad, el académico y el superior.
+    """
+    plano = unicodedata.normalize("NFD", libro or "").encode("ascii", "ignore").decode().upper()
+    plano = re.sub(r"\.PDF\s*$", "", plano.strip())
+    hallado = _ORGANO_DEL_LIBRO.search(" ".join(re.sub(r"[^A-Z ]", " ", plano).split()))
+    if hallado is None:
+        return None
+    organo = hallado.group(1).strip()
+    if organo in ("CONSEJO", "COMITE", "JUNTA", "CALIFICACION") or organo.startswith(
+        ("CONSEJO DE FACULTAD", "CONSEJO ACADEMICO", "CONSEJO SUPERIOR")
+    ):
+        return None
+    if organo.startswith("COMITE ") and not organo.startswith("COMITE DE "):
+        organo = "COMITE DE " + organo[len("COMITE ") :]
+    return organo
+
 
 def serie_del_acta(acta: str) -> str:
     """«ACTA DE CONSEJO DE FACULTAD - ORDINARIA»: el consejo y la sesión, sin el número.
@@ -842,6 +871,14 @@ def numeros_del_nombre(nombre: str) -> set[int] | None:
         return None
     lista = re.search(r"\bACTAS\b.*?\b(\d{1,3}(?:\s*(?:-|,|\bY\b)\s*\d{1,3})+)\b", plano)
     if lista:
+        dos = re.fullmatch(r"(\d{1,3})\s*-\s*(\d{1,3})", lista.group(1).strip())
+        if dos and int(dos.group(1)) < int(dos.group(2)) <= NUMERO_DE_ACTA_MAXIMO:
+            # Dos números con un guion son el rango del libro: «ACTAS DEL CONSEJO
+            # DIRECTIVO N° 11-23-1960-1963» trae de la 11 a la 23, no la 11 y la
+            # 23, y «N°1-19 1945-1954» de la 1 a la 19. Leídos como dos actas, las
+            # demás se unían a la anterior como ajenas y el libro salía en pocos
+            # PDF (carpeta 13 de Medicina, 2026-11-30).
+            return set(range(int(dos.group(1)), int(dos.group(2)) + 1))
         numeros = {int(n) for n in re.findall(r"\d{1,3}", lista.group(1))}
         # Sin un año colado: «2-3-4-10-11-13 20» corta el «2018» del final.
         numeros = {n for n in numeros if 0 < n <= NUMERO_DE_ACTA_MAXIMO}

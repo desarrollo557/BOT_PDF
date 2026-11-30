@@ -98,7 +98,11 @@ class Settings:
     #: Cuántas llamadas a la IA de pago a la vez, sumando todos los documentos.
     #: Con varios documentos en paralelo cada uno pide las suyas, y el
     #: proveedor contesta 429 si se le pisa: este tope común marca el paso.
-    ia_a_la_vez: int = 8
+    #: 24 desde el 2026-11-30: con 8, la corrida entera de la carpeta 13 de
+    #: Medicina hacía unas 21 consultas por minuto y cada una esperaba turno,
+    #: mientras la cuenta de Mistral admite 4.000 por minuto y 4 millones de
+    #: tokens (cabeceras ``x-ratelimit-*``) y no dio ni un 429.
+    ia_a_la_vez: int = 24
 
     #: Cuántas veces más se intenta un documento cuyo fallo no dice nada del
     #: papel -- la red que se cayó, el proceso del pool que murió, un tiempo
@@ -293,7 +297,7 @@ class Settings:
             folder_documents=_int("RESOLUTIONS_FOLDER_DOCUMENTS", 0),
             verificar_a_la_vez=_int("RESOLUTIONS_VERIFICAR_A_LA_VEZ", 8),
             entregas_a_la_vez=_int("RESOLUTIONS_ENTREGAS_A_LA_VEZ", 4),
-            ia_a_la_vez=_int("RESOLUTIONS_IA_A_LA_VEZ", 8),
+            ia_a_la_vez=_int("RESOLUTIONS_IA_A_LA_VEZ", 24),
             queue_limit=_int("RESOLUTIONS_QUEUE_LIMIT", 10_000),
             reintentos=_int("RESOLUTIONS_REINTENTOS", 2),
             espera_de_reintento=_float("RESOLUTIONS_ESPERA_REINTENTO", 15.0),
