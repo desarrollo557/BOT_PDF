@@ -304,3 +304,35 @@ class TestSoloSeLlamaCuandoHayAlgoQueDecidir:
         report = use_case.execute(DOCUMENT, DESTINATION)
         assert [item.page_number for item in report.review_queue] == [1]
         assert "sin código de resolución" in report.review_queue[0].reason
+
+
+class TestLasPuntasDeCadaResolucion:
+    """La hoja que abre otra resolución tras el cierre de la anterior empieza otro PDF (2026-12-01).
+
+    El libro del Decano de Medicina (UPD3859716) pegaba la BIS, el número
+    destrozado y la 157 que volvía desde más adelante a una resolución ajena.
+    """
+
+    CIERRE = "Comuniquese y cumplase.\nDada en Cartagena, a 27 de septiembre de 1945.\nEl Decano.\nEl Secretario."
+
+    def test_la_bis_detras_de_las_firmas_va_en_su_pdf(self):
+        assembler = FakeAssembler()
+        use_case, _ = build(
+            [
+                FakePage(text=f"RESOLUCION No. 00410\n{BODY}\n{self.CIERRE}"),
+                FakePage(text=f"RESOLUCION No. 00410 BIS\n{BODY}\n{self.CIERRE}"),
+            ],
+            assembler=assembler,
+        )
+        report = use_case.execute(DOCUMENT, DESTINATION)
+        assert [paginas for _, paginas in assembler.written] == [[1], [2]]
+        assert any("abre otra resolución" in item.reason for item in report.review_queue if item.page_number == 2)
+
+    def test_la_hoja_que_sigue_sin_cierre_delante_no_se_parte(self):
+        assembler = FakeAssembler()
+        use_case, _ = build(
+            [FakePage(text=f"RESOLUCION No. 00410\n{BODY}"), FakePage(text=f"RESOLUCION No. 00410\n{BODY}")],
+            assembler=assembler,
+        )
+        use_case.execute(DOCUMENT, DESTINATION)
+        assert [paginas for _, paginas in assembler.written] == [[1, 2]]

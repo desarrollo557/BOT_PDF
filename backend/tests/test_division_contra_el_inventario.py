@@ -203,3 +203,73 @@ class TestElNumeroDeLaResolucionManuscrita:
 
     def test_una_palabra_tras_la_particula_no_es_un_numero(self) -> None:
         assert extract_candidates("Resolución 8º de la Rectoría\nPor la cual ...") == []
+
+
+CIERRA = "... y en constancia se firma.\nComuniquese y cumplase.\nEl Decano.\nEl Secretario."
+ABRE_RESOLUCION = "1141V\n# Resolucion #156.\nPor la cual se nombra una comision\nEl Decano de la Facultad ..."
+SIGUE_SIN_CERRAR = "Considerando: que el alumno solicito la matricula en el curso de\nanatomia y que el consejo"
+ABRE_ACTA = "# Octa 1st (De Febro 22/61)\nEn la ciudad de Cartagena a los 22 dias del mes de febrero se reunieron"
+
+
+class TestLasPuntasDelDocumento:
+    """La primera hoja abre, la última cierra: donde una cierra y la siguiente abre, empieza otro (2026-12-01)."""
+
+    def test_el_cierre_y_la_apertura(self) -> None:
+        from resolutions.domain.puntas_del_documento import (
+            abre_un_acta,
+            abre_una_resolucion,
+            cierra_su_documento,
+        )
+
+        assert cierra_su_documento(CIERRA)
+        assert not cierra_su_documento(SIGUE_SIN_CERRAR)
+        assert abre_una_resolucion(ABRE_RESOLUCION)
+        assert not abre_una_resolucion("que segun la Resolucion No. 45 de la Rectoria se dispuso")
+        assert abre_un_acta(ABRE_ACTA)
+        assert not abre_un_acta("1. Lectura y aprobacion del Acta de la sesion anterior")
+
+    def test_se_parte_donde_una_cierra_y_la_otra_abre(self) -> None:
+        from resolutions.domain.puntas_del_documento import (
+            abre_una_resolucion,
+            tramos_por_las_puntas,
+        )
+
+        textos = {1: ABRE_RESOLUCION + "\n" + CIERRA, 2: ABRE_RESOLUCION + "\n" + CIERRA, 3: SIGUE_SIN_CERRAR}
+        tramos = tramos_por_las_puntas([1, 2, 3], textos.__getitem__, abre_una_resolucion)
+        assert tramos == [[1], [2, 3]]
+
+    def test_la_que_vuelve_detras_de_un_cierre_es_otra(self) -> None:
+        from resolutions.domain.puntas_del_documento import (
+            abre_una_resolucion,
+            tramos_por_las_puntas,
+        )
+
+        textos = {1: ABRE_RESOLUCION, 2: CIERRA, 3: ABRE_RESOLUCION + "\n" + CIERRA, 4: ABRE_RESOLUCION}
+        assert tramos_por_las_puntas([1, 2, 4], textos.__getitem__, abre_una_resolucion) == [[1, 2], [4]]
+
+    def test_la_que_vuelve_sin_cierre_delante_se_queda(self) -> None:
+        from resolutions.domain.puntas_del_documento import (
+            abre_una_resolucion,
+            tramos_por_las_puntas,
+        )
+
+        textos = {1: ABRE_RESOLUCION, 2: SIGUE_SIN_CERRAR, 3: SIGUE_SIN_CERRAR, 4: ABRE_RESOLUCION}
+        assert tramos_por_las_puntas([1, 2, 4], textos.__getitem__, abre_una_resolucion) == [[1, 2, 4]]
+
+    def test_la_copia_que_va_dentro_no_se_parte(self) -> None:
+        from resolutions.domain.puntas_del_documento import (
+            abre_una_resolucion,
+            tramos_por_las_puntas,
+        )
+
+        textos = {1: ABRE_RESOLUCION + "\n" + CIERRA, 2: ABRE_RESOLUCION}
+        assert tramos_por_las_puntas([1, 2], textos.__getitem__, abre_una_resolucion, no_abren={2}) == [[1, 2]]
+
+    def test_el_acta_pegada_se_separa_y_el_anexo_de_otro_organo_no(self) -> None:
+        from resolutions.application.acta_consejo import _partido_por_las_puntas
+
+        acta = "# Acta N° 5 = (De Marzo 3/61)\nEn la ciudad de Cartagena se reunio el Consejo Directivo ...\n" + CIERRA
+        de_un_comite = "ACTA No. 7 COMITE DE CURRICULO\nse reunio el comite ... \n" + CIERRA
+        paginas = [acta, ABRE_ACTA + "\n" + CIERRA, de_un_comite]
+        reparto = _partido_por_las_puntas(ActasDelPdf(tramos=(TramoDeActa(1, 3),)), paginas)
+        assert [(t.desde, t.hasta) for t in reparto.tramos] == [(1, 1), (2, 3)]

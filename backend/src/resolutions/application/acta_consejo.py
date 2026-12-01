@@ -59,6 +59,7 @@ from ..domain.acta_consejo import (
     acta_del_nombre,
     actas_del_pdf,
     depurar_resumen,
+    encabezados_de_acta,
     fechas_fuera_de_lugar,
     foliacion_por_pagina,
     folio_de_la_pagina,
@@ -69,6 +70,7 @@ from ..domain.acta_consejo import (
     numeros_del_nombre,
     numeros_escritos,
     organo_del_libro,
+    organo_dominante,
     renglones_repetidos,
     serie_del_acta,
     sin_actas_ajenas_al_nombre,
@@ -191,6 +193,7 @@ from ..domain.piezas_de_acta import (
     piezas_de_la_sesion,
     resumen_de_piezas,
 )
+from ..domain.puntas_del_documento import abre_un_acta, tramos_por_las_puntas
 from ..domain.razonamiento import (
     corregir_anio,
     igual_a_los_lados,
@@ -360,6 +363,46 @@ def _franja_del_graduado(trozos, ancho: float, alto: float) -> Band:
     abajo = [t.y1 for t in trozos if "ciudadan" in t.texto.lower()]
     hasta = (max(abajo) + 12) / alto if abajo and alto else FRANJA_POR_DEFECTO
     return Band(0.0, 0.0, 1.0, min(1.0, hasta + 0.02))
+
+def _partido_por_las_puntas(reparto: ActasDelPdf, paginas: Sequence[str]) -> ActasDelPdf:
+    """Cada acta partida donde otra empieza: la hoja que cierra y la siguiente que abre un acta (2026-12-01).
+
+    La red de abajo de las reglas de apertura: un acta que el bot pegó a la
+    anterior porque su encabezado no se leyó -- «Octa 1st», el formulario
+    revuelto, la letra de 1913 -- tiene igual sus puntas: la de delante cierra
+    con «Para constancia firman» o las firmas, y ella abre con «Acta Nº» o «En
+    la ciudad de Cartagena, a los…». Sólo abre un acta: la resolución, la carta
+    o la lista que el libro trae cosidas no se parten aquí, y tampoco el acta
+    de otro órgano, que es un anexo (``organo_dominante``). Ni la ceremonia ni
+    el acta del libro colectivo, que tiene sus páginas contadas.
+    """
+    encabezados = encabezados_de_acta(paginas)
+    dominante = organo_dominante(encabezados)
+    de_otro_organo = {
+        e.pagina for e in encabezados if e.organo is not None and dominante is not None and e.organo != dominante
+    }
+    tramos: list[TramoDeActa] = []
+    partido = False
+    for tramo in reparto.tramos:
+        if tramo.ceremonia or tramo.paginas_del_pdf:
+            tramos.append(tramo)
+            continue
+        partes = tramos_por_las_puntas(
+            list(range(tramo.desde, tramo.hasta + 1)),
+            lambda pagina: paginas[pagina - 1],
+            abre_un_acta,
+            no_abren=de_otro_organo,
+        )
+        if len(partes) <= 1:
+            tramos.append(tramo)
+            continue
+        partido = True
+        logger.info(
+            "por sus puntas, el acta de las páginas %s-%s son %s actas", tramo.desde, tramo.hasta, len(partes)
+        )
+        tramos.extend(replace(tramo, desde=parte[0], hasta=parte[-1], hojas=None) for parte in partes)
+    return replace(reparto, tramos=tuple(tramos)) if partido else reparto
+
 
 #: Hasta qué año los libros de grado son formularios impresos con los datos a
 #: mano: el nombre, la fecha, el examen (Medicina 1946-1975, UPD3859684,
@@ -1258,6 +1301,10 @@ class InventariarActa:
         del_nombre = numeros_del_nombre(document_name) if self._perfil.respeta_el_nombre else None
         if del_nombre and reparto.es_libro:
             reparto = sin_actas_ajenas_al_nombre(reparto, paginas, del_nombre)
+        if not any(del_libro):
+            # Las puntas de cada acta (2026-12-01): la hoja que cierra y la que
+            # abre otra. El libro colectivo no: sus tramos van con su lista.
+            reparto = _partido_por_las_puntas(reparto, paginas)
         if foliadas is None:
             # La fuente no sabe medir tinta: se dan por foliadas todas, que es
             # lo normal en estas actas -- cada hoja lleva su número -- y la

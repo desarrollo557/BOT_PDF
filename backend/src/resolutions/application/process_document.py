@@ -9,6 +9,7 @@ from ..domain.conciliacion import Huella
 from ..domain.fechas import fecha_de_expedicion
 from ..domain.grouping import GroupingEngine, GroupingResult
 from ..domain.page import PageClassification
+from ..domain.puntas_del_documento import abre_una_resolucion, tramos_por_las_puntas
 from ..domain.serie_del_legajo import (
     completar_por_la_serie,
     fechas_con_el_anio_de_la_serie,
@@ -130,6 +131,52 @@ class ProcessingReport:
         }
 
 
+def _partido_por_las_puntas(
+    result: GroupingResult, textos: dict[int, str], soportes: set[int]
+) -> tuple[GroupingResult, dict[int, str]]:
+    """Cada resolución partida donde otra empieza: la hoja que cierra y la que abre (2026-12-01).
+
+    El agrupador junta las hojas por el número leído, también las que vuelven
+    desde más adelante: en el libro del Decano de Medicina (UPD3859716) la 157
+    leída en la hoja 317 se llevaba la 322, que es otra resolución, y las BIS
+    («Resolución N 10 (BIS)») y los números destrozados («16:137») se pegaban a
+    la anterior. Lo que el pipeline ya sabe que no abre -- la copia de otra
+    resolución que va dentro de la que la trae (``soportes``) -- no se parte.
+    Cada hoja que abre así va a Revisión con su motivo: su número es el de la
+    lectura, y puede no ser el suyo.
+    """
+    grupos = []
+    partidas: dict[int, str] = {}
+    for grupo in result.groups:
+        tramos = tramos_por_las_puntas(
+            grupo.page_numbers, lambda pagina: textos.get(pagina, ""), abre_una_resolucion, no_abren=soportes
+        )
+        if len(tramos) <= 1:
+            grupos.append(grupo)
+            continue
+        for indice, tramo in enumerate(tramos):
+            en_el_tramo = set(tramo)
+            if indice:
+                partidas[tramo[0]] = (
+                    f"abre otra resolución tras el cierre de la anterior; se leyó con el número {grupo.code.value}: "
+                    "revise su número en el papel"
+                )
+            grupos.append(
+                replace(
+                    grupo,
+                    page_numbers=tramo,
+                    title=grupo.title if indice == 0 else None,
+                    compartidas=tuple(p for p in grupo.compartidas if p in en_el_tramo),
+                    contadas_en_otra=tuple(p for p in grupo.contadas_en_otra if p in en_el_tramo),
+                    orden=None,
+                )
+            )
+    if not partidas:
+        return result, {}
+    grupos.sort(key=lambda grupo: min(grupo.page_numbers))
+    return replace(result, groups=grupos), partidas
+
+
 class ProcessDocument:
     """Read a PDF, decide who owns every page, and write one file per resolution."""
 
@@ -184,6 +231,13 @@ class ProcessDocument:
 
             self._report(ProgressEvent(stage=Stage.GROUPING, page_count=source.page_count))
             result = self._grouping.group(classifications)
+            # Las puntas de cada resolución (2026-12-01): donde una hoja cierra y
+            # la siguiente abre otra resolución, ahí empieza otra, aunque su
+            # número no se leyera, se repita o el OCR lo destrozara.
+            from . import lo_leido
+
+            leidas = {p: lo_leido.texto_de_la_hoja(source, p) for p in range(1, source.page_count + 1)}
+            result, por_las_puntas = _partido_por_las_puntas(result, leidas, set(stats.soportes))
             result = self._describir_el_legajo(result, source)
 
             # Última oportunidad de parar antes de escribir: a partir de aquí
@@ -222,14 +276,15 @@ class ProcessDocument:
                 assembler=self._assembler,
                 texto_de=source.text_of,
                 en_revision=[item.page_number for item in en_revision]
-                + [p for p, _ in (revision.en_revision if revision else ())],
+                + [p for p, _ in (revision.en_revision if revision else ())]
+                + list(por_las_puntas),
                 estadisticas=self._describe(stats),
                 huellas=self._huellas,
             )
             assembly = entregado.assembly
             review_queue = self._build_review_queue(
                 classifications, result, stats, assembly.unwritable_pages
-            )
+            ) + [ReviewItem(page_number=pagina, reason=motivo) for pagina, motivo in sorted(por_las_puntas.items())]
 
             # Dejar el resultado donde tiene que quedar. Corre después de que la
             # barra de páginas llegó al 100 % y tarda lo suyo, así que sin
