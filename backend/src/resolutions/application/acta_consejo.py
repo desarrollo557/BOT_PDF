@@ -4016,12 +4016,53 @@ def _banda_de_la_cedula(trozos, ancho: float, alto: float) -> Band | None:
     )
 
 
+#: Cuánto sube la letra a mano por encima del renglón impreso de «Alumno», y
+#: cuánto baja, en alturas de ese renglón.
+SOBRE_EL_RENGLON_DEL_ALUMNO = 2.0
+BAJO_EL_RENGLON_DEL_ALUMNO = 1.0
+#: Si el rótulo cierra su renglón -- pasa de esta fracción del ancho --, el
+#: nombre va en el renglón de debajo, de margen a margen: los preparatorios de
+#: 1951-1954 (UPD3859702). La franja es entonces el ancho entero y estos
+#: renglones más abajo.
+ROTULO_AL_FINAL_DEL_RENGLON = 0.6
+BAJO_EL_ROTULO_AL_FINAL = 3.5
+
+
+def _banda_del_alumno(trozos, ancho: float, alto: float) -> Band | None:
+    """El renglón de «del Alumno …» del formulario de 1946-1975, desde el rótulo hasta el borde derecho.
+
+    El nombre va a mano a la derecha de la palabra impresa «Alumno», que la
+    capa del escáner trae con su caja: el renglón recortado y ampliado se lee
+    mejor que la hoja entera (el operador, 2026-12-01: «al lado de la palabra
+    alumno siempre va el nombre del alumno»). El primero de la hoja: el de más
+    abajo es «examinaron al alumno en la mencionada Tesis».
+    """
+    # «Alumno__»: la raya del formulario pegada al rótulo (UPD3859700 pág. 11).
+    rotulos = [t for t in trozos if re.fullmatch(r"[\W_]*alumn[oa][\W_]*", t.texto, re.IGNORECASE)]
+    if not rotulos or not alto or not ancho:
+        return None
+    rotulo = min(rotulos, key=lambda t: t.y0)
+    renglon = max(rotulo.y1 - rotulo.y0, 1.0)
+    al_final = rotulo.x0 / ancho > ROTULO_AL_FINAL_DEL_RENGLON
+    return Band(
+        0.0 if al_final else max(0.0, (rotulo.x0 - 4) / ancho),
+        max(0.0, (rotulo.y0 - SOBRE_EL_RENGLON_DEL_ALUMNO * renglon) / alto),
+        1.0,
+        min(1.0, (rotulo.y1 + (BAJO_EL_ROTULO_AL_FINAL if al_final else BAJO_EL_RENGLON_DEL_ALUMNO) * renglon) / alto),
+    )
+
+
 def _banda_del_nombre(trozos, ancho: float, alto: float) -> Band | None:
-    """La franja del nombre en la hoja: del renglón de «al estudiante» al de «portador»."""
+    """La franja del nombre en la hoja: del renglón de «al estudiante» al de «portador».
+
+    Sin ellos, el renglón de «del Alumno» del formulario antiguo (``_banda_del_alumno``):
+    sin franja, la relectura y la IA no miraban el nombre de esas actas, y
+    salían «ACTA No. 13» (UPD3859700, 2026-12-01).
+    """
     arriba = [t.y0 for t in trozos if re.search(r"estudiante|profesional", t.texto, re.IGNORECASE)]
     abajo = [t.y1 for t in trozos if "portador" in t.texto.lower()]
     if not arriba or not abajo or not alto:
-        return None
+        return _banda_del_alumno(trozos, ancho, alto)
     desde, hasta = min(arriba), max(abajo)
     if hasta <= desde:
         return None

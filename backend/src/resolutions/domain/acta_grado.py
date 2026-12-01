@@ -736,6 +736,44 @@ def _cabeza_del_semestre(cabeza: str) -> str | None:
     return f"{titulo} - {cola}" if cola else titulo
 
 
+#: El acta colectiva del Consejo Directivo que gradúa a una promoción, con su
+#: cabeza impresa: «COPIA DE ACTA DE GRADO - Promoción - 1.973.- Graduación -
+#: Enero 25/74.- Ceremonia - Privado.-» (UPD3859700, 1975). Su lista numerada de
+#: graduados la hacía pasar por «LISTA DE ALUMNOS»; el operador, 2026-12-01:
+#: «le pudiste colocar el encabezado».
+#: Con lo que la capa del escáner hace de ella: «COPIA DE ACTA DE GR/VDO -
+#: PROMOCION' - /'; . ' GRADUACION ENE RO*1.25/74» (pág. 113, sin el año de la
+#: promoción), «ACTA DO GRADO,- PROMOCION - 1.974» (pág. 120).
+_ACTA_DE_LA_PROMOCION = re.compile(
+    r"\b(?P<copia>COPIA\s+DE(?:L)?\s+)?ACTA\s+D[EO]\s+GR\W?\w{0,3}DO\W{0,6}PROMOCI\w{0,3}N"
+    r"(?:\W{0,6}(?P<anio>1\W?9\d\d|20\d\d))?"
+)
+_GRADUACION = re.compile(
+    r"\bGRADUACI\w{0,3}N\W{0,6}(?P<mes>[A-Z]{3,10}(?:\s[A-Z]{1,6})?)\W{0,3}(?:\d\W)?\s*(?P<dia>\d{1,2})\s*(?:/|DE)\s*(?P<anio>\d{2,4})"
+)
+
+
+def acta_de_la_promocion(cabeza: str) -> str | None:
+    """«COPIA DE ACTA DE GRADO - PROMOCION 1973 - GRADUACION 25-01-1974», de la cabeza de la hoja; ``None`` si no lo es.
+
+    Lo que no se lee no entra: sin el año de la promoción, «COPIA DE ACTA DE
+    GRADO - GRADUACION 25-01-1974».
+    """
+    hallada = _ACTA_DE_LA_PROMOCION.search(cabeza)
+    if hallada is None:
+        return None
+    titulo = f"{'COPIA DE ' if hallada.group('copia') else ''}ACTA DE GRADO"
+    if hallada.group("anio"):
+        titulo += f" - PROMOCION {re.sub(r'\D', '', hallada.group('anio'))}"
+    if (graduacion := _GRADUACION.search(cabeza, hallada.end())) and (
+        mes := _mes(graduacion.group("mes").replace(" ", ""))
+    ):
+        anio = graduacion.group("anio")
+        anio = f"{1900 + int(anio) if int(anio) >= 30 else 2000 + int(anio)}" if len(anio) == 2 else anio
+        titulo += f" - GRADUACION {int(graduacion.group('dia')):02d}-{mes:02d}-{anio}"
+    return titulo
+
+
 def titulo_de_la_lista(texto: str) -> str | None:
     """El título impreso de una lista de alumnos, normalizado; ``None`` si la hoja no dice ser una.
 
@@ -750,6 +788,8 @@ def titulo_de_la_lista(texto: str) -> str | None:
     """
     plano = _plano(texto)
     cabeza = plano[:LETRAS_DE_LA_CABEZA_DE_LA_LISTA]
+    if copia := acta_de_la_promocion(cabeza):
+        return copia
     if promocion := _PROMOCION.search(cabeza):
         mes = _mes(promocion.group("mes"))
         anio = re.sub(r"\D", "", promocion.group("anio"))

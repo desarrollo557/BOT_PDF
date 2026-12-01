@@ -33,10 +33,20 @@ from dataclasses import dataclass
 #: Lo que el formulario dice antes del nombre: «al estudiante», «al
 #: profesional», «a la señorita». El OCR los estropea -- «atediante»,
 #: «EStUdiante» --, así que se reconocen por parecido.
-_ANTES_DEL_NOMBRE = ("ESTUDIANTE", "PROFESIONAL", "EGRESADO", "EGRESADA")
+#: «… examen final de Grado del Alumno JULIO PEREZ GOMEZ / Presidió el
+#: acto…»: el formulario de Medicina de 1946-1975, con el nombre a mano al lado
+#: de «Alumno» (lo señaló el operador el 2026-12-01; UPD3859700, UPD3859684).
+_ANTES_DEL_NOMBRE = ("ESTUDIANTE", "PROFESIONAL", "EGRESADO", "EGRESADA", "ALUMNO", "ALUMNA")
 _TRATAMIENTOS = {"SENOR", "SENORA", "SENORITA", "SRITA", "SRTA"}
 #: Y lo que va después: «portador de la cédula», «con cédula», «identificado».
-_DESPUES_DEL_NOMBRE = ("PORTADOR", "PORTADORA", "IDENTIFICADO", "IDENTIFICADA", "EXPEDIDA")
+_DESPUES_DEL_NOMBRE = (
+    "PORTADOR", "PORTADORA", "IDENTIFICADO", "IDENTIFICADA", "EXPEDIDA",
+    # «Presidió el acto», «El Jurado Examinador»: lo que sigue al alumno.
+    "PRESIDIO", "JURADO",
+)
+#: El renglón recortado que acaba en el nombre no trae lo de después: si tras
+#: el rótulo quedan a lo sumo estas palabras, el final del texto cierra la zona.
+PALABRAS_DE_UN_RENGLON = 6
 PARECIDO_DEL_ROTULO = 0.72
 #: Cuántas palabras, como mucho, hay entre los dos rótulos: dos renglones.
 PALABRAS_DE_LA_ZONA = 16
@@ -273,6 +283,8 @@ def zona_del_nombre(
             if "ORTADOR" in siguiente:
                 fin = indice
                 break
+        if fin is None and 0 < len(claves) - inicio - 1 <= PALABRAS_DE_UN_RENGLON:
+            fin = len(claves)
         if fin is None:
             continue
         palabras = _sin_conectores_sueltos(

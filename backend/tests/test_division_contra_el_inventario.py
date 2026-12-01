@@ -414,3 +414,67 @@ class TestLaHojaCompartidaQueAbreLaSiguiente:
             ("067", [3], ()),
         ]
         assert partidas == {}
+
+
+class TestElNombreAlLadoDeAlumno:
+    """El formulario de Medicina de 1946-1975: el nombre a mano va al lado de «Alumno» (el operador, 2026-12-01)."""
+
+    @pytest.mark.parametrize(
+        ("texto", "nombre"),
+        [
+            ("con el fin de practicar el examen final de Grado del Alumno Julio Perez Gomez\nPresidio el acto el senor Decano", "JULIO PEREZ GOMEZ"),
+            ("examen preparatorio de grado del Alumno\nMaria Luisa Torres de Leon\nEl Jurado Examinador quedo integrado", "MARIA LUISA TORRES DE LEON"),
+            ("Alumno Pedro Rivas Mendoza", "PEDRO RIVAS MENDOZA"),
+        ],
+    )
+    def test_la_zona_del_nombre(self, texto: str, nombre: str) -> None:
+        from resolutions.domain.nombres import zona_del_nombre
+
+        assert zona_del_nombre(texto) == nombre
+
+    def test_el_alumno_del_cuerpo_no_es_un_nombre(self) -> None:
+        from resolutions.domain.nombres import zona_del_nombre
+
+        assert zona_del_nombre("examinaron al alumno en la mencionada Tesis de acuerdo con las disposiciones reglamentarias") is None
+
+    @staticmethod
+    def _trozo(texto, x0, y0, x1, y1):
+        from resolutions.domain.formulario import Trozo
+
+        return Trozo(texto, x0, y0, x1, y1, "Times")
+
+    def test_la_franja_va_del_rotulo_al_borde_en_su_renglon(self) -> None:
+        from resolutions.application.acta_consejo import _banda_del_nombre
+
+        trozos = [self._trozo("Alumno__", 296, 388, 341, 399), self._trozo("alumno", 228, 545, 260, 556)]
+        banda = _banda_del_nombre(trozos, 658, 954)
+        assert banda is not None and banda.x0 > 0.4 and banda.x1 == 1.0
+        assert banda.y0 < 388 / 954 < 399 / 954 < banda.y1 < 545 / 954
+
+    def test_el_rotulo_al_final_del_renglon_lleva_el_de_abajo(self) -> None:
+        from resolutions.application.acta_consejo import _banda_del_nombre
+
+        banda = _banda_del_nombre([self._trozo("Alumno", 520, 250, 560, 262)], 655, 957)
+        assert banda is not None and banda.x0 == 0.0 and banda.y1 > (262 + 30) / 957
+
+
+class TestElEncabezadoDeLaCopiaDeActa:
+    """«COPIA DE ACTA DE GRADO - Promoción 1973» se llamaba «LISTA DE ALUMNOS» por su lista de graduados (2026-12-01)."""
+
+    @pytest.mark.parametrize(
+        ("cabeza", "titulo"),
+        [
+            ("COPIA DE ACTA DE GRADO - PROMOCION - 1.973.- GRADUACION - ENERO 25/74.- CEREMONIA", "COPIA DE ACTA DE GRADO - PROMOCION 1973 - GRADUACION 25-01-1974"),
+            ("COPIA DE ACTA DE GR/VDO - PROMOCION' - /'; . ' GRADUACION ENE RO*1.25/74 CEREMONIA", "COPIA DE ACTA DE GRADO - GRADUACION 25-01-1974"),
+            ("ACTA DO GRADO,- PROMOCION - 1.974 - PAG. NE 2", "ACTA DE GRADO - PROMOCION 1974"),
+        ],
+    )
+    def test_el_titulo(self, cabeza: str, titulo: str) -> None:
+        from resolutions.domain.acta_grado import acta_de_la_promocion
+
+        assert acta_de_la_promocion(cabeza) == titulo
+
+    def test_la_lista_de_un_semestre_sigue_igual(self) -> None:
+        from resolutions.domain.acta_grado import acta_de_la_promocion
+
+        assert acta_de_la_promocion("LISTA DE ALUMNOS IX SEMESTRE DE ODONTOLOGIA 1 PERIODO 1984") is None
