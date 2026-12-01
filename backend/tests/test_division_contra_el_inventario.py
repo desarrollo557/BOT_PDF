@@ -514,3 +514,19 @@ class TestElNombreTrasElAlumnoEnLaFrase:
             "archivo": "UPD0000004 ACTAS DE GRADO 1961-1975.pdf",
         }
         assert "21-05-1974" not in nombre_de_lo_que_no_es_un_graduado(fila)
+
+
+class TestElNombreTrasElTratamiento:
+    """Sin «alumno»: «… que presentará el Sr. NOMBRE. Las materias…» es el nombre (el operador, 2026-12-01)."""
+
+    def test_el_senor_que_presenta_el_examen(self) -> None:
+        from resolutions.domain.nombres import zona_del_nombre
+
+        texto = "el cuarto preparatorio de Grado que presentara el Sr. Pedro Ma Lopez de Rivas\nLas materias de examen fueron"
+        assert zona_del_nombre(texto) == "PEDRO MA LOPEZ DE RIVAS"
+
+    def test_el_senor_decano_no_es_un_nombre(self) -> None:
+        from resolutions.domain.nombres import zona_del_nombre
+
+        assert zona_del_nombre("Presidio el acto el senor Decano y estuvieron presentes") is None
+        assert zona_del_nombre("fue llamado a examen el Sr. Rivas y este contesto por el tiempo reglamentario") is None

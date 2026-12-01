@@ -37,7 +37,10 @@ from dataclasses import dataclass
 #: acto…»: el formulario de Medicina de 1946-1975, con el nombre a mano al lado
 #: de «Alumno» (lo señaló el operador el 2026-12-01; UPD3859700, UPD3859684).
 _ANTES_DEL_NOMBRE = ("ESTUDIANTE", "PROFESIONAL", "EGRESADO", "EGRESADA", "ALUMNO", "ALUMNA")
-_TRATAMIENTOS = {"SENOR", "SENORA", "SENORITA", "SRITA", "SRTA"}
+#: «… el cuarto preparatorio de Grado que presentará el Sr. NOMBRE APELLIDO. Las
+#: materias…»: sin «alumno», el tratamiento dice que sigue el nombre
+#: (UPD3859683, el operador, 2026-12-01: «por razonamiento es el nombre»).
+_TRATAMIENTOS = {"SENOR", "SENORA", "SENORITA", "SRITA", "SRTA", "SR", "SRA"}
 #: Y lo que va después: «portador de la cédula», «con cédula», «identificado».
 _DESPUES_DEL_NOMBRE = (
     "PORTADOR", "PORTADORA", "IDENTIFICADO", "IDENTIFICADA", "EXPEDIDA",
@@ -124,7 +127,7 @@ _PARECIDO_EXIGIDO = {"PROFESIONAL": 0.9, "ALUMNO": 0.95, "ALUMNA": 0.95}
 #: PEREZ, quien finalizó…», «del alumno ANTONIO RIVAS B. Las materias…».
 _TRAS_EL_ALUMNO = frozenset(
     # Sin «Y»: «DE LA HOZ Y MORA» es un apellido.
-    {"QUIEN", "QUE", "LAS", "LOS", "CON", "PARA", "EN", "FUE", "SE", "HA", "EL", "LA", "AL", "A", "LE"}
+    {"QUIEN", "QUE", "LAS", "LOS", "CON", "PARA", "EN", "FUE", "SE", "HA", "EL", "LA", "AL", "A", "LE", "POR", "ESTE", "ESTA"}
 )
 
 
@@ -268,6 +271,11 @@ def _sin_trozos(palabras: list[str]) -> list[str]:
 
 #: Cuántas palabras, como mucho, tiene el nombre que sigue a «alumno».
 PALABRAS_DEL_ALUMNO = 7
+#: Lo que sigue a «señor» y no es un nombre: un cargo.
+_CARGOS = frozenset(
+    {"DECANO", "DECANA", "PRESIDENTE", "SECRETARIO", "SECRETARIA", "RECTOR", "VICERRECTOR", "VOCAL",
+     "DIRECTOR", "DIRECTORA", "PROFESOR", "PROFESORA", "MINISTRO", "GOBERNADOR", "ALCALDE", "JEFE"}
+)
 
 
 def _fin_tras_el_alumno(tokens: Sequence[str], claves: Sequence[str], inicio: int) -> int | None:
@@ -280,6 +288,8 @@ def _fin_tras_el_alumno(tokens: Sequence[str], claves: Sequence[str], inicio: in
     de después. «De la», como en «DE LA HOZ», es del nombre. ``None`` si tras
     «alumno» no viene ningún nombre: «examinaron al alumno en la mencionada…».
     """
+    if inicio + 1 < len(claves) and re.sub(r"[^A-Z]", "", claves[inicio + 1]) in _CARGOS:
+        return None  # «el señor Decano», «el Sr. Presidente»: un cargo, no un nombre
     fin = inicio + 1
     while fin < len(tokens) and fin - inicio - 1 < PALABRAS_DEL_ALUMNO:
         limpia = re.sub(r"[^A-Z]", "", claves[fin])
@@ -312,7 +322,7 @@ def zona_del_nombre(
         if not (_es_rotulo(limpia, _ANTES_DEL_NOMBRE) or limpia in _TRATAMIENTOS):
             continue
         fin = None
-        if limpia in ("ALUMNO", "ALUMNA"):
+        if limpia in ("ALUMNO", "ALUMNA") or limpia in _TRATAMIENTOS:
             fin = _fin_tras_el_alumno(tokens, claves, inicio)
             if fin is None:
                 continue  # «al alumno en la mencionada Tesis»: no lo sigue un nombre
