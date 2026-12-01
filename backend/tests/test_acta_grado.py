@@ -1417,3 +1417,73 @@ class TestElFuidDeLosExamenes:
         )
         assert fila.asunto == "MARTHA LUCIA HERRERA - ENFERMERA"
         assert (fila.consecutivo_inicial, fila.consecutivo_final) == ("01/05", "123456")
+
+
+class TestLaIaLeeLaFranjaDelFormularioAntiguo:
+    """El formulario impreso con los datos a mano: la IA lee la franja del graduado, una consulta (2026-12-01).
+
+    3702 releía cada hoja entera con las tres lecturas del lector de manuscritos
+    para sacar el nombre y la fecha, a unos 2,5 minutos por hoja.
+    """
+
+    FORMULARIO = (
+        "REPUBLICA DE COLOMBIA\nUNIVERSIDAD DE CARTAGENA\nEn la ciudad de Cartagena, a los ____ dias del mes de ____ "
+        "de 19__ se constituyo en el Paraninfo de la Universidad de Cartagena, el Consejo Examinador integrado "
+        "por los Profesores ____ quien la preside, con el fin de practicar el examen final de Grado del Alumno ____"
+    )
+
+    class _Fuente:
+        def __init__(self, paginas):
+            from test_acta_consejo import Fuente
+
+            self._fuente = Fuente(paginas, foliadas=range(1, len(paginas) + 1))
+            self.bandas = []
+
+        def __getattr__(self, nombre):
+            return getattr(self._fuente, nombre)
+
+        def render(self, numero, band=None, dpi=200, **_):
+            self.bandas.append(band)
+            return self._fuente.render(numero, band, dpi)
+
+        def trozos_of(self, numero):
+            from resolutions.domain.formulario import Trozo
+
+            return [Trozo("del Alumno", 50.0, 300.0, 200.0, 320.0, "Times")]
+
+        def size_of(self, numero):
+            return (650.0, 1050.0)
+
+    class _Pago:
+        def __init__(self):
+            self.hojas, self.franjas = 0, 0
+
+        def read(self, imagen):
+            from resolutions.application.ports import OcrResult
+
+            self.hojas += 1
+            return OcrResult(text="")
+
+        def read_franja(self, imagen):
+            from resolutions.application.ports import OcrResult
+
+            self.franjas += 1
+            return OcrResult(text="")
+
+    def _leer(self, nombre_del_libro, hoja):
+        from resolutions.application.acta_consejo import InventariarActa
+
+        fuente, pago = self._Fuente([hoja]), self._Pago()
+        InventariarActa(ocr=Ocr(hoja), perfil=GRADO, relector_de_pago=pago).execute(
+            fuente, document_name=nombre_del_libro
+        )
+        return fuente, pago
+
+    def test_el_libro_antiguo_manda_la_franja(self):
+        fuente, pago = self._leer("UPD0000001 ACTAS DE GRADO 1946-1953.pdf", self.FORMULARIO)
+        assert pago.franjas >= 1 and pago.hojas == 0
+        assert any(banda is not None and banda.y1 < 1.0 for banda in fuente.bandas)
+
+    def test_el_libro_moderno_lee_la_hoja_entera(self):
+        _fuente, pago = self._leer("UPD0000002 ACTAS DE GRADO 1990-1994.pdf", MODERNA_COMPLETA)
+        assert pago.hojas >= 1 and pago.franjas == 0

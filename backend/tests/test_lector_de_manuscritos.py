@@ -133,6 +133,13 @@ class TestLasTresLecturasDeLaHoja:
         assert lector.read(self.FRANJA).text == "135 70/1"
         assert self.paleografo.pedidos == [] and self.conciliador.pedidos == []
 
+    def test_la_franja_de_un_formulario_de_oficio_solo_con_el_ocr(self):
+        """En oficio la franja del graduado es más alta que ancha; ``read_franja`` no la toma por hoja (2026-12-01)."""
+        lector = self.lector("se constituyo ... del Alumno Juan Perez Gomez", "no debería preguntarse")
+        assert lector.read_franja(self.HOJA).text == "se constituyo ... del Alumno Juan Perez Gomez"
+        assert self.paleografo.pedidos == [] and self.conciliador.pedidos == []
+        assert self.ocr.llamadas == 1
+
     def test_si_las_dos_lecturas_coinciden_no_se_paga_la_conciliacion(self):
         lector = self.lector("Acta Nº 1. En Cartagena, a los 21 días", "Acta Nº 1 En Cartagena a los 21 días")
         assert lector.read(self.HOJA).text == "Acta Nº 1. En Cartagena, a los 21 días"

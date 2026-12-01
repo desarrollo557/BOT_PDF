@@ -199,6 +199,7 @@ from ..domain.razonamiento import (
     vecinas_de,
 )
 from ..domain.resolution_code import ResolutionCode
+from ..domain.serie_del_legajo import rango_de_anios_del_nombre
 from .control import (
     ESPERA_ENTRE_CONSULTAS,
     NullRunControl,
@@ -214,6 +215,7 @@ from .ports import (
     DocumentAssembler,
     LectorDeEsquinas,
     OcrEngine,
+    OcrResult,
     PageSource,
     ResumenNoDisponible,
     Resumidor,
@@ -358,6 +360,12 @@ def _franja_del_graduado(trozos, ancho: float, alto: float) -> Band:
     abajo = [t.y1 for t in trozos if "ciudadan" in t.texto.lower()]
     hasta = (max(abajo) + 12) / alto if abajo and alto else FRANJA_POR_DEFECTO
     return Band(0.0, 0.0, 1.0, min(1.0, hasta + 0.02))
+
+#: Hasta qué año los libros de grado son formularios impresos con los datos a
+#: mano: el nombre, la fecha, el examen (Medicina 1946-1975, UPD3859684,
+#: UPD3859700 y UPD3859702). Desde 1980 la máquina escribe los datos y la IA
+#: lee la hoja entera, como se midió en Odontología el 2026-10-31.
+ANIO_DEL_FORMULARIO_A_MAQUINA = 1980
 
 #: Lo que se escribe en una celda cuyo dato no se pudo leer. Nunca en blanco:
 #: una celda vacía no dice si no había dato o si alguien se olvidó de ponerlo.
@@ -1169,6 +1177,7 @@ class InventariarActa:
         self._progress = progress or NullProgressReporter()
         self._control = control or NullRunControl()
         self._workers = max(1, workers)
+        self._formulario_antiguo = False
         self._motivo_sin_resumidor = motivo_sin_resumidor
 
     def execute(
@@ -1176,6 +1185,10 @@ class InventariarActa:
     ) -> ActaOutcome:
         total = source.page_count
         self._report(ProgressEvent(stage=Stage.OPENED, page_count=total))
+        rango = rango_de_anios_del_nombre(document_name)
+        #: El libro de formularios impresos con los datos a mano: la IA lee la
+        #: franja del graduado y no la hoja entera (``_imagen_para_la_ia``).
+        self._formulario_antiguo = rango is not None and rango[1] < ANIO_DEL_FORMULARIO_A_MAQUINA
 
         self._textos_de_la_ia: dict[int, str] = {}
         if self._relector_de_pago is not None and self._es_manuscrito(source):
@@ -2328,6 +2341,43 @@ class InventariarActa:
             return None
         return texto.strip() or None
 
+    def _imagen_para_la_ia(
+        self, source: PageSource, lectura: _Lectura, pagina: int, lector
+    ) -> tuple[bytes, Callable[[bytes], OcrResult]]:
+        """Lo que la IA lee de un acta: la hoja entera o, en un formulario antiguo, la franja del graduado.
+
+        En los formularios impresos de antes de 1980 lo escrito a mano es el
+        nombre, la fecha y el examen, y van todos en la franja del graduado.
+        La hoja entera pasaba por las tres lecturas del lector de manuscritos
+        -- OCR, paleógrafo y conciliador -- para sacar dos renglones: 3702
+        releía así sus 399 actas, a unos 2,5 minutos por hoja (2026-12-01).
+        La franja la lee sólo el OCR, en una consulta (``read_franja``): en una
+        hoja de oficio es más alta que ancha y ``read`` la tomaba por una hoja.
+        Lo que quede fuera de la franja no se pierde: si la IA no lo lee, se
+        queda lo del OCR (``decidir_con_la_ia``).
+
+        Devuelve la imagen y con qué la lee ``lector``.
+        """
+        trozos_de = getattr(source, "trozos_of", None)
+        medida_de = getattr(source, "size_of", None)
+        acta = lectura.acta
+        if (
+            trozos_de is not None
+            and medida_de is not None
+            and acta.rotulo == ROTULO_DE_GRADO
+            and not lectura.tramo.ceremonia
+            and not lectura.colectiva
+            and not acta.constancia
+            and (self._formulario_antiguo or acta.examen is not None)
+        ):
+            try:
+                banda = _franja_del_graduado(trozos_de(pagina), *medida_de(pagina))
+                imagen = source.render(pagina, banda, DPI_DE_LA_FRANJA)
+                return imagen, getattr(lector, "read_franja", lector.read)
+            except Exception:  # noqa: BLE001 - se lee la hoja entera
+                logger.debug("no se pudo recortar la franja de la página %s", pagina, exc_info=True)
+        return source.render(pagina, None, DPI_DE_LECTURA), lector.read
+
     def _releer_lo_que_falta(self, source: PageSource, lecturas: list[_Lectura]) -> None:
         """Vuelve a leer la hoja de las actas a las que les falta algo.
 
@@ -2365,11 +2415,15 @@ class InventariarActa:
                     self._control.check()
                     pagina = lectura.tramo.desde + (lectura.acta.pagina or 1) - 1
                     try:
-                        imagen = source.render(pagina, None, DPI_DE_LECTURA)
+                        imagen, leer = (
+                            self._imagen_para_la_ia(source, lectura, pagina, motor)
+                            if motor is self._relector_de_pago
+                            else (source.render(pagina, None, DPI_DE_LECTURA), motor.read)
+                        )
                     except Exception:  # noqa: BLE001 - se queda con lo que tenía
                         logger.warning("no se pudo rasterizar la página %s", pagina, exc_info=True)
                         continue
-                    vuelo.append((lectura, lectores.submit(motor.read, imagen)))
+                    vuelo.append((lectura, lectores.submit(leer, imagen)))
                 for hechas, (lectura, futuro) in enumerate(vuelo, start=1):
                     aguardar(futuro, self._control)
                     try:
@@ -2416,11 +2470,11 @@ class InventariarActa:
                 self._control.check()
                 pagina = lectura.tramo.desde + (lectura.acta.pagina or 1) - 1
                 try:
-                    imagen = source.render(pagina, None, DPI_DE_LECTURA)
+                    imagen, leer = self._imagen_para_la_ia(source, lectura, pagina, lector)
                 except Exception:  # noqa: BLE001 - se queda con lo del OCR
                     logger.warning("no se pudo rasterizar la página %s", pagina, exc_info=True)
                     continue
-                vuelo.append((lectura, lectores.submit(lector.read, imagen)))
+                vuelo.append((lectura, lectores.submit(leer, imagen)))
             for hechas, (lectura, futuro) in enumerate(vuelo, start=1):
                 aguardar(futuro, self._control)
                 try:

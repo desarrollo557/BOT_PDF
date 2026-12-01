@@ -185,6 +185,15 @@ class LectorDeManuscritos:
         )
         return OcrResult(text=conciliada or del_ocr.text, mean_confidence=0.0)
 
+    def read_franja(self, image_png: bytes) -> OcrResult:
+        """La franja de un formulario impreso con los datos a mano: sólo el OCR, una consulta.
+
+        La franja del graduado de los libros de 1946-1975 es más alta que ancha
+        en una hoja de oficio, y ``read`` la tomaba por una hoja entera: tres
+        consultas por dos renglones (2026-12-01).
+        """
+        return self._ocr.read(image_png)
+
     def read_many(self, imagenes: list[bytes]) -> list[str]:
         """Cada hoja con su propia conciliación, ``HOJAS_A_LA_VEZ`` a la vez y en el orden en que llegaron.
 
