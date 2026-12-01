@@ -3059,6 +3059,50 @@ class InventariarActa:
             elif revisado.preguntado_a_la_ia:
                 lectura.nombre_mirado = revisado.por_la_ia
             self._nombres_revisados[indice + 1] = revisado
+            self._con_lo_leido_en_el_renglon_del_formato(source, lectura, revisado)
+
+    def _con_lo_leido_en_el_renglon_del_formato(self, source: PageSource, lectura: _Lectura, revisado) -> None:
+        """En el formato que dice dónde va el nombre, lo que la IA leyó en ese renglón manda.
+
+        El operador, 2026-12-01, con la Forma F3-19: «asegúrate que absolutamente
+        siempre este formato venga con su nombre, porque lo tiene y ya sabes la
+        posición: obliga al bot». La IA mira el renglón de «del Alumno ____»
+        (``_renglon_del_formato``), pero su respuesta sólo se aceptaba si se
+        parecía a lo leído, y lo leído en esas hojas sale a veces de otra parte
+        -- «QUE LO ACREDITA COMO TAL», del pie del formulario --: el nombre
+        bien leído en su renglón se perdía. Aquí manda el renglón. Lo leyó una
+        sola fuente, así que la fila va a la Revisión de nombres.
+        """
+        from ..domain.revision_de_nombres import (
+            A_REVISION,
+            ESTADO_DE_LA_FILA,
+            dice_lo_mismo,
+            es_una_negativa,
+            palabras,
+        )
+
+        respuesta = revisado.de_la_ia
+        if revisado.por_la_ia or not respuesta or es_una_negativa(respuesta):
+            return
+        en_el_renglon = " ".join(palabras(respuesta))
+        acta = lectura.acta
+        if not es_nombre_de_persona(en_el_renglon) or dice_lo_mismo(en_el_renglon, acta.nombre):
+            return
+        pagina = lectura.tramo.desde + (acta.pagina or 1) - 1
+        if self._renglon_del_formato(source, pagina) is None:
+            return
+        lectura.razonado.append(
+            f"el nombre: la IA leyó «{en_el_renglon}» en el renglón del alumno del formato; "
+            f"las lecturas de la hoja decían «{acta.nombre}»: revíselo en el papel"
+        )
+        lectura.acta = replace(acta, nombre=en_el_renglon)
+        lectura.nombre_mirado = True
+        lectura.nombre_obligatorio = en_el_renglon
+        lectura.revision_del_nombre = {
+            **(lectura.revision_del_nombre or {}),
+            "estado": ESTADO_DE_LA_FILA[A_REVISION],
+            "motivo": f"la IA leyó «{en_el_renglon}» en el renglón del alumno; las lecturas de la hoja decían «{acta.nombre}»",
+        }
 
     def _el_nombre_obligatorio(self, source: PageSource, lecturas: list[_Lectura]) -> None:
         """El acta de un solo alumno lleva su nombre: si ninguna lectura lo trajo, se busca a propósito.

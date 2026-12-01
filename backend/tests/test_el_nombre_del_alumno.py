@@ -234,3 +234,41 @@ class TestElNombreArribaYEnLaFrase:
         (fila,) = outcome.filas
         assert "QUIJANO" in fila.nombre and fila.nombre.startswith("TOMAS") and fila.nombre_seguro
         assert fila.fecha == "24-02-1926"
+
+
+class TestElRenglonDelFormatoManda:
+    """La Forma F3-19 dice dónde va el nombre: lo que la IA lee en ese renglón manda sobre lo leído en otra parte (2026-12-01)."""
+
+    def test_la_lectura_de_otra_parte_de_la_hoja_cede_ante_el_renglon(self):
+        from test_acta_consejo import Fuente
+
+        from resolutions.application.acta_consejo import GRADO, InventariarActa
+        from resolutions.domain.formulario import Trozo
+
+        class ConFormulario(Fuente):
+            def trozos_of(self, pagina):
+                return [Trozo("Alumno", 245, 370, 290, 384, "f|0")]
+
+            def size_of(self, pagina):
+                return 600.0, 950.0
+
+        hoja = _F3_19.replace("del Alumno\n", "del Alumno MOCHA EAT LETO FE\n")
+        juez = _Juez("TEODORO VILLAR MOYA")
+        outcome = InventariarActa(perfil=GRADO, juez_del_nombre=juez).execute(
+            ConFormulario([hoja]), document_name="UPD0000001 ACTAS DE GRADO 1961.pdf"
+        )
+        (fila,) = outcome.filas
+        assert fila.nombre == "TEODORO VILLAR MOYA" and fila.nombre_seguro
+        assert fila.revision_del_nombre["estado"] == "duda"
+        assert "renglón del alumno" in fila.revision_del_nombre["motivo"]
+
+    def test_sin_formato_no_manda(self):
+        from test_acta_consejo import Fuente
+
+        from resolutions.application.acta_consejo import GRADO, InventariarActa
+
+        hoja = _F3_19.replace("del Alumno\n", "del Alumno MOCHA EAT LETO FE\n")
+        outcome = InventariarActa(perfil=GRADO, juez_del_nombre=_Juez("TEODORO VILLAR MOYA")).execute(
+            Fuente([hoja]), document_name="UPD0000001 ACTAS DE GRADO 1961.pdf"
+        )
+        assert outcome.filas[0].nombre != "TEODORO VILLAR MOYA"
