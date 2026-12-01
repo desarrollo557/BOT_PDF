@@ -315,7 +315,7 @@ class FolderRun:
     #: Los asuntos del inventario del cliente de cada UPD, en su orden: los
     #: nombres oficiales de los alumnos de cada libro, que aseguran el nombre
     #: leído (2026-12-01, ver ``domain/nombres_del_cliente.py``).
-    asuntos_del_cliente: dict[str, list[str]] = field(default_factory=dict, repr=False)
+    asuntos_del_cliente: dict[str, list[dict]] = field(default_factory=dict, repr=False)
     folios_mirados: bool = False
     #: Y qué clase de documento trae esta carpeta, cuando el operador lo sabe.
     #: Una carpeta suele ser homogénea -- una estantería de libros de diplomas
@@ -1249,7 +1249,7 @@ def por_upd_de_la_carpeta_de_origen(ruta: str) -> tuple[dict[str, int], dict[str
     return hallados if isinstance(hallados, tuple) else ({}, {})
 
 
-def asuntos_por_upd_de_la_carpeta_de_origen(ruta: str) -> dict[str, list[str]]:
+def asuntos_por_upd_de_la_carpeta_de_origen(ruta: str) -> dict[str, list[dict]]:
     """Los asuntos que el inventario del cliente anota de cada UPD: el de la carpeta o el de la de arriba.
 
     El FO-GD-008 de la Universidad, también en .xls («INVE.xls» de Medicina):
@@ -1257,7 +1257,7 @@ def asuntos_por_upd_de_la_carpeta_de_origen(ruta: str) -> dict[str, list[str]]:
     """
     from ..adapters.inventario_del_cliente import asuntos_por_upd
 
-    def leer(excel: Path) -> dict[str, list[str]] | None:
+    def leer(excel: Path) -> dict[str, list[dict]] | None:
         return asuntos_por_upd(excel) or None
 
     padre = _padre_de(ruta)
@@ -3042,7 +3042,7 @@ class FolderRunner:
         return origin.stem if FolderRunner._plana(run) else carpeta.name
 
     @staticmethod
-    def _asuntos_del_upd(run: FolderRun, relativa: str) -> list[str] | None:
+    def _asuntos_del_upd(run: FolderRun, relativa: str) -> list[dict] | None:
         """Los asuntos del inventario del cliente del UPD de un PDF, por su ruta; ``None`` si no los trae."""
         if not run.asuntos_del_cliente:
             return None

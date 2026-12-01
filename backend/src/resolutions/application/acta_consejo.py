@@ -189,6 +189,8 @@ from ..domain.nombres_del_cliente import (
     Pareja,
     candidatos_por_el_orden,
     en_el_orden_del_libro,
+    fecha_arbitrada,
+    fecha_de,
     nombre_arbitrado,
     oficiales_del_inventario,
     pareja_oficial,
@@ -520,6 +522,10 @@ class FilaDeActa:
     #: leído queda en su columna (el operador, 2026-11-28). En los informes de
     #: antes, el nombre manda.
     nombre_seguro: bool = True
+    #: La fecha que el inventario del cliente escribe de esta acta, si su
+    #: alumno casó con una fila suya (2026-12-01): la arbitra el worker después
+    #: del revisor de fechas (``con_las_fechas_del_cliente``).
+    fecha_del_cliente: str = ""
 
 
 @dataclass(slots=True)
@@ -1119,6 +1125,8 @@ class _Lectura:
     #: D» -- (``_las_de_varios_alumnos``, 2026-12-01): no lleva el nombre de
     #: ninguno, ni se le busca uno.
     varios_alumnos: tuple[str, ...] = ()
+    #: La fecha de su fila en el inventario del cliente, «dd-mm-aaaa».
+    fecha_del_cliente: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1243,11 +1251,12 @@ class InventariarActa:
         #: Los asuntos del inventario del cliente para este libro (su UPD), en
         #: su orden: los nombres oficiales de sus alumnos (2026-12-01, ver
         #: ``domain/nombres_del_cliente.py``). Vacío si la carpeta no lo trae.
-        asuntos_del_cliente: Sequence[str] = (),
+        asuntos_del_cliente: Sequence[object] = (),
     ) -> None:
         self._juez_del_nombre = juez_del_nombre
         self._padron = padron
         self._oficiales = oficiales_del_inventario(asuntos_del_cliente)
+        self._fechas_del_cliente = [fecha_de(fila) for fila in asuntos_del_cliente]
         #: Las lecturas -- por su posición -- cuyo nombre del inventario se le
         #: mostró a la IA que mira el renglón.
         self._parejas_del_cliente: dict[int, Pareja] = {}
@@ -3161,6 +3170,9 @@ class InventariarActa:
                 )
                 lectura.acta = replace(acta, nombre=arbitraje.nombre)
             lectura.nombre_del_cliente = arbitraje.nombre
+            fila_del_cliente = pareja.ordenes[0]
+            if fila_del_cliente < len(self._fechas_del_cliente):
+                lectura.fecha_del_cliente = self._fechas_del_cliente[fila_del_cliente]
             pagina = lectura.tramo.desde + (acta.pagina or 1) - 1
             detalle = dict(
                 lectura.revision_del_nombre or {"pagina_de_la_ficha": pagina, "leido": leido, "lecturas": [leido]}
@@ -4461,6 +4473,34 @@ def _con_el_anio_de_las_vecinas(leida: date, anterior: date, siguiente: date) ->
     return None
 
 
+def con_las_fechas_del_cliente(filas: Sequence[FilaDeActa]) -> list[FilaDeActa]:
+    """Las filas con su fecha arbitrada contra la del inventario del cliente (``fecha_arbitrada``).
+
+    Va en el worker **después** del revisor de fechas, que relee el texto de la
+    hoja y cambiaría de vuelta la fecha del inventario por la mal leída, y antes
+    de dividir, porque el PDF de cada acta lleva su fecha. Lo que cambia o no
+    se confirma lo dice la observación, y la fecha va a la Revisión por campo.
+    """
+    salida = list(filas)
+    # El orden del libro sólo lo dan las vecinas confirmadas -- leída e
+    # inventario iguales --: las leídas de un mismo día se equivocan juntas
+    # (UPD3859700 págs. 1-6, «veintisiete» leído 24 en las seis) y se darían la
+    # razón unas a otras.
+    confirmadas = [fila.fecha if fila.fecha_del_cliente and fila.fecha == fila.fecha_del_cliente else "" for fila in salida]
+    for indice, fila in enumerate(salida):
+        if not fila.fecha_del_cliente:
+            continue
+        anterior = next((fecha for fecha in reversed(confirmadas[:indice]) if fecha), "")
+        siguiente = next((fecha for fecha in confirmadas[indice + 1 :] if fecha), "")
+        leida = "" if fila.fecha == NO_APLICA else fila.fecha
+        arbitrada = fecha_arbitrada(leida, fila.fecha_del_cliente, anterior=anterior, siguiente=siguiente)
+        if not arbitrada.motivo:
+            continue
+        observaciones = "; ".join(o for o in (fila.observaciones, arbitrada.motivo) if o)
+        salida[indice] = replace(fila, fecha=arbitrada.fecha, observaciones=observaciones)
+    return salida
+
+
 def _las_de_varios_alumnos(lecturas: list[_Lectura]) -> None:
     """El acta que nombra a varios alumnos no lleva el nombre de uno solo.
 
@@ -5261,7 +5301,27 @@ def _fila_de_grado(
             lecturas=lectura.lecturas_del_manuscrito,
             mirado=lectura.nombre_mirado,
         )
-        if not seguro:
+        de_un_solo_alumno = (
+            not lectura.colectiva
+            and not lectura.varios_alumnos
+            and es_nombre_de_persona(nombre)
+            and any(habla_de_un_solo_alumno(texto) for texto, _peso in lectura.textos)
+        )
+        if not seguro and de_un_solo_alumno:
+            # El acta de un solo alumno lleva su nombre en el PDF, siempre (el
+            # operador, 2026-12-01: «cuando esté dedicado a un solo estudiante,
+            # asegúrate de que el nombre del PDF lleve el nombre del
+            # estudiante»). Lo que no está confirmado va a la Revisión de
+            # nombres, donde una persona lo corrige, y el PDF con él.
+            seguro = True
+            motivo = f"acta de un solo alumno: el nombre leído «{nombre}» no está confirmado"
+            avisos.append(f"{motivo}; el PDF lo lleva igual: revíselo en el papel")
+            lectura.revision_del_nombre = {
+                **(lectura.revision_del_nombre or {"pagina_de_la_ficha": tramo.desde, "leido": nombre, "lecturas": [nombre]}),
+                "estado": "duda",
+                "motivo": motivo,
+            }
+        elif not seguro:
             avisos.append(
                 f"el nombre leído «{nombre}» no es seguro: el PDF y el asunto llevan el número del acta; revíselo en el papel"
             )
@@ -5295,6 +5355,7 @@ def _fila_de_grado(
         nombre=nombre,
         titulo=titulo_limpio(titulo_del_vocabulario(titulo_separado)) or "",
         cedula=acta.cedula or "",
+        fecha_del_cliente=lectura.fecha_del_cliente,
     )
 
 

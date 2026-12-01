@@ -8,6 +8,7 @@ estas pruebas son inventados.
 from __future__ import annotations
 
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -216,10 +217,13 @@ def _fo_gd_008(ruta: Path, filas: list[tuple[str, str]]) -> Path:
     hoja = libro.active
     hoja.append(["", "", "GESTIÓN DOCUMENTAL"])
     hoja.append([])
-    hoja.append(["No. de Orden", "Codigo", "Nombre de las Series, Subseries o Asuntos", "CONSECUTIVO", "", "", "", "UNIDAD"])
-    hoja.append(["", "", "", "Inicial", "Final", "Caja", "Carp"])
+    hoja.append(
+        ["No. de Orden", "Codigo", "Nombre de las Series, Subseries o Asuntos", "CONSECUTIVO", "",
+         "FECHAS EXTREMAS (DD-MM-AAAA)", "", "UNIDAD"]
+    )
+    hoja.append(["", "", "", "Inicial", "Final", "Inicial", "Final", "Caja", "Carp"])
     for orden, (asunto, upd) in enumerate(filas, start=1):
-        hoja.append([orden, "1700", asunto, "N/A", "N/A", "00C000001", upd])
+        hoja.append([orden, "1700", asunto, "N/A", "N/A", datetime(1961, 1, 27), "27-01-1961", "00C000001", upd])
     libro.save(ruta)
     return ruta
 
@@ -232,9 +236,10 @@ def test_los_asuntos_del_excel_del_cliente_por_upd(tmp_path):
         [("ACTA DE GRADO ANA RUIZ MORA TESIS", "UPD1000001"), ("ACTA DE GRADO LUIS PEÑA SOTO", "UPD1000002"),
          ("ACTA DE GRADO EVA LARA RIOS TESIS", "UPD1000001")],
     )
+    fila = {"fecha": "27-01-1961"}
     assert asuntos_por_upd(ruta) == {
-        "UPD1000001": ["ACTA DE GRADO ANA RUIZ MORA TESIS", "ACTA DE GRADO EVA LARA RIOS TESIS"],
-        "UPD1000002": ["ACTA DE GRADO LUIS PEÑA SOTO"],
+        "UPD1000001": [{"asunto": "ACTA DE GRADO ANA RUIZ MORA TESIS", **fila}, {"asunto": "ACTA DE GRADO EVA LARA RIOS TESIS", **fila}],
+        "UPD1000002": [{"asunto": "ACTA DE GRADO LUIS PEÑA SOTO", **fila}],
     }
 
 
@@ -249,7 +254,7 @@ def test_la_corrida_le_da_a_cada_pdf_los_asuntos_de_su_upd(tmp_path):
     _fo_gd_008(tmp_path / "INVE.xlsx", [("ACTA DE GRADO ANA RUIZ MORA TESIS", "UPD1000001")])
     # El inventario suelto en la carpeta de arriba, como el de la Universidad.
     asuntos = asuntos_por_upd_de_la_carpeta_de_origen(str(origen))
-    assert asuntos == {"UPD1000001": ["ACTA DE GRADO ANA RUIZ MORA TESIS"]}
+    assert asuntos == {"UPD1000001": [{"asunto": "ACTA DE GRADO ANA RUIZ MORA TESIS", "fecha": "27-01-1961"}]}
 
     class Corrida:
         asuntos_del_cliente = asuntos
@@ -438,3 +443,93 @@ class TestElActaDeVariosAlumnos:
         assert not fila.nombre and not juez.preguntas
         assert "acta de varios alumnos (TOMAS LARA; COSME R VILLAR; ABEL PINO; DARIO VEGA V)" in fila.observaciones
         assert "no se pudo leer el nombre del alumno" not in fila.observaciones
+
+
+# -- las fechas del inventario del cliente (2026-12-01) --------------------------------
+
+
+class TestLaFechaArbitrada:
+    def test_si_coinciden_no_hay_nada_que_mirar(self):
+        from resolutions.domain.nombres_del_cliente import fecha_arbitrada
+
+        assert fecha_arbitrada("27-01-1961", "27-01-1961").motivo == ""
+
+    def test_la_que_no_se_leyo_la_da_el_inventario_y_se_mira(self):
+        from resolutions.domain.nombres_del_cliente import fecha_arbitrada
+
+        arbitrada = fecha_arbitrada("", "04-02-1942")
+        assert arbitrada.fecha == "04-02-1942" and "revísela" in arbitrada.motivo
+
+    def test_si_difieren_gana_el_inventario_y_se_mira(self):
+        """«veintisiete (27)… Enero» leído 24 (UPD3859700 pág. 1): el inventario dice 27."""
+        from resolutions.domain.nombres_del_cliente import fecha_arbitrada
+
+        arbitrada = fecha_arbitrada("24-01-1961", "27-01-1961")
+        assert arbitrada.fecha == "27-01-1961" and "no coinciden" in arbitrada.motivo
+
+    def test_el_orden_del_libro_desempata(self):
+        """«marzo de 1.933» bien leído; el inventario escribe 1939, y las vecinas son de 1933."""
+        from resolutions.domain.nombres_del_cliente import fecha_arbitrada
+
+        arbitrada = fecha_arbitrada("18-03-1933", "18-03-1939", anterior="10-03-1933", siguiente="25-03-1933")
+        assert arbitrada.fecha == "18-03-1933" and "orden del libro" in arbitrada.motivo
+
+    def test_las_filas_del_worker_con_su_fecha(self):
+        from dataclasses import replace
+
+        from resolutions.application.acta_consejo import (
+            FilaDeActa,
+            con_las_fechas_del_cliente,
+        )
+
+        base = FilaDeActa(
+            archivo="a.pdf", acta="ACTA DE EXAMEN FINAL DE GRADO", fecha="24-01-1961", folio_inicial=1, folio_final=1,
+            folios=1, resumen="N/A", observaciones="", carpeta="", pagina_inicial=1, pagina_final=1,
+        )
+        filas = con_las_fechas_del_cliente(
+            [replace(base, fecha_del_cliente="27-01-1961"), replace(base, fecha="N/A", fecha_del_cliente="03-02-1961"), base]
+        )
+        assert [f.fecha for f in filas] == ["27-01-1961", "03-02-1961", "24-01-1961"]
+        assert "no coinciden" in filas[0].observaciones and "no se leyó" in filas[1].observaciones
+        assert filas[2].observaciones == ""
+
+
+class TestElPdfDeUnSoloAlumnoLlevaSuNombre:
+    """El operador, 2026-12-01: «cuando esté dedicado a un solo estudiante, asegúrate de que el nombre del PDF lleve el nombre»."""
+
+    _UNO = (
+        "En la ciudad de Cartagena a los 1 dias del mes de Setiembre de 1916 se constituyo el Jurado de examen compuesto "
+        "por el Dr. Pedro Mora, Presidente de la Facultad, y de los Profesores Dres. Luis Rivas y Ana Gil con el fin de "
+        "verificar el primer examen de grado del Sr. Teodoro M. Quijano V. alumno de la Facultad.\n"
+        "Declarado abierto el acto fue llamado a examen el Sr. Quijano quien respondio por el tiempo reglamentario.\n"
+        "El resultado del examen fue el siguiente:\nMaterias Calificaciones\nFisica medica 5 Sobresaliente\n"
+        "Para constancia firman la presente."
+    )
+
+    def test_el_nombre_entre_el_tratamiento_y_alumno(self):
+        from resolutions.domain.nombres import zona_del_nombre
+
+        assert zona_del_nombre(self._UNO) == "TEODORO M QUIJANO V"
+
+    def test_el_nombre_no_confirmado_va_en_el_pdf_y_a_revision(self):
+        from test_acta_consejo import Fuente
+
+        from resolutions.application.acta_consejo import GRADO, InventariarActa
+
+        outcome = InventariarActa(perfil=GRADO).execute(
+            Fuente([self._UNO]), document_name="UPD0000002 ACTAS DE EXAMENES PREPARATORIOS DE GRADO 1913-1928.pdf"
+        )
+        (fila,) = outcome.filas
+        assert "QUIJANO" in fila.nombre and fila.nombre_seguro
+        assert fila.revision_del_nombre["estado"] == "duda"
+        assert "acta de un solo alumno" in fila.revision_del_nombre["motivo"]
+
+    def test_el_de_varios_sigue_sin_nombre(self):
+        from test_acta_consejo import Fuente
+
+        from resolutions.application.acta_consejo import GRADO, InventariarActa
+
+        outcome = InventariarActa(perfil=GRADO).execute(
+            Fuente([_DE_VARIOS]), document_name="UPD0000002 ACTAS DE EXAMENES PREPARATORIOS DE GRADO 1913-1928.pdf"
+        )
+        assert not outcome.filas[0].nombre

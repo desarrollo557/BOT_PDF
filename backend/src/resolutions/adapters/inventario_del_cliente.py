@@ -173,8 +173,26 @@ def _filas_del_excel(ruta: Path):
         libro.close()
 
 
-def asuntos_por_upd(ruta: Path) -> dict[str, list[str]]:
-    """Los asuntos del inventario del cliente (FO-GD-008), por UPD y en el orden de sus filas.
+#: El rótulo de las fechas extremas del FO-GD-008: «FECHAS EXTREMAS (DD-MM-AAAA)»,
+#: con «Inicial» y «Final» debajo.
+_ROTULO_DE_LAS_FECHAS = "FECHAS EXTREMAS"
+
+
+def _fecha_de_la_celda(valor: object) -> str:
+    """La fecha de una celda del inventario como «dd-mm-aaaa»: la de Excel, su número de serie o el texto; vacía si no es una."""
+    from datetime import date, datetime, timedelta
+
+    if isinstance(valor, datetime | date):
+        return valor.strftime("%d-%m-%Y")
+    if isinstance(valor, int | float) and 1 <= valor < 80000:
+        # El .xls la guarda como número de días desde el 30-12-1899.
+        return (date(1899, 12, 30) + timedelta(days=int(valor))).strftime("%d-%m-%Y")
+    hallada = re.fullmatch(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})", str(valor or "").strip())
+    return f"{int(hallada.group(1)):02d}-{int(hallada.group(2)):02d}-{hallada.group(3)}" if hallada else ""
+
+
+def asuntos_por_upd(ruta: Path) -> dict[str, list[dict[str, str]]]:
+    """Las filas del inventario del cliente (FO-GD-008) por UPD, en su orden: su asunto y su fecha extrema inicial.
 
     «ACTA DE GRADO EUSEBIO LAMAS TORO TESIS TITULADA …»: el nombre oficial de
     cada alumno de cada libro, que asegura el nombre leído en el papel (el
@@ -182,28 +200,33 @@ def asuntos_por_upd(ruta: Path) -> dict[str, list[str]]:
     bajo «Nombre de las Series, Subseries o Asuntos»; el UPD se reconoce por su
     forma en la fila, porque el FO-GD-008 lo pone bajo «Carp». El de la
     carpeta 13 de Medicina es un .xls de 7343 filas, y también se lee.
+
+    La fecha -- «Inicial» bajo «FECHAS EXTREMAS» -- asegura la fecha leída
+    como el asunto asegura el nombre (2026-12-01): «dd-mm-aaaa», o vacía.
     """
-    asuntos: dict[str, list[str]] = {}
+    asuntos: dict[str, list[dict[str, str]]] = {}
     columna: int | None = None
+    de_la_fecha: int | None = None
     numero = 0
     for fila in _filas_del_excel(ruta):
         if fila is None:
-            columna, numero = None, 0
+            columna, de_la_fecha, numero = None, None, 0
             continue
         numero += 1
         if columna is None:
             if numero <= _FILAS_DE_CABECERA:
-                columna = next(
-                    (indice for indice, valor in enumerate(fila) if _plano(valor).startswith(_ROTULO_DEL_ASUNTO)), None
-                )
+                rotulos = [_plano(valor) for valor in fila]
+                columna = next((i for i, rotulo in enumerate(rotulos) if rotulo.startswith(_ROTULO_DEL_ASUNTO)), None)
+                de_la_fecha = next((i for i, rotulo in enumerate(rotulos) if rotulo.startswith(_ROTULO_DE_LAS_FECHAS)), None)
             continue
         asunto = str(fila[columna] or "").strip() if columna < len(fila) else ""
+        fecha = _fecha_de_la_celda(fila[de_la_fecha]) if de_la_fecha is not None and de_la_fecha < len(fila) else ""
         upd = next(
             (sin_espacios for valor in fila if _UPD_DE_LA_CELDA.match(sin_espacios := _plano(valor).replace(" ", ""))),
             None,
         )
         if asunto and upd:
-            asuntos.setdefault(upd, []).append(asunto)
+            asuntos.setdefault(upd, []).append({"asunto": asunto, "fecha": fecha})
     return asuntos
 
 

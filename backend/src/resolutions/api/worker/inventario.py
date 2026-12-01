@@ -251,6 +251,12 @@ def _acta_consejo_job(payload: dict, *, grado: bool = False) -> dict:
     _anunciar(payload, Stage.INVENTORYING, detail="revisando las fechas de cada acta")
     leidas = list(outcome.filas)
     outcome.filas, primera_corregida = _revisar_las_actas(revisor, outcome.filas, outcome.textos)
+    # Y la fecha que escribe el inventario del cliente de cada acta emparejada
+    # (2026-12-01): después del revisor, que la cambiaría de vuelta por la mal
+    # leída, y antes de nombrar los PDF, que llevan su fecha.
+    from ...application.acta_consejo import con_las_fechas_del_cliente
+
+    outcome.filas = con_las_fechas_del_cliente(outcome.filas)
     outcome.sesiones = _sesiones_con_su_fecha(outcome.sesiones, leidas, outcome.filas)
 
     # Dividir sólo lo que hay que dividir: un libro con varias actas. Un PDF

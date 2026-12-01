@@ -41,7 +41,7 @@ from __future__ import annotations
 
 import difflib
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from .nombres import CONECTORES, clave
@@ -156,9 +156,23 @@ def nombres_del_asunto(asunto: str) -> list[str]:
     return nombres
 
 
-def oficiales_del_inventario(asuntos: Sequence[str]) -> list[NombreOficial]:
+def asunto_de(fila: object) -> str:
+    """El asunto de una fila del inventario: el texto, o el de la fila que trae también su fecha."""
+    if isinstance(fila, Mapping):
+        return str(fila.get("asunto") or "")
+    return str(fila or "")
+
+
+def fecha_de(fila: object) -> str:
+    """La fecha extrema inicial de una fila del inventario, «dd-mm-aaaa»; vacía si no la trae."""
+    return str(fila.get("fecha") or "") if isinstance(fila, Mapping) else ""
+
+
+def oficiales_del_inventario(asuntos: Sequence[object]) -> list[NombreOficial]:
     """Los nombres de alumno de las filas del inventario de un libro, con el orden de su fila."""
-    return [NombreOficial(nombre, orden) for orden, asunto in enumerate(asuntos) for nombre in nombres_del_asunto(asunto)]
+    return [
+        NombreOficial(nombre, orden) for orden, fila in enumerate(asuntos) for nombre in nombres_del_asunto(asunto_de(fila))
+    ]
 
 
 # -- el emparejamiento ---------------------------------------------------------------
@@ -347,6 +361,65 @@ def candidatos_por_el_orden(
             vistos[oficial.nombre] = oficial
     candidatos = list(vistos.values())
     return candidatos if len(candidatos) <= CANDIDATOS_POR_EL_ORDEN else []
+
+
+# -- la fecha --------------------------------------------------------------------------
+
+
+def _como_fecha(texto: str):
+    from datetime import date
+
+    hallada = re.fullmatch(r"(\d{2})-(\d{2})-(\d{4})", texto or "")
+    if not hallada:
+        return None
+    try:
+        return date(int(hallada.group(3)), int(hallada.group(2)), int(hallada.group(1)))
+    except ValueError:
+        return None
+
+
+@dataclass(frozen=True, slots=True)
+class FechaArbitrada:
+    """La fecha que queda entre la leída y la del inventario, y por qué; ``motivo`` vacío si coinciden."""
+
+    fecha: str
+    motivo: str = ""
+
+
+def fecha_arbitrada(leida: str, del_cliente: str, *, anterior: str = "", siguiente: str = "") -> FechaArbitrada:
+    """La fecha de un acta entre la que se leyó y la que escribe el inventario del cliente.
+
+    El operador, 2026-12-01: «ojo con las fechas, que no se te escapen».
+    Medido contra el inventario, 3689 tenía 57 de 91 fechas iguales y 14 sin
+    leer. En el papel, el inventario acertó cinco de seis: «veintisiete (27)…
+    Enero», «ocho (8)… Marzo», «cuatro (4)… febrero… 1942». El bot, una:
+    «marzo de 1.933», donde el inventario escribe 1939.
+
+    * Si coinciden, queda, sin motivo.
+    * Si no se leyó, la del inventario, y se mira.
+    * Si difieren, la que cae en el orden del libro, entre la fecha del acta
+      de antes y la de después; si caen las dos o ninguna, la del inventario.
+      Y se mira.
+    """
+    if not del_cliente or not _como_fecha(del_cliente) or leida == del_cliente:
+        return FechaArbitrada(leida)
+    if not _como_fecha(leida):
+        return FechaArbitrada(
+            del_cliente,
+            f"la fecha no se leyó en el papel: se tomó la del inventario del cliente, {del_cliente}; revísela",
+        )
+    desde, hasta = _como_fecha(anterior), _como_fecha(siguiente)
+
+    def cabe(texto: str) -> bool:
+        fecha = _como_fecha(texto)
+        return fecha is not None and (desde is None or desde <= fecha) and (hasta is None or fecha <= hasta)
+
+    queda = leida if cabe(leida) and not cabe(del_cliente) else del_cliente
+    return FechaArbitrada(
+        queda,
+        f"la fecha leída {leida} y la del inventario del cliente {del_cliente} no coinciden: "
+        f"queda {queda}{' por el orden del libro' if queda == leida else ''}; revísela en el papel",
+    )
 
 
 # -- el arbitraje --------------------------------------------------------------------

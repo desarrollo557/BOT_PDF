@@ -126,8 +126,10 @@ _PARECIDO_EXIGIDO = {"PROFESIONAL": 0.9, "ALUMNO": 0.95, "ALUMNA": 0.95}
 #: Lo que sigue al nombre del alumno en la frase del acta: «del alumno: JUAN
 #: PEREZ, quien finalizó…», «del alumno ANTONIO RIVAS B. Las materias…».
 _TRAS_EL_ALUMNO = frozenset(
-    # Sin «Y»: «DE LA HOZ Y MORA» es un apellido.
-    {"QUIEN", "QUE", "LAS", "LOS", "CON", "PARA", "EN", "FUE", "SE", "HA", "EL", "LA", "AL", "A", "LE", "POR", "ESTE", "ESTA"}
+    # Sin «Y»: «DE LA HOZ Y MORA» es un apellido. Y el «alumno» que va detrás
+    # del nombre: «del Sr. TEODORO M. VILLAR V. alumno de la Facultad» (1916, 2026-12-01).
+    {"QUIEN", "QUE", "LAS", "LOS", "CON", "PARA", "EN", "FUE", "SE", "HA", "EL", "LA", "AL", "A", "LE", "POR", "ESTE", "ESTA",
+     "ALUMNO", "ALUMNA", "ESTUDIANTE"}
 )
 
 
