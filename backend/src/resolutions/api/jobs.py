@@ -383,6 +383,10 @@ class Job:
     #: La oficina productora de la cabecera del FUID («FACULTAD DE MEDICINA»),
     #: la de la carpeta de la que sale el PDF. Vacía, la de la plantilla.
     oficina: str | None = None
+    #: Los asuntos del inventario del cliente de su UPD, en su orden: los
+    #: nombres oficiales de los alumnos de su libro (2026-12-01). No van a la
+    #: pantalla -- pueden ser cientos -- sólo al proceso que lo lee.
+    asuntos_del_cliente: list[str] | None = field(default=None, repr=False)
     #: Qué clase de documento declaró el operador estar cargando, o "auto" para
     #: que lo averigüe el sistema. Se guarda con el trabajo porque cambia a qué
     #: habilidad fue, y el informe tiene que poder decir por qué se cortó como
@@ -565,6 +569,7 @@ class JobRegistry:
         paralelo: int | None = None,
         acta: str | None = None,
         oficina: str | None = None,
+        asuntos_del_cliente: list[str] | None = None,
     ) -> Job:
         job = Job(
             id=uuid4().hex,
@@ -582,6 +587,7 @@ class JobRegistry:
             territorial=territorial,
             acta=acta,
             oficina=oficina,
+            asuntos_del_cliente=list(asuntos_del_cliente) if asuntos_del_cliente else None,
             tipo=tipo,
             tipo_documento=tipo_documento,
             destination=destination,

@@ -312,6 +312,10 @@ class FolderRun:
     #: en su ruta; y si ya se miraron.
     folios_del_cliente: dict[str, int] = field(default_factory=dict, repr=False)
     cajas_del_cliente: dict[str, str] = field(default_factory=dict, repr=False)
+    #: Los asuntos del inventario del cliente de cada UPD, en su orden: los
+    #: nombres oficiales de los alumnos de cada libro, que aseguran el nombre
+    #: leído (2026-12-01, ver ``domain/nombres_del_cliente.py``).
+    asuntos_del_cliente: dict[str, list[str]] = field(default_factory=dict, repr=False)
     folios_mirados: bool = False
     #: Y qué clase de documento trae esta carpeta, cuando el operador lo sabe.
     #: Una carpeta suele ser homogénea -- una estantería de libros de diplomas
@@ -1175,11 +1179,14 @@ def unique_path(directory: Path, name: str) -> Path:
 EXCELS_DE_LA_RED = 5
 
 
-def _leer_del_cliente(carpeta: str, leer: Callable[[Path], object]) -> object:
+def _leer_del_cliente(
+    carpeta: str, leer: Callable[[Path], object], extensiones: tuple[str, ...] = (".xlsx",)
+) -> object:
     """Lo que ``leer`` saca del primer Excel del cliente suelto en la carpeta que lo diga; ``None`` si ninguno.
 
     Por la red se bajan como mucho ``EXCELS_DE_LA_RED``. Nunca falla: uno que
-    no se abre o no baja se salta.
+    no se abre o no baja se salta. ``extensiones``: también el .xls viejo,
+    para quien sabe leerlo (los asuntos, ``asuntos_por_upd``).
     """
     import tempfile
 
@@ -1187,11 +1194,16 @@ def _leer_del_cliente(carpeta: str, leer: Callable[[Path], object]) -> object:
 
     try:
         if red_smb.por_smb(carpeta):
-            remotos = [r for r in red_smb.archivos(carpeta, ".xlsx") if not es_del_bot(Path(r).name)]
+            remotos = [
+                r
+                for extension in extensiones
+                for r in red_smb.archivos(carpeta, extension)
+                if not es_del_bot(Path(r).name)
+            ]
             with tempfile.TemporaryDirectory(prefix="cliente-") as temporal:
                 for indice, remoto in enumerate(remotos[:EXCELS_DE_LA_RED]):
                     try:
-                        copia = red_smb.traer(remoto, Path(temporal) / f"{indice}.xlsx")
+                        copia = red_smb.traer(remoto, Path(temporal) / f"{indice}{Path(remoto).suffix.lower()}")
                     except Exception:  # noqa: BLE001 - uno que no baja no tapa a los demás
                         logger.debug("no se pudo bajar %s", remoto, exc_info=True)
                         continue
@@ -1199,7 +1211,11 @@ def _leer_del_cliente(carpeta: str, leer: Callable[[Path], object]) -> object:
                         return hallado
             return None
         excels = sorted(
-            (r for r in Path(carpeta).glob("*.xlsx") if r.is_file() and not es_del_bot(r.name)),
+            (
+                r
+                for r in Path(carpeta).iterdir()
+                if r.suffix.lower() in extensiones and r.is_file() and not es_del_bot(r.name)
+            ),
             key=lambda r: r.name.lower(),
         )
         for excel in excels:
@@ -1231,6 +1247,25 @@ def por_upd_de_la_carpeta_de_origen(ruta: str) -> tuple[dict[str, int], dict[str
     padre = _padre_de(ruta)
     hallados = _leer_del_cliente(ruta, leer) or (_leer_del_cliente(padre, leer) if padre and padre != ruta else None)
     return hallados if isinstance(hallados, tuple) else ({}, {})
+
+
+def asuntos_por_upd_de_la_carpeta_de_origen(ruta: str) -> dict[str, list[str]]:
+    """Los asuntos que el inventario del cliente anota de cada UPD: el de la carpeta o el de la de arriba.
+
+    El FO-GD-008 de la Universidad, también en .xls («INVE.xls» de Medicina):
+    los nombres oficiales de los alumnos de cada libro (2026-12-01).
+    """
+    from ..adapters.inventario_del_cliente import asuntos_por_upd
+
+    def leer(excel: Path) -> dict[str, list[str]] | None:
+        return asuntos_por_upd(excel) or None
+
+    padre = _padre_de(ruta)
+    extensiones = (".xlsx", ".xls")
+    hallados = _leer_del_cliente(ruta, leer, extensiones) or (
+        _leer_del_cliente(padre, leer, extensiones) if padre and padre != ruta else None
+    )
+    return hallados if isinstance(hallados, dict) else {}
 
 
 def oficina_de_la_carpeta_de_origen(ruta: str) -> str | None:
@@ -1597,6 +1632,14 @@ class FolderRunner:
                     partial(por_upd_de_la_carpeta_de_origen, str(run.source)),
                     "los folios y la caja del inventario del cliente",
                     ({}, {}),
+                )
+                # Y sus asuntos: los nombres oficiales de los alumnos de cada
+                # libro, que aseguran el nombre leído (2026-12-01).
+                run.asuntos_del_cliente = await self._dato_del_origen(
+                    run,
+                    partial(asuntos_por_upd_de_la_carpeta_de_origen, str(run.source)),
+                    "los nombres del inventario del cliente",
+                    {},
                 )
                 run.folios_mirados = True
             if not run.oficina_mirada:
@@ -2999,6 +3042,17 @@ class FolderRunner:
         return origin.stem if FolderRunner._plana(run) else carpeta.name
 
     @staticmethod
+    def _asuntos_del_upd(run: FolderRun, relativa: str) -> list[str] | None:
+        """Los asuntos del inventario del cliente del UPD de un PDF, por su ruta; ``None`` si no los trae."""
+        if not run.asuntos_del_cliente:
+            return None
+        from ..adapters.fuid_actas_de_grado import ubicacion
+
+        partes = re.split(r"[\\/]", relativa)
+        _caja, upd = ubicacion(" ".join(partes[:-1]), partes[-1])
+        return run.asuntos_del_cliente.get(upd) or None
+
+    @staticmethod
     def _con_los_folios_del_cliente(run: FolderRun, fila: dict, origin: Path) -> dict:
         """Le pone a la fila la caja que el cliente anota de su UPD y, si es de un PDF entero, sus hojas."""
         from ..adapters.fuid_actas_de_grado import ubicacion
@@ -3573,6 +3627,9 @@ class FolderRunner:
             oficina=run.oficina,
             tipo=run.tipo,
             tipo_documento=run.tipo_documento,
+            # Los nombres oficiales de su libro, si el inventario del cliente
+            # trae su UPD (2026-12-01).
+            asuntos_del_cliente=self._asuntos_del_upd(run, relativa),
             # Adónde irá lo que produzca. Se calcula antes de procesarlo, con
             # el nombre del origen, y la entrega lo recalcula después con el
             # NIC si el expediente lo trae: lo que va en la planilla es dónde

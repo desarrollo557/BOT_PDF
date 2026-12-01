@@ -36,6 +36,9 @@ DEL_OPERADOR = frozenset({CORREGIDO_POR_EL_OPERADOR, CONFIRMADO_POR_EL_OPERADOR}
 ACTA_DE_GRADO = "acta de grado"
 DIPLOMA = "libro de diplomas"
 CERTIFICADO_DE_TIEMPO = "certificado de tiempo de servicio"
+#: El nombre del alumno en el inventario del cliente de su libro (2026-12-01):
+#: candidato para la IA, que decide mirando el papel (``domain/nombres_del_cliente.py``).
+DEL_INVENTARIO_DEL_CLIENTE = "inventario del cliente"
 
 #: Cuántas personas parecidas se le muestran a la IA por estudiante.
 CANDIDATOS_PARA_LA_IA = 3

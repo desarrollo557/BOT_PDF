@@ -14,6 +14,9 @@ dependencies = [
     "pillow>=11.0",
     "anthropic>=0.40",
     "openpyxl>=3.1",
+    # El inventario del cliente en el .xls viejo (FO-GD-008 de la Universidad):
+    # openpyxl sólo lee .xlsx (ver adapters/inventario_del_cliente.py).
+    "xlrd>=2.0",
     # El inventario en MySQL. Sin esto el servicio arranca igual y guarda en
     # el archivo JSONL, que es lo correcto en una máquina sin base.
     "pymysql>=1.1",

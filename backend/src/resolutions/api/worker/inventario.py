@@ -233,6 +233,9 @@ def _acta_consejo_job(payload: dict, *, grado: bool = False) -> dict:
             # cada graduado, con los candidatos del padrón de la Universidad.
             juez_del_nombre=_juez_del_nombre(taller) if grado else None,
             padron=_padron(taller) if grado else None,
+            # Los nombres oficiales de su libro, del inventario del cliente: el
+            # nombre leído se asegura con ellos (2026-12-01).
+            asuntos_del_cliente=(payload.get("asuntos_del_cliente") or ()) if grado else (),
         ).execute(source, document_name=Path(taller.name).name, carpeta=carpeta)
     finally:
         source.close()

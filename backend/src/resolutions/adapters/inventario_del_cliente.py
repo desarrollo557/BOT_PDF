@@ -128,6 +128,85 @@ def folios_por_upd(ruta: Path) -> dict[str, int]:
     return _por_upd(ruta, "FOLIOS", _folios)  # type: ignore[return-value]
 
 
+#: El rótulo de la columna del asunto en el FO-GD-008 del cliente: «Nombre de
+#: las Series, Subseries o Asuntos».
+_ROTULO_DEL_ASUNTO = "NOMBRE DE LAS SERIES"
+#: El UPD de una fila, por su forma: el FO-GD-008 lo pone bajo «Carp», sin rótulo «UPD».
+_UPD_DE_LA_CELDA = re.compile(r"^UPD\d{5,}$")
+
+
+def _filas_del_excel(ruta: Path):
+    """Las filas de cada hoja de un Excel del cliente, como tuplas de valores: el .xlsx y el .xls viejo.
+
+    Cada hoja empieza con ``None``, para que quien las lee busque otra vez su
+    encabezado. Un Excel que no se abre no da ninguna.
+    """
+    if ruta.suffix.lower() == ".xls":
+        try:
+            import xlrd
+
+            libro = xlrd.open_workbook(str(ruta), on_demand=True)
+        except Exception:  # noqa: BLE001 - un Excel que no se abre no dice nada
+            logger.debug("no se pudo abrir %s", ruta, exc_info=True)
+            return
+        try:
+            for indice in range(libro.nsheets):
+                hoja = libro.sheet_by_index(indice)
+                yield None
+                for numero in range(hoja.nrows):
+                    yield tuple(hoja.row_values(numero, 0, min(hoja.ncols, _COLUMNAS)))
+        finally:
+            libro.release_resources()
+        return
+    from openpyxl import load_workbook
+
+    try:
+        libro = load_workbook(ruta, read_only=True, data_only=True)
+    except Exception:  # noqa: BLE001 - un Excel que no se abre no dice nada
+        logger.debug("no se pudo abrir %s", ruta, exc_info=True)
+        return
+    try:
+        for hoja in libro.worksheets:
+            yield None
+            yield from hoja.iter_rows(max_col=_COLUMNAS, values_only=True)
+    finally:
+        libro.close()
+
+
+def asuntos_por_upd(ruta: Path) -> dict[str, list[str]]:
+    """Los asuntos del inventario del cliente (FO-GD-008), por UPD y en el orden de sus filas.
+
+    «ACTA DE GRADO EUSEBIO LAMAS TORO TESIS TITULADA …»: el nombre oficial de
+    cada alumno de cada libro, que asegura el nombre leído en el papel (el
+    operador, 2026-12-01; ver ``domain/nombres_del_cliente.py``). El asunto va
+    bajo «Nombre de las Series, Subseries o Asuntos»; el UPD se reconoce por su
+    forma en la fila, porque el FO-GD-008 lo pone bajo «Carp». El de la
+    carpeta 13 de Medicina es un .xls de 7343 filas, y también se lee.
+    """
+    asuntos: dict[str, list[str]] = {}
+    columna: int | None = None
+    numero = 0
+    for fila in _filas_del_excel(ruta):
+        if fila is None:
+            columna, numero = None, 0
+            continue
+        numero += 1
+        if columna is None:
+            if numero <= _FILAS_DE_CABECERA:
+                columna = next(
+                    (indice for indice, valor in enumerate(fila) if _plano(valor).startswith(_ROTULO_DEL_ASUNTO)), None
+                )
+            continue
+        asunto = str(fila[columna] or "").strip() if columna < len(fila) else ""
+        upd = next(
+            (sin_espacios for valor in fila if _UPD_DE_LA_CELDA.match(sin_espacios := _plano(valor).replace(" ", ""))),
+            None,
+        )
+        if asunto and upd:
+            asuntos.setdefault(upd, []).append(asunto)
+    return asuntos
+
+
 def _folios(valor: object) -> int | None:
     return int(valor) if isinstance(valor, int | float) and valor > 0 else None
 
