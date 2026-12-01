@@ -349,8 +349,21 @@ def habla_de_un_solo_alumno(texto: str | None) -> bool:
     solo estudiante y cuándo no… y cuando sepa que está el nombre, que se
     obligue»). «LISTA DE ALUMNOS», la promoción o el acta colectiva no lo son.
     """
-    plano = re.sub(r"[^A-Z ]", " ", clave(texto or ""))
-    return bool(_UN_SOLO_ALUMNO.search(plano)) and not _VARIOS_ALUMNOS.search(plano)
+    plano = " ".join(re.sub(r"[^A-Z ]", " ", clave(texto or "")).split())
+    if _VARIOS_ALUMNOS.search(plano):
+        return False
+    return bool(_UN_SOLO_ALUMNO.search(plano)) or _examen_del_senor(plano)
+
+
+#: El examen que nombra a su alumno sólo con el tratamiento: «… el examen del
+#: Sr. N.», «… fue llamado a examen el Señor N.» (el operador, 2026-12-01:
+#: «puedes también filtrar por la palabra alumno, o Sr.»).
+_EXAMEN_DEL_SENOR = re.compile(r"\bEXAMEN\b(?P<entre>.{0,240}?)\b(?:DEL?|AL|EL)\s+(?:SR|SRA|SRTA|SRITA|SENOR|SENORA|SENORITA)\s+(?P<siguiente>[A-Z]+)")
+
+
+def _examen_del_senor(plano: str) -> bool:
+    """Si el examen nombra a su alumno con «Sr.» o «Señor» delante de un nombre, y no de un cargo («el señor Decano»)."""
+    return any(hallado.group("siguiente") not in _CARGOS for hallado in _EXAMEN_DEL_SENOR.finditer(plano))
 
 
 def zona_del_nombre(

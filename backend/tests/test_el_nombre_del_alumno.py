@@ -272,3 +272,19 @@ class TestElRenglonDelFormatoManda:
             Fuente([hoja]), document_name="UPD0000001 ACTAS DE GRADO 1961.pdf"
         )
         assert outcome.filas[0].nombre != "TEODORO VILLAR MOYA"
+
+
+class TestElExamenQueNombraConSr:
+    """«puedes también filtrar por la palabra alumno, o Sr.» (el operador, 2026-12-01): el examen del Sr. N. es de un solo alumno."""
+
+    def test_el_examen_del_senor_es_de_un_solo_alumno(self):
+        from resolutions.domain.nombres import habla_de_un_solo_alumno
+
+        assert habla_de_un_solo_alumno("con el fin de verificar el primer examen de grado del Sr. Teodoro M. Quijano V.")
+        assert habla_de_un_solo_alumno("Declarado abierto el acto fue llamado a examen el Senor Villar y este contesto")
+
+    def test_el_senor_del_cargo_y_la_lista_no(self):
+        from resolutions.domain.nombres import habla_de_un_solo_alumno
+
+        assert not habla_de_un_solo_alumno("el examen final de grado; presidio el Sr. Presidente de Tesis")
+        assert not habla_de_un_solo_alumno("presentados por los alumnos A, B y C en el examen del Sr. Lara")
