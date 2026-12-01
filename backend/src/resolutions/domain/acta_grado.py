@@ -418,8 +418,8 @@ _EXAMEN_ANTIGUO = re.compile(
 #: La capa del escáner lee el formulario por bloques, revueltos y con letras
 #: cambiadas -- «QONSEJO», «CONEJO EXAMINADOR», «EXAIIIINADOR» --, y
 #: ``_EXAMEN_ANTIGUO``, que pide la frase en orden, no lo reconocía: 24 actas
-#: de UPD3859684 iban pegadas a la de delante. Comprobado en el papel y contra
-#: el inventario del cliente: 196 actas, una por hoja (2026-12-01). Son frases
+#: de UPD3859684 iban pegadas a la de delante. Comprobado en el papel: 196
+#: actas, una por hoja (2026-12-01). Son frases
 #: del párrafo que abre, no del cierre: el vuelto de un acta de dos hojas no
 #: trae tres.
 _APERTURA_DEL_FORMULARIO = (
@@ -2829,8 +2829,8 @@ def asunto_del_graduado(
 INSTRUCCIONES_PARA_MIRAR_EL_NOMBRE_DEL_ACTA = (
     "Eres archivista de la Universidad de Cartagena (Colombia). La imagen es el renglón de un acta de UN solo "
     "alumno donde va su nombre: al lado de «Alumno», tras «al estudiante», «del alumno» o «el señor», escrito a "
-    "mano o a máquina. Puedes recibir lo que un OCR leyó de ese renglón (el OCR confunde letras) y los alumnos "
-    "que el inventario del cliente pone en ese punto del libro.\n\n"
+    "mano o a máquina. Puedes recibir lo que un OCR leyó de ese renglón (el OCR confunde letras) y personas "
+    "con un nombre parecido de otros documentos del bot.\n\n"
     "Mira la imagen y devuelve el nombre completo del alumno tal como está escrito, en mayúsculas y sin tildes, "
     "en el mismo orden del papel: primero los nombres y después los apellidos, como en el acta.\n"
     "- Cada palabra tiene que ser la que se ve escrita: usa las lecturas y la lista sólo para entender la letra.\n"

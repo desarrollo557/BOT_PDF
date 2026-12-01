@@ -185,16 +185,6 @@ from ..domain.nombres import (
     sin_perder_conocidas,
     zona_del_nombre,
 )
-from ..domain.nombres_del_cliente import (
-    Pareja,
-    candidatos_por_el_orden,
-    en_el_orden_del_libro,
-    fecha_arbitrada,
-    fecha_de,
-    nombre_arbitrado,
-    oficiales_del_inventario,
-    pareja_oficial,
-)
 from ..domain.orden_por_el_folio import tramos_seguidos
 from ..domain.piezas_de_acta import (
     ACTA,
@@ -522,10 +512,6 @@ class FilaDeActa:
     #: leído queda en su columna (el operador, 2026-11-28). En los informes de
     #: antes, el nombre manda.
     nombre_seguro: bool = True
-    #: La fecha que el inventario del cliente escribe de esta acta, si su
-    #: alumno casó con una fila suya (2026-12-01): la arbitra el worker después
-    #: del revisor de fechas (``con_las_fechas_del_cliente``).
-    fecha_del_cliente: str = ""
 
 
 @dataclass(slots=True)
@@ -1113,10 +1099,6 @@ class _Lectura:
     #: le preguntó y no lo confirmó; ``None`` si nadie lo miró. Decide si el
     #: nombre del manuscrito nombra su PDF (``nombre_a_la_perfeccion``, 2026-11-28).
     nombre_mirado: bool | None = None
-    #: El nombre que quedó contrastado con el inventario del cliente
-    #: (``_con_los_nombres_del_cliente``, 2026-12-01): nombra su PDF; si no
-    #: coincidía del todo con lo leído, su fila va a la Revisión de nombres.
-    nombre_del_cliente: str | None = None
     #: El nombre que el acta de un solo alumno tenía que llevar y ninguna
     #: lectura traía, buscado a propósito (``_el_nombre_obligatorio``,
     #: 2026-12-01): nombra su PDF y su fila va a la Revisión de nombres.
@@ -1125,8 +1107,6 @@ class _Lectura:
     #: D» -- (``_las_de_varios_alumnos``, 2026-12-01): no lleva el nombre de
     #: ninguno, ni se le busca uno.
     varios_alumnos: tuple[str, ...] = ()
-    #: La fecha de su fila en el inventario del cliente, «dd-mm-aaaa».
-    fecha_del_cliente: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1248,23 +1228,9 @@ class InventariarActa:
         juez_del_nombre=None,
         #: El padrón de la Universidad (``IndiceDelPadron``), para los candidatos.
         padron=None,
-        #: Los asuntos del inventario del cliente para este libro (su UPD), en
-        #: su orden: los nombres oficiales de sus alumnos (2026-12-01, ver
-        #: ``domain/nombres_del_cliente.py``). Vacío si la carpeta no lo trae.
-        asuntos_del_cliente: Sequence[object] = (),
     ) -> None:
         self._juez_del_nombre = juez_del_nombre
         self._padron = padron
-        self._oficiales = oficiales_del_inventario(asuntos_del_cliente)
-        self._fechas_del_cliente = [fecha_de(fila) for fila in asuntos_del_cliente]
-        #: Las lecturas -- por su posición -- cuyo nombre del inventario se le
-        #: mostró a la IA que mira el renglón.
-        self._parejas_del_cliente: dict[int, Pareja] = {}
-        #: Las actas de un solo alumno cuyo nombre leyó la IA en su renglón con
-        #: los alumnos del inventario al lado, y las que lo tomaron del
-        #: inventario sin que nadie lo leyera (``_el_nombre_obligatorio``).
-        self._leidos_con_el_inventario: set[int] = set()
-        self._sin_leer_en_el_papel: set[int] = set()
         self._nombres_revisados: dict = {}
         self._lector_de_actas_colectivas = lector_de_actas_colectivas
         self._orden_del_libro: list[int] | None = None
@@ -1446,7 +1412,6 @@ class InventariarActa:
             _las_de_varios_alumnos(lecturas)
             self._revisar_los_nombres(source, lecturas, paginas)
             self._el_nombre_obligatorio(source, lecturas)
-            self._con_los_nombres_del_cliente(lecturas)
             self._fechas_manuscritas(source, lecturas)
             _los_examenes(lecturas)
             # Después de que las vecinas corrijan el año: lo que aún no casa
@@ -2984,7 +2949,7 @@ class InventariarActa:
         una cédula manda, como en las demás habilidades.
         """
         from ..domain.historia_medicina import NombreVotado
-        from ..domain.padron import DEL_INVENTARIO_DEL_CLIENTE, IndiceDelPadron, Persona
+        from ..domain.padron import IndiceDelPadron
         from .revisor_de_nombres import A_REVISION, PorRevisar, revisar_los_nombres
 
         graduados = [
@@ -3002,14 +2967,10 @@ class InventariarActa:
         # El padrón de la Universidad y el del propio libro (2026-11-28).
         padron = IndiceDelPadron([*getattr(self._padron, "personas", []), *personas_del_libro(lecturas, paginas)])
         conocidas = nombres_conocidos() | padron.palabras
-        # El nombre oficial de cada alumno en el inventario del cliente: la IA
-        # que mira el renglón lo ve al lado de lo leído (2026-12-01).
-        self._parejas_del_cliente = self._parejas_con_el_inventario(lecturas)
         personas = []
         for indice, lectura in graduados:
             acta = lectura.acta
             pagina = lectura.tramo.desde + (acta.pagina or 1) - 1
-            pareja_del_cliente = self._parejas_del_cliente.get(indice)
             lecturas_del_nombre = [
                 acta.nombre,
                 # Del manuscrito, sus tres lecturas -- arriba, en el texto,
@@ -3035,11 +2996,6 @@ class InventariarActa:
                     pagina=pagina,
                     votado=NombreVotado(acta.nombre, lectura.nombre_leido or acta.nombre, sin_confirmar),
                     origen=en_el_libro(indice),
-                    del_inventario=(
-                        (Persona(pareja_del_cliente.nombre, fuente=DEL_INVENTARIO_DEL_CLIENTE),)
-                        if pareja_del_cliente is not None
-                        else ()
-                    ),
                 )
             )
         # Las actas colectivas: cada graduado de su lista, mirado en la hoja del
@@ -3104,104 +3060,6 @@ class InventariarActa:
                 lectura.nombre_mirado = revisado.por_la_ia
             self._nombres_revisados[indice + 1] = revisado
 
-    def _parejas_con_el_inventario(self, lecturas: list[_Lectura]) -> dict[int, Pareja]:
-        """El nombre oficial de cada acta de un solo alumno en el inventario del cliente, por su posición.
-
-        Sólo las parejas seguras (``pareja_oficial``: dos palabras plenas, un
-        apellido casi idéntico, un único alumno posible) y que siguen el orden
-        del libro (``en_el_orden_del_libro``): la fila del inventario crece con
-        la página. El acta colectiva y la ceremonia no tienen un alumno.
-        """
-        if not self._oficiales:
-            return {}
-        halladas: list[tuple[int, int, Pareja]] = []
-        for indice, lectura in enumerate(lecturas):
-            acta = lectura.acta
-            if acta.rotulo != ROTULO_DE_GRADO or lectura.tramo.ceremonia or lectura.colectiva or lectura.varios_alumnos:
-                continue
-            leidas = [
-                acta.nombre,
-                *lectura.lecturas_del_manuscrito,
-                lectura.nombre_leido,
-                *(zona_del_nombre(texto, titulo=acta.titulo) for texto, _peso in lectura.textos),
-            ]
-            if (pareja := pareja_oficial(leidas, self._oficiales)) is not None:
-                halladas.append((indice, lectura.tramo.desde, pareja))
-        en_orden = en_el_orden_del_libro([(pagina, pareja.ordenes) for _indice, pagina, pareja in halladas])
-        # Con la fila que encaja con su página: el alumno de varios exámenes
-        # tiene varias, y las actas vecinas se ubican por ella.
-        return {
-            indice: replace(pareja, ordenes=(en_orden[posicion],))
-            for posicion, (indice, _pagina, pareja) in enumerate(halladas)
-            if posicion in en_orden
-        }
-
-    def _con_los_nombres_del_cliente(self, lecturas: list[_Lectura]) -> None:
-        """El nombre de cada alumno contrastado con el inventario del cliente: nombra su PDF.
-
-        El operador, 2026-12-01: «hay PDF que tienen nombre y no se los colocas,
-        sino un nombre genérico», y «el margen de error muy pero muy pequeño».
-        Lo leído y el inventario se arbitran palabra por palabra
-        (``nombre_arbitrado``). Si dicen lo mismo, el nombre queda confirmado
-        por dos fuentes. Si no, queda el arbitrado -- lo que la IA vio en el
-        papel con el inventario al lado, o sin ella el inventario -- y la fila
-        va a la Revisión de nombres con las dos versiones: decide una persona.
-        """
-        if not self._oficiales:
-            return
-        from ..domain.revision_de_nombres import A_REVISION, CONFIRMADO, ESTADO_DE_LA_FILA
-
-        conocidas = nombres_conocidos()
-        for indice, pareja in self._parejas_con_el_inventario(lecturas).items():
-            lectura = lecturas[indice]
-            acta = lectura.acta
-            leido = acta.nombre or pareja.leido
-            revisado = self._nombres_revisados.get(indice + 1)
-            # La IA miró el renglón con el nombre del inventario al lado: lo que
-            # vio en el papel manda sobre el inventario, que también se equivoca.
-            visto = (indice in self._parejas_del_cliente and bool(getattr(revisado, "preguntado_a_la_ia", False))) or (
-                indice in self._leidos_con_el_inventario
-            )
-            arbitraje = nombre_arbitrado(leido, pareja.nombre, manda_lo_leido=visto, conocidas=conocidas)
-            if clave(arbitraje.nombre) != clave(acta.nombre or ""):
-                lectura.razonado.append(
-                    f"el nombre: se leyó «{leido}» y el inventario del cliente dice «{pareja.nombre}»; "
-                    f"queda «{arbitraje.nombre}»"
-                )
-                lectura.acta = replace(acta, nombre=arbitraje.nombre)
-            lectura.nombre_del_cliente = arbitraje.nombre
-            fila_del_cliente = pareja.ordenes[0]
-            if fila_del_cliente < len(self._fechas_del_cliente):
-                lectura.fecha_del_cliente = self._fechas_del_cliente[fila_del_cliente]
-            pagina = lectura.tramo.desde + (acta.pagina or 1) - 1
-            detalle = dict(
-                lectura.revision_del_nombre or {"pagina_de_la_ficha": pagina, "leido": leido, "lecturas": [leido]}
-            )
-            detalle["inventario"] = pareja.nombre
-            detalle["padron"] = list(dict.fromkeys([pareja.nombre, *(detalle.get("padron") or [])]))
-            if indice in self._sin_leer_en_el_papel:
-                # El nombre lo puso el inventario por el orden del libro: nadie
-                # lo leyó en el papel, así que no se confirma consigo mismo.
-                pass
-            elif arbitraje.confirmado:
-                # Lo leído y el inventario dicen lo mismo: dos fuentes que se
-                # confirman. La duda del voto ya no lo es.
-                detalle.pop("motivo", None)
-                detalle["estado"] = ESTADO_DE_LA_FILA[CONFIRMADO]
-                lectura.nombre_dudoso = False
-                lectura.razonado = [r for r in lectura.razonado if not r.startswith("nombre dudoso")]
-            else:
-                diferencias = "; ".join(
-                    f"el inventario dice «{suya or '—'}» y se leyó «{leida or '—'}»"
-                    for suya, leida in arbitraje.diferencias
-                )
-                lectura.razonado.append(
-                    f"el nombre no coincide del todo con el inventario del cliente ({diferencias}): revíselo en el papel"
-                )
-                detalle["estado"] = ESTADO_DE_LA_FILA[A_REVISION]
-                detalle["motivo"] = f"el nombre leído y el inventario del cliente no coinciden: {diferencias}"
-            lectura.revision_del_nombre = detalle
-
     def _el_nombre_obligatorio(self, source: PageSource, lecturas: list[_Lectura]) -> None:
         """El acta de un solo alumno lleva su nombre: si ninguna lectura lo trajo, se busca a propósito.
 
@@ -3213,16 +3071,13 @@ class InventariarActa:
         constancia no.
 
         * Con la IA, ella mira el renglón del nombre -- el que marca el rótulo
-          impreso del formato, o la franja -- con los alumnos que el inventario
-          del cliente pone en ese punto del libro (``candidatos_por_el_orden``).
-        * Sin ella, si el inventario deja un solo alumno posible entre las
-          actas vecinas, ése, sin que nadie lo haya leído.
+          impreso del formato, o la franja -- y lo lee.
         * Si no hay manera, se dice: el acta va a la Revisión sin nombre.
 
-        Lo que sale de aquí nombra el PDF y va siempre a la Revisión, salvo lo
-        que la IA leyó y el inventario confirma igual (``_con_los_nombres_del_cliente``).
+        Lo que sale de aquí nombra el PDF y va siempre a la Revisión: lo leyó
+        una sola fuente. Ningún inventario del cliente sirve de referencia
+        (el operador, 2026-12-01).
         """
-        from ..domain.padron import DEL_INVENTARIO_DEL_CLIENTE, Persona, para_la_ia
         from ..domain.revision_de_nombres import (
             A_REVISION,
             ESTADO_DE_LA_FILA,
@@ -3232,8 +3087,8 @@ class InventariarActa:
         from .control import Cancelled
 
         sin_nombre = [
-            (indice, lectura)
-            for indice, lectura in enumerate(lecturas)
+            lectura
+            for lectura in lecturas
             if lectura.acta.rotulo == ROTULO_DE_GRADO
             and not lectura.tramo.ceremonia
             and not lectura.colectiva
@@ -3242,54 +3097,43 @@ class InventariarActa:
             and not es_nombre_de_persona(lectura.acta.nombre)
             and any(habla_de_un_solo_alumno(texto) for texto, _peso in lectura.textos)
         ]
-        if not sin_nombre:
-            return
-        anclas = [
-            (lecturas[i].tramo.desde, pareja.ordenes[0]) for i, pareja in self._parejas_con_el_inventario(lecturas).items()
-        ]
-        for indice, lectura in sin_nombre:
+        for lectura in sin_nombre:
             self._control.check()
             acta = lectura.acta
             pagina = lectura.tramo.desde + (acta.pagina or 1) - 1
-            candidatos = candidatos_por_el_orden(lectura.tramo.desde, anclas, self._oficiales)
-            nombre, de_donde, respuesta = None, "", None
+            nombre, respuesta = None, None
             if self._juez_del_nombre is not None:
                 franja = FRANJA_DEL_EXAMEN if acta.examen is not None else FRANJA_DEL_GRADUADO
                 imagen = self._franja_para_mirar(source, pagina, franja)
-                texto = "Ninguna lectura del OCR trae el nombre de este alumno."
-                if pista := para_la_ia([Persona(c.nombre, fuente=DEL_INVENTARIO_DEL_CLIENTE) for c in candidatos]):
-                    texto = f"{texto}\n\n{pista}"
                 try:
-                    respuesta = self._juez_del_nombre.resumir(texto, imagen=imagen) if imagen else None
+                    respuesta = (
+                        self._juez_del_nombre.resumir("Ninguna lectura del OCR trae el nombre de este alumno.", imagen=imagen)
+                        if imagen
+                        else None
+                    )
                 except Cancelled:
                     raise
-                except Exception:  # noqa: BLE001 - sin la IA, se sigue buscando
+                except Exception:  # noqa: BLE001 - sin la IA, se dice que falta
                     logger.warning("la IA no miró el nombre del acta de la página %s", pagina, exc_info=True)
                 leido = " ".join(palabras(respuesta)) if respuesta and not es_una_negativa(respuesta) else None
                 if leido and es_nombre_de_persona(leido):
-                    nombre, de_donde = leido, "la IA, mirando el renglón del alumno"
+                    nombre = leido
                     lectura.nombre_mirado = True
-                    if candidatos:
-                        self._leidos_con_el_inventario.add(indice)
-            elif len(candidatos) == 1:
-                nombre = candidatos[0].nombre
-                de_donde = "el inventario del cliente, por el orden del libro (nadie lo leyó en el papel)"
-                self._sin_leer_en_el_papel.add(indice)
             detalle = {
                 "estado": ESTADO_DE_LA_FILA[A_REVISION],
                 "pagina_de_la_ficha": pagina,
                 "leido": acta.nombre or "",
                 "lecturas": [],
                 **({"de_la_ia": respuesta} if respuesta else {}),
-                **({"padron": [c.nombre for c in candidatos]} if candidatos else {}),
             }
             if nombre:
                 lectura.acta = replace(acta, nombre=nombre)
                 lectura.nombre_obligatorio = nombre
                 lectura.razonado.append(
-                    f"acta de un solo alumno sin nombre leído: el nombre lo dio {de_donde}; revíselo en el papel"
+                    "acta de un solo alumno sin nombre leído: el nombre lo dio la IA, mirando el renglón del alumno; "
+                    "revíselo en el papel"
                 )
-                detalle["motivo"] = f"acta de un solo alumno sin nombre leído: el nombre lo dio {de_donde}"
+                detalle["motivo"] = "acta de un solo alumno sin nombre leído: el nombre lo dio la IA, mirando el renglón del alumno"
             else:
                 lectura.razonado.append("acta de un solo alumno: no se encontró su nombre en el papel; revíselo y escríbalo")
                 detalle["motivo"] = "acta de un solo alumno: no se encontró su nombre en el papel"
@@ -4473,34 +4317,6 @@ def _con_el_anio_de_las_vecinas(leida: date, anterior: date, siguiente: date) ->
     return None
 
 
-def con_las_fechas_del_cliente(filas: Sequence[FilaDeActa]) -> list[FilaDeActa]:
-    """Las filas con su fecha arbitrada contra la del inventario del cliente (``fecha_arbitrada``).
-
-    Va en el worker **después** del revisor de fechas, que relee el texto de la
-    hoja y cambiaría de vuelta la fecha del inventario por la mal leída, y antes
-    de dividir, porque el PDF de cada acta lleva su fecha. Lo que cambia o no
-    se confirma lo dice la observación, y la fecha va a la Revisión por campo.
-    """
-    salida = list(filas)
-    # El orden del libro sólo lo dan las vecinas confirmadas -- leída e
-    # inventario iguales --: las leídas de un mismo día se equivocan juntas
-    # (UPD3859700 págs. 1-6, «veintisiete» leído 24 en las seis) y se darían la
-    # razón unas a otras.
-    confirmadas = [fila.fecha if fila.fecha_del_cliente and fila.fecha == fila.fecha_del_cliente else "" for fila in salida]
-    for indice, fila in enumerate(salida):
-        if not fila.fecha_del_cliente:
-            continue
-        anterior = next((fecha for fecha in reversed(confirmadas[:indice]) if fecha), "")
-        siguiente = next((fecha for fecha in confirmadas[indice + 1 :] if fecha), "")
-        leida = "" if fila.fecha == NO_APLICA else fila.fecha
-        arbitrada = fecha_arbitrada(leida, fila.fecha_del_cliente, anterior=anterior, siguiente=siguiente)
-        if not arbitrada.motivo:
-            continue
-        observaciones = "; ".join(o for o in (fila.observaciones, arbitrada.motivo) if o)
-        salida[indice] = replace(fila, fecha=arbitrada.fecha, observaciones=observaciones)
-    return salida
-
-
 def _las_de_varios_alumnos(lecturas: list[_Lectura]) -> None:
     """El acta que nombra a varios alumnos no lleva el nombre de uno solo.
 
@@ -5284,9 +5100,9 @@ def _fila_de_grado(
         or ""
     )
     seguro = True
-    if not ceremonia and nombre and (lectura.nombre_del_cliente or lectura.nombre_obligatorio):
-        # Contrastado con el inventario del cliente (2026-12-01): nombra su PDF;
-        # lo que no coincidía del todo ya va a la Revisión de nombres.
+    if not ceremonia and nombre and lectura.nombre_obligatorio:
+        # El nombre que el acta de un solo alumno se obligó a buscar
+        # (2026-12-01): nombra su PDF; su fila ya va a la Revisión de nombres.
         pass
     elif not ceremonia and nombre:
         # El nombre nombra su PDF sólo si se leyó a la perfección (el operador,
@@ -5355,7 +5171,6 @@ def _fila_de_grado(
         nombre=nombre,
         titulo=titulo_limpio(titulo_del_vocabulario(titulo_separado)) or "",
         cedula=acta.cedula or "",
-        fecha_del_cliente=lectura.fecha_del_cliente,
     )
 
 

@@ -48,7 +48,7 @@ from dataclasses import dataclass, field, replace
 
 from ..domain.aprendizaje import libro_de
 from ..domain.historia_medicina import NombreVotado, nombre_por_consenso
-from ..domain.padron import CANDIDATOS_PARA_LA_IA, IndiceDelPadron, Persona, para_la_ia
+from ..domain.padron import CANDIDATOS_PARA_LA_IA, IndiceDelPadron, para_la_ia
 from ..domain.revision_de_nombres import (
     A_REVISION,
     CONFIRMADO,
@@ -89,9 +89,6 @@ class PorRevisar:
     #: lo leído en su propio libro (el padrón por libro, 2026-11-28): su propia
     #: lectura no es candidata de sí misma.
     origen: str | None = None
-    #: Su nombre en el inventario del cliente del libro, si se emparejó con lo
-    #: leído (2026-12-01): va el primero entre los candidatos que ve la IA.
-    del_inventario: Sequence[Persona] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,11 +209,6 @@ def revisar_los_nombres(
                 suyos = [misma, *suyos]
             if suyos:
                 candidatos[clave] = suyos
-    for persona in personas:
-        if persona.del_inventario:
-            # El inventario del cliente, el primero: es la lista del propio libro.
-            otros = [otra for otra in candidatos.get(persona.clave, []) if otra.nombre not in {p.nombre for p in persona.del_inventario}]
-            candidatos[persona.clave] = [*persona.del_inventario, *otros][: CANDIDATOS_PARA_LA_IA + len(persona.del_inventario)]
 
     a_mirar = [persona for persona in personas if persona.clave not in del_operador]
     respuestas = (

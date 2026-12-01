@@ -235,8 +235,6 @@ async def _correr(ctx: Contexto, job: Job, hilos: int | None) -> None:
         "acta": job.acta,
         # Y la oficina productora de la cabecera del FUID, la de su carpeta.
         "oficina": job.oficina,
-        # Y los nombres oficiales de su libro, del inventario del cliente.
-        **({"asuntos_del_cliente": list(job.asuntos_del_cliente)} if job.asuntos_del_cliente else {}),
         # Y de qué carpeta salió, cuando viene de una corrida: el inventario de
         # Kingspan toma la caja del nombre de la carpeta donde está el PDF, y
         # si el PDF está suelto en la carpeta elegida, ésa es la carpeta.
