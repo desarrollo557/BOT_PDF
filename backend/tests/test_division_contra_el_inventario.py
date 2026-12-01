@@ -478,3 +478,39 @@ class TestElEncabezadoDeLaCopiaDeActa:
         from resolutions.domain.acta_grado import acta_de_la_promocion
 
         assert acta_de_la_promocion("LISTA DE ALUMNOS IX SEMESTRE DE ODONTOLOGIA 1 PERIODO 1984") is None
+
+
+class TestElNombreTrasElAlumnoEnLaFrase:
+    """Un acta de un solo alumno: el nombre que sigue a «alumno» en la frase (2026-12-01). La colectiva, no."""
+
+    @pytest.mark.parametrize(
+        ("texto", "nombre"),
+        [
+            ("la nota final de Grado del alumno:JUAN B. PEREZ GOMEZ, quien finalizo su Internado", "JUAN B PEREZ GOMEZ"),
+            ("el 2o preparatorio de grado del alumno Antonio Rivas B. Las materias de examen fueron", "ANTONIO RIVAS B"),
+            ("el primer preparatorio de Grado del alumno Victor Medina\nLas materias de examen fueron", "VICTOR MEDINA"),
+            ("del alumno Pedro Jose de la Hoz y Mora, quien", "PEDRO JOSE DE LA HOZ Y MORA"),
+        ],
+    )
+    def test_el_nombre(self, texto: str, nombre: str) -> None:
+        from resolutions.domain.nombres import zona_del_nombre
+
+        assert zona_del_nombre(texto) == nombre
+
+    def test_la_colectiva_no_da_nombre(self) -> None:
+        from resolutions.domain.nombres import zona_del_nombre
+
+        assert zona_del_nombre("la nota final de grado de los alumnos que finalizaron su Internado Rotatorio") is None
+        assert zona_del_nombre("en su orden examinaron al alumno en la mencionada Tesis de acuerdo") is None
+
+    def test_el_titulo_con_su_fecha_no_lleva_otra(self) -> None:
+        from resolutions.domain.acta_grado import nombre_de_lo_que_no_es_un_graduado
+
+        fila = {
+            "acta": "COPIA DE ACTA DE GRADO - GRADUACION 25-01-1974",
+            "fecha": "21-05-1974",
+            "pagina_inicial": 113,
+            "pagina_final": 114,
+            "archivo": "UPD0000004 ACTAS DE GRADO 1961-1975.pdf",
+        }
+        assert "21-05-1974" not in nombre_de_lo_que_no_es_un_graduado(fila)

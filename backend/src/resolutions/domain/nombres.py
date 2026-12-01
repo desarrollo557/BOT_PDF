@@ -116,7 +116,16 @@ def _palabra_limpia(token: str) -> str:
 
 #: Los rótulos que se parecen a palabras del resto del acta piden más parecido:
 #: «la profesión de» no es «al profesional».
-_PARECIDO_EXIGIDO = {"PROFESIONAL": 0.9}
+#: «ALUMNO» y «ALUMNA» sin margen: «ALUMNOS», en plural, es un acta colectiva,
+#: y de ella no sale el nombre de nadie (el operador, 2026-12-01: «cuando sean
+#: actas colectivas, no»).
+_PARECIDO_EXIGIDO = {"PROFESIONAL": 0.9, "ALUMNO": 0.95, "ALUMNA": 0.95}
+#: Lo que sigue al nombre del alumno en la frase del acta: «del alumno: JUAN
+#: PEREZ, quien finalizó…», «del alumno ANTONIO RIVAS B. Las materias…».
+_TRAS_EL_ALUMNO = frozenset(
+    # Sin «Y»: «DE LA HOZ Y MORA» es un apellido.
+    {"QUIEN", "QUE", "LAS", "LOS", "CON", "PARA", "EN", "FUE", "SE", "HA", "EL", "LA", "AL", "A", "LE"}
+)
 
 
 def _es_rotulo(palabra: str, rotulos: Sequence[str]) -> bool:
@@ -257,6 +266,34 @@ def _sin_trozos(palabras: list[str]) -> list[str]:
     return salida
 
 
+#: Cuántas palabras, como mucho, tiene el nombre que sigue a «alumno».
+PALABRAS_DEL_ALUMNO = 7
+
+
+def _fin_tras_el_alumno(tokens: Sequence[str], claves: Sequence[str], inicio: int) -> int | None:
+    """Dónde acaba el nombre que sigue a «alumno» en la frase de un acta de un solo alumno.
+
+    «… del alumno: JUAN PEREZ GOMEZ, quien finalizó …», «… del alumno ANTONIO
+    RIVAS B. Las materias de examen …», «… del Alumno JULIO PEREZ / Presidió el
+    acto …» (Medicina 1913-1975, 2026-12-01): hasta la coma, hasta la palabra
+    que sigue a un nombre en la frase (``_TRAS_EL_ALUMNO``) o hasta el rótulo
+    de después. «De la», como en «DE LA HOZ», es del nombre. ``None`` si tras
+    «alumno» no viene ningún nombre: «examinaron al alumno en la mencionada…».
+    """
+    fin = inicio + 1
+    while fin < len(tokens) and fin - inicio - 1 < PALABRAS_DEL_ALUMNO:
+        limpia = re.sub(r"[^A-Z]", "", claves[fin])
+        anterior = re.sub(r"[^A-Z]", "", claves[fin - 1]) if fin - 1 > inicio else ""
+        if limpia in _TRAS_EL_ALUMNO and not (limpia in ("LA", "EL", "LOS", "LAS") and anterior == "DE"):
+            break
+        if _es_rotulo(limpia, _DESPUES_DEL_NOMBRE):
+            break
+        fin += 1
+        if tokens[fin - 1].endswith((",", ";")):
+            break
+    return fin if fin > inicio + 1 else None
+
+
 def zona_del_nombre(
     texto: str, *, titulo: str | None = None, conocidas: Collection[str] = ()
 ) -> str | None:
@@ -266,6 +303,8 @@ def zona_del_nombre(
     de la cédula» --, que es justo lo que se perdía al cortar en el primero.
     ``None`` si la hoja no trae esa zona o lo que hay no parece un nombre.
     """
+    # «del alumno:JUAN B. PEREZ»: los dos puntos pegados al nombre (UPD3859700 pág. 105).
+    texto = re.sub(r"(?i)\b(alumn[oa])\s*:\s*", r"\1 ", texto)
     tokens = texto.split()
     claves = [clave(t) for t in tokens]
     for inicio, palabra in enumerate(claves):
@@ -273,7 +312,11 @@ def zona_del_nombre(
         if not (_es_rotulo(limpia, _ANTES_DEL_NOMBRE) or limpia in _TRATAMIENTOS):
             continue
         fin = None
-        for indice in range(inicio + 1, min(len(claves), inicio + 1 + PALABRAS_DE_LA_ZONA)):
+        if limpia in ("ALUMNO", "ALUMNA"):
+            fin = _fin_tras_el_alumno(tokens, claves, inicio)
+            if fin is None:
+                continue  # «al alumno en la mencionada Tesis»: no lo sigue un nombre
+        for indice in range(inicio + 1, min(len(claves), inicio + 1 + PALABRAS_DE_LA_ZONA)) if fin is None else ():
             siguiente = re.sub(r"[^A-Z]", "", claves[indice])
             con_cedula = siguiente == "CON" and indice + 1 < len(claves) and claves[indice + 1].startswith("C")
             if _es_rotulo(siguiente, _DESPUES_DEL_NOMBRE) or con_cedula:

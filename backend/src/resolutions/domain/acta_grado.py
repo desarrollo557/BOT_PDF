@@ -3052,6 +3052,10 @@ def nombre_de_lo_que_no_es_un_graduado(fila: Mapping[str, object]) -> str:
         # La resolución sin número legible: lo que resuelve, su fecha y sus
         # páginas, que la distinguen de la de al lado (Secretaría 3292, 2026-11-29).
         partes = [acta, *([fecha] if fecha else []), *([paginas] if paginas else [])]
+    elif re.search(r"\d{2}-\d{2}-\d{4}", acta):
+        # El título ya trae su fecha: «COPIA DE ACTA DE GRADO - GRADUACION
+        # 25-01-1974». Otra detrás confunde (2026-12-01).
+        partes = [acta]
     else:
         partes = [acta, *([fecha] if fecha else [])]
     nombre = sin_tildes(_NO_VALE_EN_UN_NOMBRE.sub("-", " - ".join(str(parte) for parte in partes)).strip(" ."))
