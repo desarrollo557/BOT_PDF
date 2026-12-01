@@ -69,7 +69,7 @@ from ..domain.acta_consejo import (
     leer_acta,
     numeros_del_nombre,
     numeros_escritos,
-    organo_del_libro,
+    organo_de_la_fila,
     organo_dominante,
     renglones_repetidos,
     serie_del_acta,
@@ -497,6 +497,9 @@ class FilaDeActa:
     #: Si la fila es el PDF entero (el libro manuscrito sin la IA): su archivo
     #: va sin páginas en el FUID.
     entero: bool = False
+    #: El órgano que el acta escribe en su encabezado, «CONSEJO DIRECTIVO» o
+    #: «COMITE» (``organo_escrito``); vacío si no lo dice (2026-12-01).
+    organo: str = ""
     #: Si el nombre del graduado se leyó a la perfección: entonces nombra su PDF
     #: y su asunto, «NOMBRE - TITULO». Si no -- el manuscrito que no se confirma,
     #: lo que no es el nombre de una persona --, los nombra lo que identifica el
@@ -713,7 +716,12 @@ def nombre_de_la_sesion(fila: FilaDeActa) -> str:
         return nombre_de_lo_que_no_es_un_graduado(_datos_de_la_fila(fila))
     if fila.tipo == TIPO_DOCUMENTAL:
         return nombre_del_acta_de_consejo(
-            fila.acta, fila.numero, fila.fecha, (fila.pagina_inicial, fila.pagina_final), libro=fila.archivo
+            fila.acta,
+            fila.numero,
+            fila.fecha,
+            (fila.pagina_inicial, fila.pagina_final),
+            libro=fila.archivo,
+            organo=fila.organo,
         )
     partes = [fila.acta if fila.acta != NO_APLICA else "ACTA SIN NUMERO"]
     if fila.fecha != NO_APLICA:
@@ -726,7 +734,13 @@ def nombre_de_la_sesion(fila: FilaDeActa) -> str:
 
 
 def nombre_del_acta_de_consejo(
-    acta: object, numero: object, fecha: object, paginas: tuple[object, object], *, libro: object = None
+    acta: object,
+    numero: object,
+    fecha: object,
+    paginas: tuple[object, object],
+    *,
+    libro: object = None,
+    organo: object = None,
 ) -> str:
     """«ACTA DE CONSEJO DE FACULTAD - ORDINARIA - 022 - 17-12-2012»: el PDF de un acta de consejo.
 
@@ -745,11 +759,13 @@ def nombre_del_acta_de_consejo(
     El acta de otro órgano -- el que dice el nombre del ``libro`` --: «ACTA No.
     11 - CONSEJO DIRECTIVO - 24-02-1961», «ACTA No. 2 - COMITE DE EDUCACION
     MEDICA - fecha», «ACTA - CALIFICACION DE OPOSICION - fecha» (el operador,
-    2026-11-30).
+    2026-11-30). Si el acta escribe otro en su encabezado -- «ACTA DEL CONSEJO
+    DIRECTIVO» en el libro del Comité de Educación Médica --, el suyo
+    (``organo_de_la_fila``, 2026-12-01).
     """
     del_numero = str(numero or "").strip()
     del_dia = str(fecha or "").strip()
-    if organo := organo_del_libro(str(libro or "")):
+    if organo := organo_de_la_fila(str(organo or "") or None, str(libro or "")):
         sesion = " - EXTRAORDINARIA" if "EXTRAORDINARI" in serie_del_acta(str(acta or "")) else ""
         partes = [
             f"ACTA No. {del_numero}" if del_numero and del_numero != NO_APLICA else "ACTA",
@@ -4514,6 +4530,7 @@ def _fila(
         # tiene que llegar al consecutivo del FUID.
         numero=f"{acta.numero} BIS" if acta.numero and acta.bis else acta.numero or "",
         piezas=resumen_de_piezas(lectura.piezas),
+        organo=acta.organo or "",
     )
 
 

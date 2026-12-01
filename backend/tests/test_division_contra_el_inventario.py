@@ -39,6 +39,7 @@ from resolutions.domain.acta_consejo import (
     abre_con_la_ciudad,
     actas_del_pdf,
     encabezados_de_acta,
+    leer_acta,
     sin_actas_ajenas_al_nombre,
 )
 from resolutions.domain.acta_grado import (
@@ -273,3 +274,105 @@ class TestLasPuntasDelDocumento:
         paginas = [acta, ABRE_ACTA + "\n" + CIERRA, de_un_comite]
         reparto = _partido_por_las_puntas(ActasDelPdf(tramos=(TramoDeActa(1, 3),)), paginas)
         assert [(t.desde, t.hasta) for t in reparto.tramos] == [(1, 1), (2, 3)]
+
+
+class TestElComiteDeEducacionMedica:
+    """UPD3859703 (1970-1972): la capa del escáner lee el «Nº» como letra o cifra, y las firmas van sin artículo (2026-12-01)."""
+
+    @pytest.mark.parametrize(
+        ("renglon", "numero"),
+        [
+            ("ACTA Nfl 1", 1),
+            ("ACTA NS 2", 2),
+            ("ACTA NB3", 3),
+            ("ACTA N 9 4", 4),
+            ("ACTANe 5", 5),
+            ("ACTA N9 6", 6),
+            ("ACTAN2 7", 7),
+            ("ACTA N2 15", 15),
+            ("ACTA N216", 16),
+            ("JICTA N220", 20),
+        ],
+    )
+    def test_el_ordinal_mal_leido(self, renglon: str, numero: int) -> None:
+        texto = renglon + "\nACTA DEL COMITE DE EDUCACION - FACULTAD DE MEDICINA\nFecha: Diciembre 11/70\nHora: 2:30 p.m."
+        (encabezado,) = encabezados_de_acta([texto])
+        assert encabezado.valor == numero
+
+    def test_un_numero_posible_pegado_no_se_toca(self) -> None:
+        (encabezado,) = encabezados_de_acta(["ACTA N29\nFecha: Mayo 3/71\nHora: 2 p.m."])
+        assert encabezado.valor == 29
+
+    def test_el_cierre_sin_articulo_y_la_sesion_que_se_levanta(self) -> None:
+        from resolutions.domain.puntas_del_documento import cierra_su_documento
+
+        assert cierra_su_documento("... Siendo las 5 p.m. se levanta la sesion. Boris R., Presidente; Antonio S., Secretario")
+        assert cierra_su_documento("Siendo las 4 p.m. se levanta la sesion")
+
+    def test_las_manchas_del_escaneo_no_esconden_el_encabezado(self) -> None:
+        from resolutions.domain.puntas_del_documento import abre_un_acta
+
+        assert abre_un_acta("WM\nMM\n'<^-\n';I-.\nR\"-:\nACTA NS 2\nACTA DEL COMITE DE EDUCACION")
+
+    def test_la_tabla_de_apertura_abre_aunque_el_encabezado_no_se_lea(self) -> None:
+        from resolutions.domain.puntas_del_documento import abre_un_acta
+
+        assert abre_un_acta("ACTA I'I2\nACTA DEL CONSEJO DIRECTIVO\nFECHA: SEPTIEMBRE 2 DE 1.971\nHORA: 10 A.M.")
+
+    def test_la_portada_de_la_seccion_va_con_el_acta_de_detras(self) -> None:
+        from resolutions.domain.puntas_del_documento import (
+            abre_un_acta,
+            tramos_por_las_puntas,
+        )
+
+        textos = {
+            1: "ACTA No. 7\nFecha: Noviembre 30/71\nHora: 2 p.m.\n... se levanta la sesion. Presidente; Secretario",
+            2: "ACTAS\nCONSEJO DIRECTIVO FACULTAD DE MEDICINA",
+            3: "ACTA I'I2\nFECHA: SEPTIEMBRE 2 DE 1.971\nHORA: 10 A.M.\n...",
+        }
+        assert tramos_por_las_puntas([1, 2, 3], textos.__getitem__, abre_un_acta) == [[1], [2, 3]]
+
+
+class TestElOrganoYLaFechaQueEscribeElActa:
+    """El libro del Comité trae también actas del Consejo Directivo: cada una con el suyo y su fecha (2026-12-01)."""
+
+    LIBRO = "UPD0000003 ACTAS DE COMITÉ EDUCACION MEDICA 1970-1972.pdf"
+
+    @pytest.mark.parametrize(
+        "renglon",
+        ["ACTA DEL C®SEJO DIRECTIVO EXTRAORDINARIO DE U FACULTAD", "ACTA. lEL Genojo DIRECTIVO DE lA FACULTAD", "ACTA i)EL CCKSEJO DIRECTIVO"],
+    )
+    def test_el_consejo_directivo_escrito(self, renglon: str) -> None:
+        from resolutions.domain.acta_consejo import organo_escrito
+
+        assert organo_escrito(f"ACTA No. 16\n{renglon}\nFecha: Septiembre 14 de 1.971") == "CONSEJO DIRECTIVO"
+
+    def test_el_nombre_lleva_el_organo_del_acta_y_el_comite_el_del_libro(self) -> None:
+        from resolutions.application.acta_consejo import nombre_del_acta_de_consejo
+
+        assert nombre_del_acta_de_consejo("ACTA No. 16", "16", "14-09-1971", (21, 29), libro=self.LIBRO, organo="CONSEJO DIRECTIVO") == (
+            "ACTA No. 16 - CONSEJO DIRECTIVO - 14-09-1971"
+        )
+        assert nombre_del_acta_de_consejo("ACTA No. 1", "1", "26-11-1970", (2, 4), libro=self.LIBRO, organo="COMITE") == (
+            "ACTA No. 1 - COMITE DE EDUCACION MEDICA - 26-11-1970"
+        )
+
+    def test_en_un_libro_sin_organo_propio_nada_cambia(self) -> None:
+        from resolutions.domain.acta_consejo import organo_de_la_fila
+
+        assert organo_de_la_fila("CONSEJO DIRECTIVO", "1ACTAS DE CONSEJO N°22 Y 23 2016.pdf") is None
+
+    @pytest.mark.parametrize(
+        ("texto", "esperada"),
+        [
+            ("ACTA No. 1\nFecha: Noviembre 26/70\nHora: 2:30 p.m.", "1970-11-26"),
+            ("ACTA No. 4\nFecha: Enero 22 de 1.971\nHora: 2:30 P.M.", "1971-01-22"),
+            ("# Acta N.º 25 -\n(De Octubre 18/60)\nA las 8:10 p.m. se reunieron", "1960-10-18"),
+        ],
+    )
+    def test_la_fecha_de_mes_y_anio_corto_o_con_punto(self, texto: str, esperada: str) -> None:
+        assert str(leer_acta([texto]).fecha) == esperada
+
+    def test_la_sesion_extraordinaria_del_directivo(self) -> None:
+        texto = "ACTA No. 16\nACTA DEL C®SEJO DIRECTIVO EXTRAORDINARIO DE U FACULTAD\nFecha: Septiembre 14 de 1.971"
+        assert leer_acta([texto]).sesion == "EXTRAORDINARIA"

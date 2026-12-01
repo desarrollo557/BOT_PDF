@@ -28,7 +28,7 @@ import re
 from collections.abc import Mapping
 
 from ..application.fuid import FuidRow
-from ..domain.acta_consejo import organo_del_libro, serie_del_acta, sin_cortes
+from ..domain.acta_consejo import organo_de_la_fila, serie_del_acta, sin_cortes
 from .fuid_actas_de_grado import NO_LEIDO, ubicacion
 
 
@@ -56,7 +56,7 @@ def asunto_del_acta(fila: Mapping[str, object]) -> str:
     DIRECTIVO», «ACTA DE COMITE DE EDUCACION MEDICA» (el operador, 2026-11-30).
     """
     serie = serie_del_acta(str(fila.get("acta") or ""))
-    if organo := organo_del_libro(str(fila.get("archivo") or "")):
+    if organo := organo_de_la_fila(str(fila.get("organo") or "") or None, str(fila.get("archivo") or "")):
         return f"ACTA DE {organo}" + (" - EXTRAORDINARIA" if "EXTRAORDINARI" in serie else "")
     return serie
 
@@ -87,6 +87,7 @@ def asunto_con_resumen(fila: Mapping[str, object], resumen: str | None = None) -
         fila.get("fecha"),
         (fila.get("pagina_inicial"), fila.get("pagina_final")),
         libro=fila.get("archivo"),
+        organo=fila.get("organo"),
     )
 
 

@@ -227,7 +227,9 @@ VENTANA_DEL_ORGANO = 220
 #: La clase de sesión cuando el encabezado no la dice: «SESIÓN ORDINARIA» en la
 #: citación, «CONSEJO DE FACULTAD ORDINARIO» en la planilla de asistencia.
 _SESION = re.compile(
-    r"\b(?:SESION|REUNION|CONSEJO(?:\s+DE\s+FACULTAD|\s+ACADEMICO|\s+SUPERIOR)?)\s+"
+    # «… CONSEJO DIRECTIVO EXTRAORDINARIO», con «Consejo» destrozado por la capa:
+    # «ACTA DEL C®SEJO DIRECTIVO EXTRAORDINARIO» (UPD3859703, 2026-12-01).
+    r"\b(?:SESION|REUNION|DIRECTIVO|CONSEJO(?:\s+DE\s+FACULTAD|\s+ACADEMICO|\s+SUPERIOR|\s+DIRECTIVO)?)\s+"
     r"(ORDINARI[AO]|EXTRAORDINARI[AO])\b",
     re.IGNORECASE,
 )
@@ -286,6 +288,10 @@ class ActaDeConsejo:
     #: De un acta manuscrita de examen de grado de 1924-1946 (caja 00C003362):
     #: «PREPARATORIO», «FINAL», o vacío si no dice cuál. No trae número ni cédula.
     examen: str | None = None
+    #: El órgano que el acta escribe debajo de su número: «ACTA DEL CONSEJO
+    #: DIRECTIVO DE LA FACULTAD…» es del Consejo Directivo aunque vaya en el
+    #: libro del Comité de Educación Médica (UPD3859703, 2026-12-01).
+    organo: str | None = None
 
     @property
     def encabezado(self) -> str | None:
@@ -368,11 +374,48 @@ class EncabezadoDeActa:
         return (self.valor, self.bis)
 
 
+#: El «Nº» del encabezado que la capa del escáner lee como una letra o una
+#: cifra, solo en su renglón: «ACTA Nfl 1», «ACTA NS 2», «ACTA N 9 4», «ACTANe
+#: 5», «ACTA N9 6», «ACTAN2 7», «ACTA N2 15» (Comité de Educación Médica,
+#: UPD3859703, 1970-1972). El número del acta es el que sigue: leídos tal cual
+#: eran la 5, la 9 o ninguna, y el Acta 1 iba pegada a la 2 (2026-12-01).
+_ORDINAL_LEIDO_APARTE = re.compile(
+    r"^(?P<cabeza>[^\w\n]{0,6}[AO]CTA)\s*N\s*(?:[SB92E]|F[LI])\s+(?P<numero>\d{1,3})(?P<cola>[^\w\n]{0,4})$",
+    re.IGNORECASE | re.MULTILINE,
+)
+#: Y pegado al número: «ACTA NB3» es la 3, «ACTA N216» la 16. La cifra pegada
+#: sólo se quita si con ella el número no puede ser de un acta (más de 60).
+_ORDINAL_LEIDO_PEGADO = re.compile(
+    r"^(?P<cabeza>[^\w\n]{0,6}[AO]CTA)\s*N(?P<ordinal>[B29])(?P<numero>\d{1,2})(?P<cola>[^\w\n]{0,4})$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+_JICTA = re.compile(r"^([^\w\n]{0,6})JI(CTA\s*N)", re.IGNORECASE | re.MULTILINE)
+
+
+def _con_el_ordinal_leido(plano: str) -> str:
+    """El texto con el «Nº» mal leído de cada encabezado vuelto «No.», para que su número sea el suyo."""
+
+    def pegado(hallado: re.Match[str]) -> str:
+        ordinal, numero = hallado.group("ordinal"), hallado.group("numero")
+        if ordinal.isdigit() and int(ordinal + numero) <= NUMERO_DE_ACTA_MAXIMO:
+            return hallado.group(0)
+        return f"{hallado.group('cabeza')} No. {numero}{hallado.group('cola')}"
+
+    # «JICTA N220»: la A leída «JI» (UPD3859703 pág. 30, el Acta Nº 20).
+    plano = _JICTA.sub(r"\g<1>A\g<2>", plano)
+    plano = _ORDINAL_LEIDO_APARTE.sub(
+        lambda hallado: f"{hallado.group('cabeza')} No. {hallado.group('numero')}{hallado.group('cola')}", plano
+    )
+    return _ORDINAL_LEIDO_PEGADO.sub(pegado, plano)
+
+
 def encabezados_de_acta(paginas: Sequence[str]) -> list[EncabezadoDeActa]:
     """Todos los encabezados de acta de esas páginas, en su orden."""
     encontrados: list[EncabezadoDeActa] = []
     for numero_de_pagina, texto in enumerate(paginas, start=1):
-        plano = _plano(texto)
+        plano = _con_el_ordinal_leido(_plano(texto))
         mayusculas = plano.upper()
         apertura = sum(1 for rotulo in _ROTULOS_DE_APERTURA if rotulo in mayusculas) >= 2
         for match in _ENCABEZADO.finditer(plano):
@@ -559,7 +602,12 @@ def leer_acta(paginas: Sequence[str], *, hoy: date | None = None) -> ActaDeConse
 
     if not encontrados:
         fecha, dia = _fecha_rotulada(paginas, hoy=hoy)
-        return ActaDeConsejo(sesion=_sesion_suelta(paginas), fecha=fecha, dia_impreso=dia)
+        return ActaDeConsejo(
+            sesion=_sesion_suelta(paginas),
+            fecha=fecha,
+            dia_impreso=dia,
+            organo=next((o for o in (organo_escrito(p) for p in paginas[:2]) if o), None),
+        )
 
     # El que dice la clase de sesión manda: es el encabezado de verdad, y los
     # que no la dicen suelen ser el membrete corrido de las páginas siguientes
@@ -599,7 +647,44 @@ def leer_acta(paginas: Sequence[str], *, hoy: date | None = None) -> ActaDeConse
         dia_impreso=dia,
         pagina=elegido.pagina,
         bis=elegido.bis,
+        organo=organo_escrito(texto),
     )
+
+
+#: «ACTA DEL CONSEJO DIRECTIVO DE LA FACULTAD», «ACTA DEL COMITE DE EDUCACION»,
+#: en el renglón del encabezado. La capa del escáner destroza «del Consejo»
+#: -- «ACTA I)EL CCKSEJO», «ACTA DEL C®SEJO», «ACTA. lEL Genojo», «ACTA lEL
+#: CCNaSJO» (UPD3859703) --, pero «DIRECTIVO» y «COMITE» se leen.
+_ORGANO_ESCRITO = re.compile(
+    r"\bACTA\b[^\n]{0,30}?(?:(?P<directivo>\bDIRECTIVO\b)|(?P<comite>\bCOM[EI]TE\b))",
+    re.IGNORECASE,
+)
+#: Cuánto del principio de la hoja del encabezado se mira.
+PRINCIPIO_DEL_ORGANO = 1200
+
+
+def organo_escrito(texto: str) -> str | None:
+    """El órgano que el acta escribe en su encabezado: «CONSEJO DIRECTIVO», «COMITE», o ``None``."""
+    hallado = _ORGANO_ESCRITO.search(_plano(texto or "")[:PRINCIPIO_DEL_ORGANO])
+    if hallado is None:
+        return None
+    return "CONSEJO DIRECTIVO" if hallado.group("directivo") else "COMITE"
+
+
+def organo_de_la_fila(escrito: str | None, libro: str | None) -> str | None:
+    """El órgano con que se nombra un acta: el que ella escribe, en un libro que declara el suyo.
+
+    Sólo en los libros de un órgano propio (``organo_del_libro``); en los demás
+    -- los consejos de facultad de Odontología -- nada cambia. El comité que el
+    acta escribe a secas se nombra como lo dice el libro: «COMITE DE EDUCACION
+    MEDICA».
+    """
+    del_libro = organo_del_libro(libro)
+    if del_libro is None or escrito is None:
+        return del_libro
+    if escrito == "COMITE" and del_libro.startswith("COMITE"):
+        return del_libro
+    return escrito
 
 
 #: El membrete corrido de los libros de 2000-2006, que lleva la fecha de la
@@ -677,6 +762,18 @@ _ANIO_PARTIDO = re.compile(r"\b(19|20)(\d)\s*[-–.]\s*(\d)\b")
 PARECIDO_DEL_MES = 0.7
 
 
+_ANIO_CON_PUNTO = re.compile(r"\b(1)[.,](9\d\d)\b")
+_MES_DIA_Y_ANIO_CORTO = re.compile(rf"\b({_MES})\.?\s+(\d{{1,2}})\s*/\s*(\d{{2}})\b(?!\s*/)", re.IGNORECASE)
+#: El año en dos cifras: hasta aquí es del 2000; desde aquí, del 1900.
+SIGLO_DEL_ANIO_CORTO = 30
+
+
+def _con_el_anio_entero(hallado: re.Match[str]) -> str:
+    mes, dia, corto = hallado.groups()
+    siglo = 2000 if int(corto) < SIGLO_DEL_ANIO_CORTO else 1900
+    return f"{dia} de {mes} de {siglo + int(corto)}"
+
+
 def _fechas_sin_ocr(plano: str) -> str:
     """El texto con los años y los meses que el OCR desfiguró, devueltos a su forma.
 
@@ -688,6 +785,11 @@ def _fechas_sin_ocr(plano: str) -> str:
     """
     import difflib
 
+    # «Enero 22 de 1.971», con el punto de los miles en el año, y «Noviembre
+    # 26/70», «(De Octubre 18/60)»: el mes, el día y el año en dos cifras
+    # (Medicina 1960-1972, UPD3859703 y UPD3859712; 2026-12-01).
+    plano = _ANIO_CON_PUNTO.sub(r"\1\2", plano)
+    plano = _MES_DIA_Y_ANIO_CORTO.sub(_con_el_anio_entero, plano)
     texto = _ANIO_DEL_OCR.sub(lambda m: m.group(0).translate(_CIFRA_DEL_OCR), plano)
 
     texto = _ANIO_PARTIDO.sub(r"\1\2\3", texto)

@@ -34,6 +34,8 @@ _CIERRE = re.compile(
     r"PARA\s+CONSTANCIA|EN\s+CONSTANCIA|EN\s+TESTIMONIO|SE\s+FIRMA\b|\bFIRMA[NM]\b"
     r"|COMUNIQUESE|CUMPLASE|PUBLIQUESE|NOTIFIQUESE|\bDAD[AO]\s+EN\s+C\w*"
     r"|SE\s+LEVANTO\s+LA\s+SESION|DIO\s+POR\s+TERMINAD|HAN\s+INTERVENIDO|HAYAN\s+INTERVENIDO|INTERVINIERON"
+    # «Siendo las 5 p.m. se levanta la sesión» (Comité de Educación Médica, 1970).
+    r"|LEVANTA\s+LA\s+SESION"
     # Las firmas al pie: el cargo de quien firma.
     r"|\bEL\s+SECRETARIO\b|\bLA\s+SECRETARIA\b|\bEL\s+PRESIDENTE\b|\bEL\s+DECANO\b\W*$"
 )
@@ -46,7 +48,9 @@ LARGO_DEL_FINAL = 420
 #: escolar»). «Lectura del Acta de la sesión anterior» no abre nada.
 _ABRE_UN_ACTA = re.compile(
     r"^[^\w\n]{0,8}(?:[\w/.]{1,8}\s+){0,3}?"
-    r"(?:[AO]CTA\s+(?:N|[0O]\W|#|[A-Z]\s+\d)|(?:EN|CON)\s+(?:LA\s+C[IU]\w{2,10}\s+DE|CARTAGENA\W))",
+    # «ACTANe 5», «ACTAN2 7»: el «Nº» pegado a «ACTA»; «ACTANDO» no.
+    r"(?:[AO]CTA\s*N(?![A-Z]{2})|[AO]CTA\s+(?:[0O]\W|#|[A-Z]\s+\d)"
+    r"|(?:EN|CON)\s+(?:LA\s+C[IU]\w{2,10}\s+DE|CARTAGENA\W))",
     re.MULTILINE,
 )
 #: La resolución que abre: «Resolución Nº 363», «Resolución #156», «Resolución
@@ -67,19 +71,51 @@ def _plano(texto: str) -> str:
 
 
 def cierra_su_documento(texto: str) -> bool:
-    """Si la hoja termina como termina un documento: su fórmula de cierre o sus firmas."""
+    """Si la hoja termina como termina un documento: su fórmula de cierre o sus firmas.
+
+    Las firmas sin artículo también: «Presidente: … Secretario» al pie, los dos
+    cargos (Comité de Educación Médica, 1970-1972).
+    """
     final = re.sub(r"\s+", " ", _plano(texto)).strip()[-LARGO_DEL_FINAL:]
-    return bool(_CIERRE.search(final))
+    return bool(_CIERRE.search(final)) or ("PRESIDENT" in final and "SECRETARI" in final)
+
+
+#: Un renglón que dice algo: con al menos una palabra de tres letras. Las
+#: manchas del escaneo que la capa lee como «WM», «MM» o «'<^-» no cuentan, y
+#: empujaban el encabezado fuera de los primeros renglones (UPD3859703 pág. 5).
+_RENGLON_CON_PALABRAS = re.compile(r"[A-Z]{3}")
 
 
 def _principio(texto: str) -> str:
-    renglones = [renglon for renglon in _plano(texto).splitlines() if renglon.strip()]
+    renglones = [renglon for renglon in _plano(texto).splitlines() if _RENGLON_CON_PALABRAS.search(renglon)]
     return "\n".join(renglones[:RENGLONES_DEL_PRINCIPIO])
 
 
+#: La tabla con que abre un acta mecanografiada, «Fecha: Septiembre 2 de
+#: 1.971 / Hora: / Sitio:», aunque el encabezado no se lea («ACTA I'I2»,
+#: UPD3859703 pág. 15).
+_ROTULOS_DE_LA_TABLA = (re.compile(r"\bFECHA\s*:"), re.compile(r"\bHORA\s*:"), re.compile(r"\b(?:SITIO|LUGAR)\s*:"))
+ROTULOS_QUE_ABREN = 2
+
+
 def abre_un_acta(texto: str) -> bool:
-    """Si la hoja empieza un acta: su encabezado o su apertura narrada en los primeros renglones."""
-    return bool(_ABRE_UN_ACTA.search(_principio(texto)))
+    """Si la hoja empieza un acta: su encabezado, su apertura narrada o su tabla de apertura en los primeros renglones."""
+    principio = _principio(texto)
+    if _ABRE_UN_ACTA.search(principio):
+        return True
+    return sum(1 for rotulo in _ROTULOS_DE_LA_TABLA if rotulo.search(principio)) >= ROTULOS_QUE_ABREN
+
+
+#: La portada de un libro o de una sección: pocas palabras, «ACTAS CONSEJO
+#: DIRECTIVO FACULTAD DE MEDICINA» (UPD3859703 pág. 14).
+_PORTADA = re.compile(r"\bACTAS\b|\bLIBRO\b|\bRESOLUCIONES\b")
+PALABRAS_DE_UNA_PORTADA = 30
+
+
+def es_portada(texto: str) -> bool:
+    """Si la hoja es la portada de un libro o de una sección: casi nada escrito, y lo que se escribe la nombra."""
+    palabras = re.findall(r"[A-Z]{2,}", _plano(texto))
+    return 0 < len(palabras) <= PALABRAS_DE_UNA_PORTADA and bool(_PORTADA.search(" ".join(palabras)))
 
 
 def abre_una_resolucion(texto: str) -> bool:
@@ -115,13 +151,14 @@ def tramos_por_las_puntas(
     """
     if not paginas:
         return []
+    del_documento = set(paginas)
     tramos = [[paginas[0]]]
     for pagina in paginas[1:]:
-        if (
-            pagina not in no_abren
-            and pagina > 1
-            and abre(texto_de(pagina))
-            and cierra_su_documento(texto_de(pagina - 1))
+        if pagina not in no_abren and pagina > 1 and cierra_su_documento(texto_de(pagina - 1)) and (
+            abre(texto_de(pagina))
+            # La portada de la sección que viene va con lo que abre detrás de
+            # ella, no con lo que acaba de cerrar (UPD3859703 págs. 14-15).
+            or (pagina + 1 in del_documento and es_portada(texto_de(pagina)) and abre(texto_de(pagina + 1)))
         ):
             tramos.append([pagina])
         else:
