@@ -143,7 +143,10 @@ _DIA = "lunes|martes|miercoles|jueves|viernes|sabado|domingo"
 _ENCABEZADO = re.compile(
     # «ACTAN° 002»: el OCR pega la N a ACTA. Y «Acta. N° 1.», con su punto,
     # como lo escribe la mano del Consejo Directivo de 1945 (2026-11-30).
-    r"^[^\w\n]{0,6}ACTA\.?(?:\s+|(?=N[°º”“»\"']))"
+    # «Octa 0º 29»: así lee el OCR el «Acta Nº 29» de la mano del Consejo
+    # Directivo de 1960 (UPD3859712 pág. 35); con la O sólo vale si lleva el
+    # rótulo del número (``encabezados_de_acta``), que «Octavo» no lo trae.
+    r"^[^\w\n]{0,6}(?P<acta>[AO])CTA\.?(?:\s+|(?=N[°º”“»\"']))"
     r"(?:DEL?\s+)?"
     r"(?:(?:LA\s+)?(?:SESION|REUNION)\s+)?"
     r"(?:CONSEJO\s+DE\s+[A-Z]{5,10}\s+)?"
@@ -151,7 +154,9 @@ _ENCABEZADO = re.compile(
     # El «°» del número lo lee el OCR como comillas: «ACTA N” 019», «N» 023»;
     # y como asterisco o como «®»: «ACTA N* 22», «N** 01», «N® 09» (Odontología,
     # cuatro actas que no existían en el inventario, 2026-10-30).
-    r"(?P<rotulo>N(?:RO|UM|O|º|°|[”“»\"'*®]{1,2})?\s*[.:°º,”“»\"'*®]?|NUMERO|#)?\s*"
+    # «Acta N.º 25», con el punto antes del «º», y el «Nº» leído «0º» (la mano
+    # del Consejo Directivo de 1960, UPD3859712; 2026-12-01).
+    r"(?P<rotulo>(?:N|[0O](?=\s*[º°]))(?:RO|UM|O|º|°|[”“»\"'*®]{1,2})?\s*[.:°º,”“»\"'*®]{0,2}|NUMERO|#)?\s*"
     # Las letras que el OCR confunde con cifras: O/I/l, y en mayúscula S, B, G
     # y Z («ACTA No. OS» era el 08). Un número con letras se confirma después
     # con el membrete corrido de la hoja siguiente.
@@ -184,7 +189,12 @@ _ROTULOS_DE_APERTURA = (
 
 #: La apertura narrada de un acta antigua, sin la tabla de rótulos: «se reunió…
 #: el Consejo Directivo», «el Consejo… se reunió» (2026-11-30).
-_APERTURA_NARRADA = re.compile(r"\bSE\s+REUNI[OÓ]\b.{0,250}?\bCONSEJO\b|\bCONSEJO\b.{0,150}?\bSE\s+REUNI[OÓ]\b", re.DOTALL)
+#: Y en plural, «se reunieron en el Decanato… los siguientes miembros del
+#: Consejo Directivo» (1960-1963, UPD3859712; 2026-12-01).
+_APERTURA_NARRADA = re.compile(
+    r"\bSE\s+REUNI(?:[OÓ]|ERON)\b.{0,250}?\bCONSEJO\b|\bCONSEJO\b.{0,150}?\bSE\s+REUNI(?:[OÓ]|ERON)\b",
+    re.DOTALL,
+)
 #: Cuánto detrás del encabezado se busca esa apertura.
 VENTANA_DE_LA_APERTURA_NARRADA = 700
 
@@ -379,6 +389,8 @@ def encabezados_de_acta(paginas: Sequence[str]) -> list[EncabezadoDeActa]:
                 not cifras.isdigit()
                 or int(cifras) == 0
                 or (not any(c.isdigit() for c in crudo) and not match.group("rotulo"))
+                # «Octa» sólo es «Acta» con el rótulo del número detrás.
+                or (match.group("acta").upper() == "O" and not match.group("rotulo"))
             ):
                 continue
             if _LETRAS_DUDOSAS & set(crudo):
@@ -402,7 +414,42 @@ def encabezados_de_acta(paginas: Sequence[str]) -> list[EncabezadoDeActa]:
                     bis=_BIS.match(plano, match.end()) is not None,
                 )
             )
+        if not any(e.pagina == numero_de_pagina for e in encontrados):
+            encontrados.extend(_encabezados_con_su_fecha(plano, mayusculas, numero_de_pagina))
     return encontrados
+
+
+#: El encabezado manuscrito con su fecha en el renglón de abajo, que es como
+#: abre cada acta el Consejo Directivo de Medicina de 1960-1963: «Acta Nº 22 /
+#: (De Agosto 14/61)». El OCR lee el «Nº» como «f», «A» o «1/2» y el «Acta»
+#: como «Nota»: «# Acta f 22», «# Acta A 6», «Nota N° 8». Una palabra corta
+#: delante del número no basta para creer un encabezado; con la fecha entre
+#: paréntesis justo debajo, sí: es la forma fija del libro. 21 actas de
+#: UPD3859712 no se veían; comprobado en el papel (2026-12-01).
+_ENCABEZADO_CON_SU_FECHA = re.compile(
+    r"^[^\w\n]{0,6}(?:[AO]CTA|NOTA)\s+(?:[^\s\d]{1,3}\s*)?(?P<numero>\d{1,3})\b[^\n(]{0,8}"
+    r"\n?[^\w\n(]{0,4}\(\s*(?:DE|DO|NO|DEL)\s+[A-Z]{3,12}\.?\s+\d{1,2}\s*(?:/|DE)\s*\d{2,4}",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _encabezados_con_su_fecha(plano: str, mayusculas: str, pagina: int) -> list[EncabezadoDeActa]:
+    hallados = []
+    for match in _ENCABEZADO_CON_SU_FECHA.finditer(plano):
+        if int(match.group("numero")) == 0:
+            continue
+        hallados.append(
+            EncabezadoDeActa(
+                pagina=pagina,
+                numero=match.group("numero"),
+                sesion=None,
+                # La fecha de la sesión bajo el número es la apertura: abre.
+                fuerte=True,
+                organo=_organo(mayusculas, match.start(), match.end()),
+                fin=match.end(),
+            )
+        )
+    return hallados
 
 
 def _confirmado_por_el_corrido(paginas: Sequence[str], pagina: int, cifras: str) -> str:
@@ -896,12 +943,26 @@ def sin_actas_ajenas_al_nombre(
     que es un anexo. Lo que va antes de la primera acta del nombre pasa a ser de
     las páginas previas. Si ninguna acta del libro está en el nombre, el nombre
     no sirve y no se toca nada.
+
+    Tampoco si el nombre no describe las actas del libro (2026-12-01): si la
+    mayoría de las numeradas no está en él, o si un número del nombre sale en
+    dos actas -- la numeración empieza otra vez cada año --, las de fuera no
+    son anexos. «ACTAS DEL CONSEJO DIRECTIVO N° 11-23-1960-1963» trae las actas
+    23 a 31 de 1960 y desde la 1 cada año siguiente: comprobado en el papel y
+    contra el inventario del cliente, que lista 88 sesiones; leído como «de la
+    11 a la 23», el libro salía en 20 PDF, uno de 103 páginas.
     """
     actas = [leer_acta(paginas[t.desde - 1 : t.hasta]) for t in reparto.tramos]
     propias = [
         a.numero is not None and a.numero.isdigit() and int(a.numero) in numeros for a in actas
     ]
     if not any(propias):
+        return reparto
+    numeradas = [a for a in actas if a.numero is not None and a.numero.isdigit()]
+    if sum(propias) * 2 < len(numeradas):
+        return reparto
+    vistas = Counter((int(a.numero), a.bis) for a, propia in zip(actas, propias, strict=True) if propia and a.numero)
+    if any(veces > 1 for veces in vistas.values()):
         return reparto
     unidos: list[TramoDeActa] = []
     previas = reparto.previas
@@ -1001,6 +1062,11 @@ def actas_del_pdf(paginas: Sequence[str], *, hoy: date | None = None) -> ActasDe
         if inicios and encabezado.clave == inicios[-1].clave:
             continue
         inicios.append(encabezado)
+    if not inicios:
+        # Sin un solo «Acta N°»: el libro de actas narradas, que abren con «En
+        # la ciudad de Cartagena, a los…» (UPD3859695 salía en un solo PDF de
+        # 200 páginas; el inventario del cliente lista 105 actas; 2026-12-01).
+        return actas_narradas_del_pdf(paginas) or entero
     if len(inicios) <= 1:
         return entero
 
@@ -1032,6 +1098,61 @@ def actas_del_pdf(paginas: Sequence[str], *, hoy: date | None = None) -> ActasDe
 
 #: Cuántas actas por delante se mira si la numeración del libro sigue.
 ACTAS_PARA_SEGUIR_LA_SERIE = 8
+
+
+# -- el acta narrada, sin número ----------------------------------------------
+#
+#: El acta manuscrita antigua empieza la hoja con su fecha y sin número: «En la
+#: Ciudad de Cartagena a los diez y siete días del mes de Abril de 1913 se
+#: constituyó en el salón respectivo el Jurado de examen…» (exámenes de 1913-
+#: 1928, UPD3859683) o, desde 1935, «En Cartagena, a los…», a veces con un
+#: título delante: «# Concurso para Internos En Cartagena, a los veinte y seis
+#: días…» (Consejo Examinador de 1926-1947, UPD3859695). El OCR de esa letra
+#: desfigura casi todo -- «Ciudad de México», «del mundo Septiembre», «se
+#: conducirá el jurado de reanir», «Con la Ciudad», «Ciutat» --, pero el
+#: principio de la hoja sobrevive, y una hoja que sigue a otra no empieza así.
+#: Medido contra el inventario del cliente (2026-12-01): UPD3859683, de 156 a
+#: 241 de 243 actas; UPD3859695, que salía entero en un PDF, 103 de 105.
+_PRINCIPIO_CON_LA_CIUDAD = re.compile(r"^.{0,40}?\b(?:EN|CON)\s+(?:LA\s+C[IU]\w{2,10}\s+DE\b|CARTAGENA\b)")
+_QUE_SE_CONSTITUYE = re.compile(
+    r"\bSE\s+CON\w{2,10}|\bSE\s+REUNI\w*|\bSE\s+PRESEN\w*|\bJURADO\b|\bCONSEJO\b"
+)
+#: Hasta dónde se mira: el principio, y las primeras líneas para el verbo.
+PRINCIPIO_DE_LA_HOJA = 160
+PRIMERAS_LINEAS = 420
+#: Las imágenes que el OCR incrusta en su markdown: «![img-0.jpeg](img-0.jpeg)».
+_IMAGEN_DEL_OCR = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+
+
+def abre_con_la_ciudad(plano: str) -> bool:
+    """Si la hoja empieza con «En la ciudad de …» y en sus primeras líneas se constituye un jurado o un consejo.
+
+    ``plano`` va sin tildes y en mayúsculas; los saltos de renglón se juntan aquí.
+    """
+    plano = re.sub(r"\s+", " ", _IMAGEN_DEL_OCR.sub(" ", plano))
+    return bool(_PRINCIPIO_CON_LA_CIUDAD.search(plano[:PRINCIPIO_DE_LA_HOJA])) and bool(
+        _QUE_SE_CONSTITUYE.search(plano[:PRIMERAS_LINEAS])
+    )
+
+
+def actas_narradas_del_pdf(paginas: Sequence[str]) -> ActasDelPdf | None:
+    """El libro de actas narradas, sin «Acta N°»: un acta por cada hoja que abre con la ciudad.
+
+    ``None`` si no hay al menos dos: entonces el libro no es de esos y se queda
+    como estaba. Lo que va antes de la primera son las páginas previas.
+    """
+    comienzos = [
+        numero
+        for numero, texto in enumerate(paginas, start=1)
+        if abre_con_la_ciudad(_plano(texto).upper())
+    ]
+    if len(comienzos) < 2:
+        return None
+    tramos = tuple(
+        TramoDeActa(desde, comienzos[indice + 1] - 1 if indice + 1 < len(comienzos) else len(paginas))
+        for indice, desde in enumerate(comienzos)
+    )
+    return ActasDelPdf(tramos=tramos, previas=(1, comienzos[0] - 1) if comienzos[0] > 1 else None)
 
 
 def sin_actas_fuera_de_serie(

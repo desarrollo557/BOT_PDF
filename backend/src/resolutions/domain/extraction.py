@@ -10,10 +10,23 @@ from .resolution_code import ResolutionCode
 # Tokens that sit between the anchor and the number and carry no meaning.
 _SEPARATOR_TOKENS = frozenset(
     {
-        "N", "N°", "Nº", "N.", "NO", "NO.", "NE", "NRO", "NRO.", "NRO:",
+        # «N.º» y «N.°», con el punto antes del ordinal: así lee el OCR la mano
+        # del Decano de Medicina de 1939-1946 (UPD3859716). Sin ellos, las
+        # resoluciones 363, 365 y 366 no daban número y se pegaban a la 362;
+        # comprobado en el papel y contra el inventario del cliente (2026-12-01).
+        "N", "N°", "Nº", "N.", "N.º", "N.°", "NO", "NO.", "NE", "NRO", "NRO.", "NRO:",
         "NUM", "NUM.", "NUMERO", "#", ":", "-", "–", "—", ".", "·",
     }
 )
+
+#: El «Nº» de una mano antigua leído como otra letra o una cifra con su
+#: ordinal: «Resolución 8º 151», «Resolución D.º 19», «Resolución 2º 9 Bis»
+#: (UPD3859716, 1945-1946). Sólo cuenta como partícula si detrás va el número:
+#: la lectura se para en la primera palabra que no es ni partícula ni número.
+_PARTICULA_DEL_OCR = re.compile(r"^[N8D2O0]\.?[º°]\.?$")
+#: Lo que la mano o el OCR dejan pegado detrás del número: «N° 150:», «Nº
+#: 173=.», «151º:» (UPD3859716). Con ello, el número no parecía un número.
+_COLA_DEL_NUMERO = re.compile(r"(?<=\d)[º°:=]+\.?$")
 
 _CODE_SHAPE = re.compile(r"^[A-Z0-9º°#][A-Z0-9/\-.º°]*$")
 
@@ -121,9 +134,14 @@ def _first_code(segment: str, *, admite_una_cifra: bool = False) -> tuple[Resolu
         # detrás. La 00191 de 2025 está impresa «RESOLUCIÓN N°. 00191», y sin
         # esto su página no daba ni un candidato: la resolución entera se
         # archivaba dentro de la 00190.
-        if cleaned in _SEPARATOR_TOKENS or cleaned.rstrip(".:") in _SEPARATOR_TOKENS:
+        if (
+            cleaned in _SEPARATOR_TOKENS
+            or cleaned.rstrip(".:=") in _SEPARATOR_TOKENS
+            or _PARTICULA_DEL_OCR.match(cleaned)
+        ):
             numbered = True
             continue
+        cleaned = _COLA_DEL_NUMERO.sub("", cleaned)
         cleaned = _cifras_del_ocr(cleaned)
         if admite_una_cifra and numbered and (sola := _UNA_CIFRA.match(cleaned)):
             # El número de una cifra con su partícula, en el encabezado: la 005

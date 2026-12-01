@@ -1,0 +1,205 @@
+"""La división del bot contra el inventario del cliente, arbitrada en el papel (2026-12-01).
+
+El operador trajo el inventario oficial de la carpeta 13 de Medicina (INVE.xls,
+FUID FO-GD-008, 1.677 filas para 11 libros) y pidió comparar y decidir, en cada
+diferencia, quién falla: el inventario lo hicieron personas y el bot corta solo.
+Cada clase fija una diferencia que el papel resolvió en contra del bot:
+
+* el formulario impreso del acta de grado (1946-1975) cuya capa de texto viene
+  revuelta abría acta sólo si la frase salía en orden: 24 actas de UPD3859684
+  iban pegadas a la de delante (el inventario trae 196, una por hoja);
+* los encabezados de las actas manuscritas del Consejo Directivo de 1960-1963,
+  «Acta N.º 25» y «Octa 0º 29», no se veían, y «se reunieron» no contaba como
+  apertura narrada;
+* el «N° 11-23» del nombre del libro se tomaba por las actas que trae, y el
+  libro, que reinicia la numeración cada año, salía en 20 PDF de 88 actas;
+* el mismo libro abre cada acta con su fecha debajo, «Acta f 22 / (De Agosto
+  14/61)», y el «Nº» leído «f» o «A» la escondía;
+* las actas narradas sin número, «En la ciudad de Cartagena, a los…» (exámenes
+  de 1913-1928 en UPD3859683; Consejo Examinador de 1926-1947 en UPD3859695,
+  que salía en un solo PDF de 200 páginas);
+* el número de las resoluciones manuscritas de 1939-1946 (UPD3859716), «N.º
+  363», «8º 151º:», «Nº 173=.», «#156.»: 55 PDF llevaban de 2 a 5 resoluciones.
+
+El papel también le quitó la razón al inventario en otras: actas que no lista
+(UPD3859700 págs. 58-60; UPD3859702 trae unas 400 y lista 161), hojas de
+continuación anotadas como documento propio (UPD3859712 págs. 16, 31 y 46) y
+fechas o números mal copiados. Ésas no se fijan aquí: el bot ya acertaba.
+
+Los nombres y los textos son inventados: ningún dato real va al repositorio.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from resolutions.domain.acta_consejo import (
+    ActasDelPdf,
+    TramoDeActa,
+    abre_con_la_ciudad,
+    actas_del_pdf,
+    encabezados_de_acta,
+    sin_actas_ajenas_al_nombre,
+)
+from resolutions.domain.acta_grado import (
+    GRADUADO,
+    SIGUE,
+    abre_el_formulario,
+    clase_de_hoja,
+)
+from resolutions.domain.extraction import extract_candidates
+from resolutions.domain.hoja_compartida import encabezados_de_la_hoja
+
+#: Lo que la capa del escáner deja del formulario: bloques revueltos, letras
+#: cambiadas («QONSEJO»), el nombre del alumno, manuscrito, ilegible.
+FORMULARIO_REVUELTO = (
+    "Republica de Colombia - Universidad de Cartagena Facultad de Medicina y Ciencias Naturales "
+    "N DA' CIUDAD DE CARTAGENA, A LOS DE 19-^^/SE CONSTITUYO EN EL PARANINFO DE LA UNIVERSIDAD "
+    "DE CARTAGENA, EL QONSEJO EXAMINADOR I^IEPRADO POR LOS PROFESORES ____ QUIEN LA PRESIDE, "
+    "Y EL DR. SECRETARIO DE LA FACULTAD ... JURAMENTO DE RIGOR"
+)
+
+#: El vuelto de un acta de dos hojas: el cierre, sin el párrafo que abre.
+VUELTO_DEL_ACTA = (
+    "en nombre de la Republica de Colombia y por autoridad de la Ley, le confirio el titulo de "
+    "Doctor en Medicina y Cirugia y le entrego el Diploma que lo acredita como tal. Hecho lo "
+    "cual se dio por terminada la sesion y en constancia se firma. El Decano. El Secretario."
+)
+
+#: La constancia que copia un acta: dice las mismas frases, pero no es un acta.
+CONSTANCIA_QUE_COPIA = (
+    "EL SUSCRITO SECRETARIO HACE CONSTAR que en el libro de actas se encuentra la siguiente: "
+    "En la ciudad de Cartagena, a los diez dias, se constituyo en el Paraninfo el Consejo "
+    "Examinador integrado por los profesores quien la preside ..."
+)
+
+
+class TestElFormularioDelActaDeGrado:
+    def test_el_formulario_revuelto_abre_acta(self) -> None:
+        assert clase_de_hoja(FORMULARIO_REVUELTO) == GRADUADO
+
+    def test_el_vuelto_sigue_a_su_acta(self) -> None:
+        assert clase_de_hoja(VUELTO_DEL_ACTA) == SIGUE
+
+    def test_la_constancia_que_copia_un_acta_no_abre_el_formulario(self) -> None:
+        assert not abre_el_formulario(CONSTANCIA_QUE_COPIA.upper())
+
+    def test_con_dos_frases_no_basta(self) -> None:
+        assert not abre_el_formulario("SE CONSTITUYO EN EL PARANINFO DE LA UNIVERSIDAD")
+
+
+def _acta(numero: str, cabecera: str = "# Acta {n} -") -> str:
+    return (
+        cabecera.format(n=numero)
+        + "\n(De Octubre 18/60)\n\nA las 8:10 p.m. del 18 de Octubre de 1960 se reunieron en el "
+        "Decanato de la Facultad de Medicina los siguientes miembros del Consejo Directivo: ..."
+    )
+
+
+class TestLosEncabezadosManuscritos:
+    def test_el_punto_antes_del_ordinal(self) -> None:
+        (encabezado,) = encabezados_de_acta([_acta("N.º 25")])
+        assert encabezado.valor == 25
+        assert encabezado.fuerte  # «se reunieron … Consejo» es la apertura narrada
+
+    def test_octa_con_el_rotulo_mal_leido(self) -> None:
+        (encabezado,) = encabezados_de_acta([_acta("0º 29", cabecera="# Octa {n} -")])
+        assert encabezado.valor == 29
+
+    def test_octavo_no_es_un_acta(self) -> None:
+        assert encabezados_de_acta(["Octavo 3 de la lista de profesores"]) == []
+
+    def test_octa_sin_rotulo_no_es_un_acta(self) -> None:
+        assert encabezados_de_acta(["Octa 12 de los presentes"]) == []
+
+
+def _libro(*numeros: str) -> tuple[ActasDelPdf, list[str]]:
+    paginas = [_acta(f"N° {numero}") for numero in numeros]
+    tramos = tuple(TramoDeActa(i, i) for i in range(1, len(paginas) + 1))
+    return ActasDelPdf(tramos=tramos), paginas
+
+
+class TestElNombreDelLibroQueNoDescribeSusActas:
+    def test_la_numeracion_que_reinicia_cada_anio_no_se_poda(self) -> None:
+        # 23 a 31 de un año y desde la 1 el siguiente: el «11-23» del nombre no son sus actas.
+        reparto, paginas = _libro("23", "24", "25", "26", "1", "2", "3", "11", "12")
+        assert sin_actas_ajenas_al_nombre(reparto, paginas, set(range(11, 24))) == reparto
+
+    def test_un_numero_del_nombre_en_dos_actas_no_se_poda(self) -> None:
+        reparto, paginas = _libro("11", "12", "13", "11", "12", "4")
+        assert sin_actas_ajenas_al_nombre(reparto, paginas, set(range(11, 14))) == reparto
+
+    def test_el_nombre_que_si_las_describe_sigue_uniendo_los_anexos(self) -> None:
+        # «ACTAS 7 Y 8» con el acta 40 de otra dependencia delante de la 8.
+        reparto, paginas = _libro("7", "40", "8")
+        podado = sin_actas_ajenas_al_nombre(reparto, paginas, {7, 8})
+        assert [(t.desde, t.hasta) for t in podado.tramos] == [(1, 2), (3, 3)]
+
+
+class TestElEncabezadoConSuFecha:
+    """«Acta Nº 22 / (De Agosto 14/61)», con el «Nº» leído «f», «A» o el «Acta» leído «Nota»."""
+
+    @pytest.mark.parametrize("cabecera", ["# Acta f 22", "# Acta A 22 -", "Nota N° 22-"])
+    def test_abre_con_la_fecha_debajo(self, cabecera: str) -> None:
+        texto = cabecera + "\n(De Agosto 14/61)\nEn la ciudad de Cartagena a las 12:00 horas del dia 14 ..."
+        (encabezado,) = encabezados_de_acta([texto])
+        assert (encabezado.valor, encabezado.fuerte) == (22, True)
+
+    def test_sin_la_fecha_debajo_no_es_un_encabezado(self) -> None:
+        assert encabezados_de_acta(["Acta f 22\nse leyo y fue aprobada por los presentes"]) == []
+
+
+ABRE_LA_CIUDAD = (
+    "12/V 1914 Con la Ciudad de Cartagena a los diez dias del mundo Octubre de 1914, se consti- "
+    "tuyo en el salon respectivo el Jurado de examen compuesto de los Profesores ..."
+)
+SIGUE_LA_ANTERIOR = (
+    "Practicado este se levanto el jurado quedando los alumnos bajo la vigilancia del bedel. "
+    "Para constancia firman la presente los que en ella han intervenido."
+)
+
+
+class TestLasActasNarradasSinNumero:
+    def test_la_hoja_que_abre_con_la_ciudad(self) -> None:
+        assert abre_con_la_ciudad(ABRE_LA_CIUDAD.upper())
+        assert abre_con_la_ciudad("# CONCURSO PARA INTERNOS\nEN CARTAGENA, A LOS VEINTE DIAS DEL MES DE MAYO SE REUNIO EL CONSEJO")
+        assert not abre_con_la_ciudad(SIGUE_LA_ANTERIOR.upper())
+
+    def test_el_libro_sin_numeros_se_reparte_por_sus_aperturas(self) -> None:
+        paginas = [ABRE_LA_CIUDAD, SIGUE_LA_ANTERIOR, ABRE_LA_CIUDAD, ABRE_LA_CIUDAD, SIGUE_LA_ANTERIOR]
+        reparto = actas_del_pdf(paginas)
+        assert [(t.desde, t.hasta) for t in reparto.tramos] == [(1, 2), (3, 3), (4, 5)]
+
+    def test_una_sola_apertura_no_reparte(self) -> None:
+        reparto = actas_del_pdf([ABRE_LA_CIUDAD, SIGUE_LA_ANTERIOR, SIGUE_LA_ANTERIOR])
+        assert [(t.desde, t.hasta) for t in reparto.tramos] == [(1, 3)]
+
+    def test_el_examen_de_letra_antigua_abre_acta(self) -> None:
+        assert clase_de_hoja(ABRE_LA_CIUDAD) == GRADUADO
+        assert clase_de_hoja(SIGUE_LA_ANTERIOR) == SIGUE
+
+
+class TestElNumeroDeLaResolucionManuscrita:
+    """Así lee el OCR la mano del Decano de Medicina de 1939-1946."""
+
+    @pytest.mark.parametrize(
+        ("cabecera", "numero"),
+        [
+            ("# Resolución N.º 363.", "363"),
+            ("Resolucion N.° 366", "366"),
+            ("# Resolución N° 150:", "150"),
+            ("Resolución Nº 173=.", "173"),
+            ("# Resolución 8º 151º:", "151"),
+            ("# Resolución #156.", "156"),
+        ],
+    )
+    def test_el_numero(self, cabecera: str, numero: str) -> None:
+        candidatos = extract_candidates(cabecera + "\n(Por la cual se aprueban unas cuentas)\nEl Decano ...")
+        assert candidatos and candidatos[0].code.value == numero
+
+    @pytest.mark.parametrize(("cabecera", "numero"), [("# Resolución N.º 363.", 363), ("# Resolución #156.", 156)])
+    def test_el_encabezado_de_la_hoja(self, cabecera: str, numero: int) -> None:
+        assert [n for n, _ in encabezados_de_la_hoja(cabecera + "\nPor la cual ...")] == [numero]
+
+    def test_una_palabra_tras_la_particula_no_es_un_numero(self) -> None:
+        assert extract_candidates("Resolución 8º de la Rectoría\nPor la cual ...") == []

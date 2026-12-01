@@ -25,8 +25,10 @@ from collections.abc import Iterable
 #: «Resolución Número 3.», «Resolución Nº 41», «Resolución No. 12-», y a lo
 #: sumo su fecha detrás. En medio de un párrafo, «…según la Resolución Nº 12
 #: de la Rectoría…», no es un encabezado: lleva texto antes en el renglón.
+#: También «Resolución N.º 363.» y «Resolución #156.», como lee el OCR la mano
+#: del Decano de Medicina de 1939-1946 (UPD3859716, 2026-12-01).
 _ENCABEZADO_DEL_LIBRO = re.compile(
-    r"^[^\w\n]{0,3}Resoluci[oó]n\s+(?:N[uú]mero|N[°º]|No\.?|N\.)\s*(\d{1,4})\b[^\S\n]*[-.:–]?"
+    r"^[^\w\n]{0,3}Resoluci[oó]n\s+(?:N[uú]mero|N\.?[°º]|No\.?|N\.|\#)\s*(\d{1,4})\b[^\S\n]*[-.:–]?"
     r"(?:[^\S\n]+de[l]?[^\S\n][^\n]{0,30})?[^\S\n]*$",
     re.IGNORECASE | re.MULTILINE,
 )
@@ -34,7 +36,7 @@ _ENCABEZADO_DEL_LIBRO = re.compile(
 #: El encabezado con el número en blanco: «Resolución Número ...», «Resolución
 #: Nº ____». La primera del libro de UPD3859705 abre así (2026-11-30).
 _ENCABEZADO_SIN_NUMERO = re.compile(
-    r"^[^\w\n]{0,3}Resoluci[oó]n\s+(?:N[uú]mero|N[°º]|No\.?|N\.)[^\S\n]*[.…_\-]*[^\S\n]*$",
+    r"^[^\w\n]{0,3}Resoluci[oó]n\s+(?:N[uú]mero|N\.?[°º]|No\.?|N\.|\#)[^\S\n]*[.…_\-]*[^\S\n]*$",
     re.IGNORECASE | re.MULTILINE,
 )
 

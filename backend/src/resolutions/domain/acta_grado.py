@@ -38,7 +38,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 
-from .acta_consejo import ActaDeConsejo, ActasDelPdf, TramoDeActa
+from .acta_consejo import ActaDeConsejo, ActasDelPdf, TramoDeActa, abre_con_la_ciudad
 from .fechas import MESES, fecha_de_la_pagina
 from .graduado import (
     LUGARES_DE_EXPEDICION,
@@ -411,6 +411,42 @@ _EXAMEN_ANTIGUO = re.compile(
 )
 
 
+#: El párrafo con que abre el formulario impreso del acta de grado de Medicina
+#: (1946-1975): «En la ciudad de Cartagena, a los … se constituyó en el
+#: Paraninfo de la Universidad de Cartagena, el Consejo Examinador integrado
+#: por los Profesores … quien la preside …». Cada hoja del libro es un acta.
+#: La capa del escáner lee el formulario por bloques, revueltos y con letras
+#: cambiadas -- «QONSEJO», «CONEJO EXAMINADOR», «EXAIIIINADOR» --, y
+#: ``_EXAMEN_ANTIGUO``, que pide la frase en orden, no lo reconocía: 24 actas
+#: de UPD3859684 iban pegadas a la de delante. Comprobado en el papel y contra
+#: el inventario del cliente: 196 actas, una por hoja (2026-12-01). Son frases
+#: del párrafo que abre, no del cierre: el vuelto de un acta de dos hojas no
+#: trae tres.
+_APERTURA_DEL_FORMULARIO = (
+    re.compile(r"CONST\w{0,3}TU\w{0,2}O\b"),
+    re.compile(r"PAR\w?N\w{0,2}NFO"),
+    re.compile(r"INTEGRA\w{0,3}\W{0,3}POR\b"),
+    re.compile(r"\bLA\s+P\w{0,2}ESIDE\b"),
+    re.compile(r"(?:CO\w{1,4}O|JURADO)\s+E\w{0,3}MI\w{0,4}ADOR|\bEXAMINADOR\b"),
+    re.compile(r"C\w?RTAGENA\W{0,3}\s*A\s+LOS\b"),
+)
+#: Cuántas de las seis frases hacen falta: el OCR se come alguna.
+FRASES_DE_APERTURA_MINIMAS = 3
+#: La constancia que copia un acta dice las mismas frases: no abre un acta.
+_CONSTANCIA_QUE_COPIA = re.compile(r"HACE\W{0,3}CONSTAR|\bCERTIFICA\b|\bCOPIA\s+(?:FIEL|AUTENTICA)")
+
+
+def abre_el_formulario(plano: str) -> bool:
+    """Si la hoja trae el párrafo que abre el formulario del acta, en cualquier orden.
+
+    ``plano`` va ya sin tildes y en mayúsculas (``_plano``).
+    """
+    if _CONSTANCIA_QUE_COPIA.search(plano):
+        return False
+    return sum(1 for frase in _APERTURA_DEL_FORMULARIO if frase.search(plano)) >= FRASES_DE_APERTURA_MINIMAS
+
+
+
 #: La carta con que un graduado autoriza a otro: «… autorizo a TATIANA … para
 #: recibir en mi nombre los certificados … y mi Acta de Grado …». Nombra el
 #: acta de grado y los «días del mes» de su fecha, pero no es un acta (1990-1994
@@ -466,6 +502,11 @@ def clase_de_hoja(texto: str) -> str:
         return SIGUE
     if _DE_LA_CEREMONIA.search(plano):
         return CEREMONIA
+    # Lo que la capa revuelta o el OCR de la letra antigua no dejan ver con las
+    # reglas de arriba (2026-12-01). Van al final: sólo vuelven acta lo que iba
+    # a «seguir» a la anterior, nunca una hoja de la ceremonia.
+    if abre_el_formulario(plano) or abre_con_la_ciudad(plano):
+        return GRADUADO
     return SIGUE
 
 
