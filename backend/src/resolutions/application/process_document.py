@@ -144,9 +144,18 @@ def _partido_por_las_puntas(
     resolución que va dentro de la que la trae (``soportes``) -- no se parte.
     Cada hoja que abre así va a Revisión con su motivo: su número es el de la
     lectura, y puede no ser el suyo.
+
+    La hoja marcada como compartida que en verdad abre la siguiente -- empieza
+    con su «Resolución Número 66» y la anterior cerró en la hoja de antes --
+    no es de las dos: es sólo de la que abre en ella. En el libro de la
+    Presidencia de 1924-1928 (UPD3859705) el agrupador metía cada hoja también
+    en el PDF de la anterior, y partirlas dejaba esos trozos como PDF sueltos:
+    150 PDF de 128 hojas (2026-12-01). El trozo hecho sólo de hojas compartidas
+    se quita de su grupo, y la hoja deja de contar como compartida en el otro.
     """
     grupos = []
     partidas: dict[int, str] = {}
+    sueltas: set[int] = set()
     for grupo in result.groups:
         tramos = tramos_por_las_puntas(
             grupo.page_numbers, lambda pagina: textos.get(pagina, ""), abre_una_resolucion, no_abren=soportes
@@ -154,8 +163,13 @@ def _partido_por_las_puntas(
         if len(tramos) <= 1:
             grupos.append(grupo)
             continue
+        compartidas = set(grupo.compartidas)
         for indice, tramo in enumerate(tramos):
             en_el_tramo = set(tramo)
+            if indice and en_el_tramo <= compartidas:
+                # Ya va en el PDF de la resolución que abre en ella.
+                sueltas |= en_el_tramo
+                continue
             if indice:
                 partidas[tramo[0]] = (
                     f"abre otra resolución tras el cierre de la anterior; se leyó con el número {grupo.code.value}: "
@@ -171,7 +185,23 @@ def _partido_por_las_puntas(
                     orden=None,
                 )
             )
-    if not partidas:
+    if not partidas and not sueltas:
+        return result, {}
+    if sueltas:
+        # La hoja que se quitó de la anterior deja de ser compartida y se cuenta en la suya.
+        grupos = [
+            replace(
+                grupo,
+                compartidas=tuple(p for p in grupo.compartidas if p not in sueltas),
+                contadas_en_otra=tuple(p for p in grupo.contadas_en_otra if p not in sueltas),
+            )
+            for grupo in grupos
+        ]
+    antes = {pagina for grupo in result.groups for pagina in grupo.page_numbers}
+    despues = {pagina for grupo in grupos for pagina in grupo.page_numbers}
+    if antes != despues:
+        # Ninguna hoja se queda sin su PDF: ante la duda, lo que dio el agrupador.
+        logger.warning("las puntas dejaban hojas sin PDF (%s); se entrega sin partir", sorted(antes - despues))
         return result, {}
     grupos.sort(key=lambda grupo: min(grupo.page_numbers))
     return replace(result, groups=grupos), partidas

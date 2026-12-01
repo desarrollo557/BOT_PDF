@@ -376,3 +376,41 @@ class TestElOrganoYLaFechaQueEscribeElActa:
     def test_la_sesion_extraordinaria_del_directivo(self) -> None:
         texto = "ACTA No. 16\nACTA DEL C®SEJO DIRECTIVO EXTRAORDINARIO DE U FACULTAD\nFecha: Septiembre 14 de 1.971"
         assert leer_acta([texto]).sesion == "EXTRAORDINARIA"
+
+
+class TestLaHojaCompartidaQueAbreLaSiguiente:
+    """UPD3859705: cada hoja era una resolución entera y el agrupador la metía también en la anterior (2026-12-01).
+
+    Partirlas por las puntas dejaba esos trozos como PDF sueltos: 150 PDF de 128 hojas.
+    """
+
+    @staticmethod
+    def _grupo(codigo, paginas, compartidas=(), contadas=()):
+        from resolutions.domain.grouping import PageGroup
+        from resolutions.domain.resolution_code import ResolutionCode
+
+        return PageGroup(
+            code=ResolutionCode(value=codigo, raw=codigo),
+            page_numbers=list(paginas),
+            compartidas=tuple(compartidas),
+            contadas_en_otra=tuple(contadas),
+        )
+
+    def test_la_hoja_va_solo_con_la_que_abre_en_ella(self) -> None:
+        from resolutions.application.process_document import _partido_por_las_puntas
+        from resolutions.domain.grouping import GroupingResult
+
+        hoja = "# RESOLUCION NUMERO {n}.\n(20 DE OCTUBRE DE 1927)\nPOR LA CUAL ...\nComuniquese y cumplase. El Presidente. El Secretario."
+        textos = {1: hoja.format(n=65), 2: hoja.format(n=66), 3: hoja.format(n=67)}
+        grupos = [
+            self._grupo("065", [1, 2], [2]),
+            self._grupo("066", [2, 3], [2, 3], [2]),
+            self._grupo("067", [3], [3], [3]),
+        ]
+        resultado, partidas = _partido_por_las_puntas(GroupingResult(groups=grupos, quarantine=[], repairs=[]), textos, set())
+        assert [(g.code.value, g.page_numbers, g.contadas_en_otra) for g in resultado.groups] == [
+            ("065", [1], ()),
+            ("066", [2], ()),
+            ("067", [3], ()),
+        ]
+        assert partidas == {}
