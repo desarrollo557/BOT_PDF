@@ -107,8 +107,20 @@ def es_una_negativa(respuesta: str | None) -> bool:
 
 
 def dice_lo_mismo(respuesta: str | None, nombre: str | None) -> bool:
-    """Si la respuesta de la IA es el mismo nombre, palabra por palabra: eso lo confirma."""
-    return bool(nombre) and " ".join(palabras(respuesta)) == " ".join(palabras(nombre))
+    """Si la respuesta de la IA es el mismo nombre: las mismas palabras, aunque vengan en otro orden o sin las iniciales.
+
+    Eso lo confirma. La IA que mira el renglón contesta a veces con el apellido
+    delante: «VILLAR TEODORO» por «Teodoro Villar M.», escrito arriba y en «del
+    alumno…» (UPD3859689 pág. 10, 2026-12-01). O añade la inicial que el voto
+    dejó fuera: «… RIVAS T». Antes eso no confirmaba nada, y el PDF del examen
+    salía «EXAMEN SUPLETORIO - 24-02-1941 - PAGINAS 10-10» teniendo su nombre.
+    El nombre queda en el orden del papel, el de la lectura.
+    """
+
+    def plenas(texto: str | None) -> list[str]:
+        return sorted(palabra for palabra in palabras(texto) if len(palabra) > 1)
+
+    return bool(nombre) and bool(plenas(nombre)) and plenas(respuesta) == plenas(nombre)
 
 
 @dataclass(frozen=True, slots=True)

@@ -319,6 +319,36 @@ def en_el_orden_del_libro(parejas: Sequence[tuple[int, Sequence[int]]]) -> dict[
     return quedan
 
 
+#: Cuántas filas del inventario, como mucho, se le muestran a la IA como los
+#: alumnos posibles de un acta que nadie leyó: más, y el hueco del libro es
+#: demasiado grande para saber cuál es.
+CANDIDATOS_POR_EL_ORDEN = 3
+
+
+def candidatos_por_el_orden(
+    pagina: int, anclas: Sequence[tuple[int, int]], oficiales: Sequence[NombreOficial]
+) -> list[NombreOficial]:
+    """Los alumnos que el inventario pone entre las actas vecinas ya emparejadas: los posibles de esta página.
+
+    El acta de un solo alumno cuyo nombre nadie leyó (2026-12-01): sus vecinas
+    de delante y de detrás ya casaron con su fila (``anclas``, (página, fila)),
+    y el inventario va en el orden del libro, así que su alumno es uno de los de
+    entre esas dos filas. Si son más de ``CANDIDATOS_POR_EL_ORDEN``, ninguno.
+    """
+    antes = max((fila for de_la_pagina, fila in anclas if de_la_pagina < pagina), default=None)
+    despues = min((fila for de_la_pagina, fila in anclas if de_la_pagina > pagina), default=None)
+    if antes is None and despues is None:
+        return []
+    desde = antes + 1 if antes is not None else despues - CANDIDATOS_POR_EL_ORDEN
+    hasta = despues - 1 if despues is not None else antes + CANDIDATOS_POR_EL_ORDEN
+    vistos: dict[str, NombreOficial] = {}
+    for oficial in oficiales:
+        if desde <= oficial.orden <= hasta and not any(_la_misma_persona(oficial.nombre, otro) for otro in vistos):
+            vistos[oficial.nombre] = oficial
+    candidatos = list(vistos.values())
+    return candidatos if len(candidatos) <= CANDIDATOS_POR_EL_ORDEN else []
+
+
 # -- el arbitraje --------------------------------------------------------------------
 
 

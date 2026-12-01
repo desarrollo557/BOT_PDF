@@ -497,7 +497,7 @@ class Taller:
             proveedor="mistral-corrector-de-nombres",
         )
 
-    def juez_del_nombre(self):
+    def juez_del_nombre(self, instrucciones: str | None = None):
         """Quien mira el renglón del nombre con las lecturas del OCR al lado y dice lo que está escrito, si se pidió la IA.
 
         Lo pidió el operador el 2026-11-17 para Enfermería: «que esté la IA
@@ -523,7 +523,9 @@ class Taller:
             config=MistralResumenConfig(model="mistral-medium-latest", max_tokens=60, temperatura=0.0),
             consumo=self.consumo,
             turnos=self.turnos_de_ia,
-            instrucciones=INSTRUCCIONES_PARA_MIRAR_EL_NOMBRE,
+            # Las de la ficha, o las de quien lo pide: el acta de grado escribe el
+            # nombre de pila primero (2026-12-01).
+            instrucciones=instrucciones or INSTRUCCIONES_PARA_MIRAR_EL_NOMBRE,
             encabezado="Lecturas del OCR",
             antes_de_pedir=self.control.check,
             proveedor="mistral-juez-del-nombre",

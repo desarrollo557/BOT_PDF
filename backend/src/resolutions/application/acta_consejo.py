@@ -174,10 +174,12 @@ from ..domain.graduado import cedula as cedula_leida
 from ..domain.grouping import GroupingResult, PageGroup
 from ..domain.nombre_con_identificador import con_identificador
 from ..domain.nombres import (
+    alumnos_de_varios,
     calidad,
     clave,
     consenso,
     consenso_de_cedulas,
+    habla_de_un_solo_alumno,
     palabras_de,
     parece_palabra_de_nombre,
     sin_perder_conocidas,
@@ -185,6 +187,7 @@ from ..domain.nombres import (
 )
 from ..domain.nombres_del_cliente import (
     Pareja,
+    candidatos_por_el_orden,
     en_el_orden_del_libro,
     nombre_arbitrado,
     oficiales_del_inventario,
@@ -280,6 +283,9 @@ DPI_DE_LA_FRANJA_DEL_NOMBRE = 400
 #: A cuánto mira la IA la franja del graduado: la letra se lee y la imagen no
 #: pasa de dos mil puntos de ancho (el revisor de nombres, 2026-11-17).
 DPI_DE_LA_FRANJA_PARA_MIRAR = 200
+#: Y a cuánto mira el renglón del nombre del formato, recortado por su rótulo
+#: impreso: un renglón, así que cabe a más resolución (2026-12-01).
+DPI_DEL_RENGLON_PARA_MIRAR = 300
 #: Qué franja de la hoja mira el juez del nombre: la del graduado del acta a
 #: máquina -- «al estudiante … portador», del 20 al 70 % --, y la del examen
 #: manuscrito de 1924-1971, del 0 al 40 %: el nombre de arriba y «del alumno
@@ -1105,6 +1111,14 @@ class _Lectura:
     #: (``_con_los_nombres_del_cliente``, 2026-12-01): nombra su PDF; si no
     #: coincidía del todo con lo leído, su fila va a la Revisión de nombres.
     nombre_del_cliente: str | None = None
+    #: El nombre que el acta de un solo alumno tenía que llevar y ninguna
+    #: lectura traía, buscado a propósito (``_el_nombre_obligatorio``,
+    #: 2026-12-01): nombra su PDF y su fila va a la Revisión de nombres.
+    nombre_obligatorio: str | None = None
+    #: Los alumnos que nombra el acta de varios -- «por los alumnos A, B, C y
+    #: D» -- (``_las_de_varios_alumnos``, 2026-12-01): no lleva el nombre de
+    #: ninguno, ni se le busca uno.
+    varios_alumnos: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1237,6 +1251,11 @@ class InventariarActa:
         #: Las lecturas -- por su posición -- cuyo nombre del inventario se le
         #: mostró a la IA que mira el renglón.
         self._parejas_del_cliente: dict[int, Pareja] = {}
+        #: Las actas de un solo alumno cuyo nombre leyó la IA en su renglón con
+        #: los alumnos del inventario al lado, y las que lo tomaron del
+        #: inventario sin que nadie lo leyera (``_el_nombre_obligatorio``).
+        self._leidos_con_el_inventario: set[int] = set()
+        self._sin_leer_en_el_papel: set[int] = set()
         self._nombres_revisados: dict = {}
         self._lector_de_actas_colectivas = lector_de_actas_colectivas
         self._orden_del_libro: list[int] | None = None
@@ -1415,7 +1434,9 @@ class InventariarActa:
             self._nombres_por_consenso(source, paginas, lecturas)
             self._nombres_manuscritos(source, lecturas)
             self._releer_los_nombres_dudosos(source, lecturas)
+            _las_de_varios_alumnos(lecturas)
             self._revisar_los_nombres(source, lecturas, paginas)
+            self._el_nombre_obligatorio(source, lecturas)
             self._con_los_nombres_del_cliente(lecturas)
             self._fechas_manuscritas(source, lecturas)
             _los_examenes(lecturas)
@@ -2963,6 +2984,7 @@ class InventariarActa:
             if lectura.acta.rotulo == ROTULO_DE_GRADO
             and not lectura.tramo.ceremonia
             and not lectura.colectiva
+            and not lectura.varios_alumnos
             and lectura.acta.nombre
         ]
         colectivas = [(indice, lectura) for indice, lectura in enumerate(lecturas) if lectura.colectiva and lectura.graduados]
@@ -3086,7 +3108,7 @@ class InventariarActa:
         halladas: list[tuple[int, int, Pareja]] = []
         for indice, lectura in enumerate(lecturas):
             acta = lectura.acta
-            if acta.rotulo != ROTULO_DE_GRADO or lectura.tramo.ceremonia or lectura.colectiva:
+            if acta.rotulo != ROTULO_DE_GRADO or lectura.tramo.ceremonia or lectura.colectiva or lectura.varios_alumnos:
                 continue
             leidas = [
                 acta.nombre,
@@ -3097,7 +3119,13 @@ class InventariarActa:
             if (pareja := pareja_oficial(leidas, self._oficiales)) is not None:
                 halladas.append((indice, lectura.tramo.desde, pareja))
         en_orden = en_el_orden_del_libro([(pagina, pareja.ordenes) for _indice, pagina, pareja in halladas])
-        return {indice: pareja for posicion, (indice, _pagina, pareja) in enumerate(halladas) if posicion in en_orden}
+        # Con la fila que encaja con su página: el alumno de varios exámenes
+        # tiene varias, y las actas vecinas se ubican por ella.
+        return {
+            indice: replace(pareja, ordenes=(en_orden[posicion],))
+            for posicion, (indice, _pagina, pareja) in enumerate(halladas)
+            if posicion in en_orden
+        }
 
     def _con_los_nombres_del_cliente(self, lecturas: list[_Lectura]) -> None:
         """El nombre de cada alumno contrastado con el inventario del cliente: nombra su PDF.
@@ -3122,7 +3150,9 @@ class InventariarActa:
             revisado = self._nombres_revisados.get(indice + 1)
             # La IA miró el renglón con el nombre del inventario al lado: lo que
             # vio en el papel manda sobre el inventario, que también se equivoca.
-            visto = indice in self._parejas_del_cliente and bool(getattr(revisado, "preguntado_a_la_ia", False))
+            visto = (indice in self._parejas_del_cliente and bool(getattr(revisado, "preguntado_a_la_ia", False))) or (
+                indice in self._leidos_con_el_inventario
+            )
             arbitraje = nombre_arbitrado(leido, pareja.nombre, manda_lo_leido=visto, conocidas=conocidas)
             if clave(arbitraje.nombre) != clave(acta.nombre or ""):
                 lectura.razonado.append(
@@ -3137,9 +3167,14 @@ class InventariarActa:
             )
             detalle["inventario"] = pareja.nombre
             detalle["padron"] = list(dict.fromkeys([pareja.nombre, *(detalle.get("padron") or [])]))
-            if arbitraje.confirmado:
+            if indice in self._sin_leer_en_el_papel:
+                # El nombre lo puso el inventario por el orden del libro: nadie
+                # lo leyó en el papel, así que no se confirma consigo mismo.
+                pass
+            elif arbitraje.confirmado:
                 # Lo leído y el inventario dicen lo mismo: dos fuentes que se
                 # confirman. La duda del voto ya no lo es.
+                detalle.pop("motivo", None)
                 detalle["estado"] = ESTADO_DE_LA_FILA[CONFIRMADO]
                 lectura.nombre_dudoso = False
                 lectura.razonado = [r for r in lectura.razonado if not r.startswith("nombre dudoso")]
@@ -3153,6 +3188,99 @@ class InventariarActa:
                 )
                 detalle["estado"] = ESTADO_DE_LA_FILA[A_REVISION]
                 detalle["motivo"] = f"el nombre leído y el inventario del cliente no coinciden: {diferencias}"
+            lectura.revision_del_nombre = detalle
+
+    def _el_nombre_obligatorio(self, source: PageSource, lecturas: list[_Lectura]) -> None:
+        """El acta de un solo alumno lleva su nombre: si ninguna lectura lo trajo, se busca a propósito.
+
+        El operador, 2026-12-01: «que el bot sepa cuándo un documento está
+        dedicado a un solo estudiante y cuándo no… y cuando sepa que está el
+        nombre, que se obligue». El acta lo es si su hoja lo nombra en singular
+        («del Alumno», «al estudiante», «el postulante») y no trae una lista
+        (``habla_de_un_solo_alumno``); la ceremonia, el acta colectiva y la
+        constancia no.
+
+        * Con la IA, ella mira el renglón del nombre -- el que marca el rótulo
+          impreso del formato, o la franja -- con los alumnos que el inventario
+          del cliente pone en ese punto del libro (``candidatos_por_el_orden``).
+        * Sin ella, si el inventario deja un solo alumno posible entre las
+          actas vecinas, ése, sin que nadie lo haya leído.
+        * Si no hay manera, se dice: el acta va a la Revisión sin nombre.
+
+        Lo que sale de aquí nombra el PDF y va siempre a la Revisión, salvo lo
+        que la IA leyó y el inventario confirma igual (``_con_los_nombres_del_cliente``).
+        """
+        from ..domain.padron import DEL_INVENTARIO_DEL_CLIENTE, Persona, para_la_ia
+        from ..domain.revision_de_nombres import (
+            A_REVISION,
+            ESTADO_DE_LA_FILA,
+            es_una_negativa,
+            palabras,
+        )
+        from .control import Cancelled
+
+        sin_nombre = [
+            (indice, lectura)
+            for indice, lectura in enumerate(lecturas)
+            if lectura.acta.rotulo == ROTULO_DE_GRADO
+            and not lectura.tramo.ceremonia
+            and not lectura.colectiva
+            and not lectura.acta.constancia
+            and not lectura.varios_alumnos
+            and not es_nombre_de_persona(lectura.acta.nombre)
+            and any(habla_de_un_solo_alumno(texto) for texto, _peso in lectura.textos)
+        ]
+        if not sin_nombre:
+            return
+        anclas = [
+            (lecturas[i].tramo.desde, pareja.ordenes[0]) for i, pareja in self._parejas_con_el_inventario(lecturas).items()
+        ]
+        for indice, lectura in sin_nombre:
+            self._control.check()
+            acta = lectura.acta
+            pagina = lectura.tramo.desde + (acta.pagina or 1) - 1
+            candidatos = candidatos_por_el_orden(lectura.tramo.desde, anclas, self._oficiales)
+            nombre, de_donde, respuesta = None, "", None
+            if self._juez_del_nombre is not None:
+                franja = FRANJA_DEL_EXAMEN if acta.examen is not None else FRANJA_DEL_GRADUADO
+                imagen = self._franja_para_mirar(source, pagina, franja)
+                texto = "Ninguna lectura del OCR trae el nombre de este alumno."
+                if pista := para_la_ia([Persona(c.nombre, fuente=DEL_INVENTARIO_DEL_CLIENTE) for c in candidatos]):
+                    texto = f"{texto}\n\n{pista}"
+                try:
+                    respuesta = self._juez_del_nombre.resumir(texto, imagen=imagen) if imagen else None
+                except Cancelled:
+                    raise
+                except Exception:  # noqa: BLE001 - sin la IA, se sigue buscando
+                    logger.warning("la IA no miró el nombre del acta de la página %s", pagina, exc_info=True)
+                leido = " ".join(palabras(respuesta)) if respuesta and not es_una_negativa(respuesta) else None
+                if leido and es_nombre_de_persona(leido):
+                    nombre, de_donde = leido, "la IA, mirando el renglón del alumno"
+                    lectura.nombre_mirado = True
+                    if candidatos:
+                        self._leidos_con_el_inventario.add(indice)
+            elif len(candidatos) == 1:
+                nombre = candidatos[0].nombre
+                de_donde = "el inventario del cliente, por el orden del libro (nadie lo leyó en el papel)"
+                self._sin_leer_en_el_papel.add(indice)
+            detalle = {
+                "estado": ESTADO_DE_LA_FILA[A_REVISION],
+                "pagina_de_la_ficha": pagina,
+                "leido": acta.nombre or "",
+                "lecturas": [],
+                **({"de_la_ia": respuesta} if respuesta else {}),
+                **({"padron": [c.nombre for c in candidatos]} if candidatos else {}),
+            }
+            if nombre:
+                lectura.acta = replace(acta, nombre=nombre)
+                lectura.nombre_obligatorio = nombre
+                lectura.razonado.append(
+                    f"acta de un solo alumno sin nombre leído: el nombre lo dio {de_donde}; revíselo en el papel"
+                )
+                detalle["motivo"] = f"acta de un solo alumno sin nombre leído: el nombre lo dio {de_donde}"
+            else:
+                lectura.razonado.append("acta de un solo alumno: no se encontró su nombre en el papel; revíselo y escríbalo")
+                detalle["motivo"] = "acta de un solo alumno: no se encontró su nombre en el papel"
             lectura.revision_del_nombre = detalle
 
     @staticmethod
@@ -3194,6 +3322,19 @@ class InventariarActa:
             logger.debug("no se pudo recortar la hoja %s del acta colectiva", pagina, exc_info=True)
             return None
 
+    @staticmethod
+    def _renglon_del_formato(source: PageSource, pagina: int) -> Band | None:
+        """El renglón donde el formato impreso de un solo alumno pone su nombre, por su rótulo; ``None`` si no lo trae."""
+        trozos_de = getattr(source, "trozos_of", None)
+        medida_de = getattr(source, "size_of", None)
+        if trozos_de is None or medida_de is None:
+            return None
+        try:
+            return _banda_del_nombre(trozos_de(pagina), *medida_de(pagina))
+        except Exception:  # noqa: BLE001 - sin rótulo, la franja de siempre
+            logger.debug("no se pudo ubicar el renglón del nombre en la página %s", pagina, exc_info=True)
+            return None
+
     def _franja_para_mirar(self, source: PageSource, pagina: int, franja: Band = FRANJA_DEL_GRADUADO) -> bytes | None:
         """La franja de la hoja donde está el nombre, en JPEG, para la IA que lo mira.
 
@@ -3202,11 +3343,20 @@ class InventariarActa:
         """
         if self._juez_del_nombre is None:
             return None
+        dpi = DPI_DE_LA_FRANJA_PARA_MIRAR
+        if (renglon := self._renglon_del_formato(source, pagina)) is not None:
+            # El formato de un solo alumno dice dónde va el nombre: su rótulo
+            # impreso («del Alumno ___», «al estudiante … portador»). La IA mira
+            # ese renglón ampliado, no la franja fija: la del examen, del 0 al
+            # 40 %, cortaba por la mitad el renglón del alumno de la Forma F3-19
+            # (38-43 %), y la IA contestaba que no veía ningún nombre
+            # (UPD3859700 pág. 18, 2026-12-01).
+            franja, dpi = renglon, DPI_DEL_RENGLON_PARA_MIRAR
         try:
-            return source.render(pagina, franja, DPI_DE_LA_FRANJA_PARA_MIRAR, formato="jpeg")
+            return source.render(pagina, franja, dpi, formato="jpeg")
         except TypeError:
             # Una fuente que no sabe de formatos: el PNG de siempre.
-            return source.render(pagina, franja, DPI_DE_LA_FRANJA_PARA_MIRAR)
+            return source.render(pagina, franja, dpi)
         except Exception:  # noqa: BLE001 - sin imagen, el nombre queda votado
             logger.debug("no se pudo recortar la franja del graduado de la página %s", pagina, exc_info=True)
             return None
@@ -4311,6 +4461,28 @@ def _con_el_anio_de_las_vecinas(leida: date, anterior: date, siguiente: date) ->
     return None
 
 
+def _las_de_varios_alumnos(lecturas: list[_Lectura]) -> None:
+    """El acta que nombra a varios alumnos no lleva el nombre de uno solo.
+
+    El operador, 2026-12-01, con un acta de calificación de 1913 que dice «los
+    trabajos presentados por los alumnos A, B, C y D» (UPD3859683 pág. 27):
+    salía con «CALIFICACION» y el nombre de uno de ellos, como si fuera de uno. La de varios lleva su identificador
+    -- el acta, el examen, la fecha -- y la observación dice a quiénes nombra.
+    No se le busca un nombre ni se empareja con un alumno del inventario.
+    """
+    for lectura in lecturas:
+        if lectura.acta.rotulo != ROTULO_DE_GRADO or lectura.tramo.ceremonia or lectura.colectiva:
+            continue
+        alumnos = next((hallados for texto, _peso in lectura.textos if (hallados := alumnos_de_varios(texto))), [])
+        if not alumnos:
+            continue
+        lectura.varios_alumnos = tuple(alumnos)
+        lectura.acta = replace(lectura.acta, nombre=None)
+        lectura.nombre_dudoso = False
+        lectura.razonado = [r for r in lectura.razonado if not r.startswith("nombre dudoso")]
+        lectura.razonado.append(f"acta de varios alumnos ({'; '.join(alumnos)}): no lleva el nombre de uno solo")
+
+
 def _los_examenes(lecturas: list[_Lectura]) -> None:
     """Las actas manuscritas de examen (1924-1946), con el título completo y el año que corrigen sus vecinas.
 
@@ -5007,7 +5179,8 @@ def _fila_de_grado(
     if not ceremonia and acta.examen is not None:
         # El acta manuscrita de examen no trae número ni cédula: no es una falta.
         for valor, falta in (
-            (acta.nombre, "no se pudo leer el nombre del alumno"),
+            # El acta de varios alumnos no tiene el nombre de uno que leer.
+            (acta.nombre or lectura.varios_alumnos, "no se pudo leer el nombre del alumno"),
             (
                 acta.titulo,
                 "no se pudo leer el título: cuál preparatorio fue"
@@ -5050,7 +5223,7 @@ def _fila_de_grado(
     # su número, o la ceremonia con sus actas (Odontología, 2026-11-12).
     encabezado = (acta.sesion or ROTULO_DE_CEREMONIA) if ceremonia else (acta.encabezado or NO_APLICA)
     nombre_separado, titulo_separado = nombre_y_titulo_separados(acta.nombre, acta.titulo)
-    if not ceremonia and not nombre_limpio(nombre_separado, titulo_separado, nombres_conocidos()):
+    if not ceremonia and not lectura.varios_alumnos and not nombre_limpio(nombre_separado, titulo_separado, nombres_conocidos()):
         # Ninguna acta sin nombre si alguna lectura de su hoja lo trae: la de la
         # IA primero y después las demás, por su peso (UPD3859802 pág. 110: la
         # nota al margen «Post-grado» ganaba a «a la estudiante NURY VARELA
@@ -5071,7 +5244,7 @@ def _fila_de_grado(
         or ""
     )
     seguro = True
-    if not ceremonia and nombre and lectura.nombre_del_cliente:
+    if not ceremonia and nombre and (lectura.nombre_del_cliente or lectura.nombre_obligatorio):
         # Contrastado con el inventario del cliente (2026-12-01): nombra su PDF;
         # lo que no coincidía del todo ya va a la Revisión de nombres.
         pass

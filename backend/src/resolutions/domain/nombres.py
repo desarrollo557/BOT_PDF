@@ -304,6 +304,53 @@ def _fin_tras_el_alumno(tokens: Sequence[str], claves: Sequence[str], inicio: in
     return fin if fin > inicio + 1 else None
 
 
+#: Lo que dice el acta de un solo alumno: «del Alumno», «al estudiante», «el
+#: postulante», «el examinando».
+_UN_SOLO_ALUMNO = re.compile(r"\b(?:ALUMN[OA]|ESTUDIANTE|POSTULANTE|EXAMINANDO|GRADUANDO|EGRESAD[OA])\b")
+#: Y lo que dice la que es de varios: la lista, la promoción.
+_VARIOS_ALUMNOS = re.compile(r"\b(?:ALUMNOS|ALUMNAS|ESTUDIANTES|GRADUANDOS|EGRESADOS|PROMOCION|LISTA)\b")
+
+
+#: «… presentados por los alumnos A, B, C y D, en el 1er examen
+#: preparatorio» (UPD3859683, 1913): el acta de varios.
+_LOS_ALUMNOS = re.compile(r"\b(?:POR|DE|A)\s+L[OA]S\s+(?:ALUMN[OA]S|ESTUDIANTES)\s+(?P<lista>[^;:]{5,300})")
+#: Donde acaba la lista de los alumnos en la frase.
+_TRAS_LA_LISTA = re.compile(r"\b(?:EN\s+EL|EN\s+LA|EN\s+LOS|EN\s+LAS|PARA|CON\s+EL|QUE|QUIENES|EL\s+RESULTADO)\b")
+
+
+def alumnos_de_varios(texto: str | None) -> list[str]:
+    """Los alumnos que nombra el acta de varios -- «por los alumnos A, B, C y D» --; vacío si no es de varios.
+
+    El operador, 2026-12-01, con un acta de calificación de 1913 que nombra a
+    cuatro: el acta de varios no lleva el nombre de uno solo. Hacen falta dos
+    nombres de dos palabras como mínimo; «en presencia de los alumnos.» no da
+    ninguno.
+    """
+    plano = " ".join(re.sub(r"[^A-ZÑ0-9.,; ]", " ", clave(texto or "")).split())
+    hallada = _LOS_ALUMNOS.search(plano)
+    if not hallada or hallada.group("lista").lstrip().startswith((".", ",")):
+        return []
+    lista = _TRAS_LA_LISTA.split(hallada.group("lista") + " ", maxsplit=1)[0]
+    nombres = [
+        " ".join(parte.replace(".", " ").split())
+        for parte in re.split(r",|\bY\b", lista)
+        if len([palabra for palabra in parte.replace(".", " ").split() if len(palabra) >= 3]) >= 2
+    ]
+    return nombres if len(nombres) >= 2 else []
+
+
+def habla_de_un_solo_alumno(texto: str | None) -> bool:
+    """Si el texto de la hoja es el de un acta de un solo alumno: lo nombra en singular y no trae una lista.
+
+    Es lo que obliga al bot a buscar su nombre con todo lo que tiene
+    (2026-12-01, el operador: «saber cuándo un documento está dedicado a un
+    solo estudiante y cuándo no… y cuando sepa que está el nombre, que se
+    obligue»). «LISTA DE ALUMNOS», la promoción o el acta colectiva no lo son.
+    """
+    plano = re.sub(r"[^A-Z ]", " ", clave(texto or ""))
+    return bool(_UN_SOLO_ALUMNO.search(plano)) and not _VARIOS_ALUMNOS.search(plano)
+
+
 def zona_del_nombre(
     texto: str, *, titulo: str | None = None, conocidas: Collection[str] = ()
 ) -> str | None:

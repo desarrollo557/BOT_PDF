@@ -530,3 +530,50 @@ class TestElNombreTrasElTratamiento:
 
         assert zona_del_nombre("Presidio el acto el senor Decano y estuvieron presentes") is None
         assert zona_del_nombre("fue llamado a examen el Sr. Rivas y este contesto por el tiempo reglamentario") is None
+
+
+class TestLaIaConfirmaConElApellidoDelante:
+    """La IA que mira el renglón contesta a veces «APELLIDO NOMBRE» o con una inicial de más: lo confirma igual.
+
+    UPD3859689 pág. 10 (2026-12-01): se leyó el nombre del alumno, arriba y en
+    «del alumno…», y la IA dijo lo mismo con el apellido delante; el PDF salía
+    «EXAMEN SUPLETORIO - fecha - PAGINAS 10-10». Nombres inventados.
+    """
+
+    def test_las_mismas_palabras_en_otro_orden_confirman(self) -> None:
+        from resolutions.domain.historia_medicina import NombreVotado
+        from resolutions.domain.revision_de_nombres import (
+            decidir_el_nombre,
+            dice_lo_mismo,
+        )
+
+        assert dice_lo_mismo("VILLAR TEODORO", "TEODORO VILLAR")
+        decision = decidir_el_nombre(
+            NombreVotado("TEODORO VILLAR", "TEODORO VILLAR", ()), ["TEODORO VILLAR"], mirada="VILLAR TEODORO"
+        )
+        # Confirmado por la IA, y en el orden del papel.
+        assert decision.por_la_ia and decision.nombre == "TEODORO VILLAR"
+
+    def test_la_inicial_de_mas_confirma(self) -> None:
+        from resolutions.domain.historia_medicina import NombreVotado
+        from resolutions.domain.revision_de_nombres import (
+            decidir_el_nombre,
+            dice_lo_mismo,
+        )
+
+        assert dice_lo_mismo("ANSELMO RIVAS T", "ANSELMO RIVAS")
+        votado = NombreVotado("ANSELMO RIVAS", "ANSELMO RIVAS", ("ANSELMO",))
+        decision = decidir_el_nombre(votado, ["ANSELMO RIVAS", "ANSELMO RIBAS"], mirada="ANSELMO RIVAS T")
+        assert decision.por_la_ia and decision.estado != "a revisión"
+
+    def test_otra_persona_no_confirma(self) -> None:
+        from resolutions.domain.revision_de_nombres import dice_lo_mismo
+
+        assert not dice_lo_mismo("TEODORO VILLAR MOYA", "TEODORO VILLAR")
+        assert not dice_lo_mismo("ANSELMO RIVAS", "ANSELMO RIOS")
+        assert not dice_lo_mismo("T", "T")
+
+    def test_el_nombre_mirado_nombra_el_pdf_del_examen(self) -> None:
+        from resolutions.domain.acta_grado import nombre_a_la_perfeccion
+
+        assert nombre_a_la_perfeccion("TEODORO VILLAR", manuscrito=True, mirado=True)

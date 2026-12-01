@@ -413,11 +413,21 @@ def _acta_consejo_job(payload: dict, *, grado: bool = False) -> dict:
 
 
 def _juez_del_nombre(taller: Taller):
-    """La IA que mira la franja del graduado (``taller.juez_del_nombre``); ``None`` con «Solo OCR» o si falla."""
-    from .nombres_asegurados import jueces_del_trabajo
+    """La IA que mira el renglón del nombre del acta (``taller.juez_del_nombre``); ``None`` con «Solo OCR» o si falla.
 
-    juez, _corrector = jueces_del_trabajo(taller)
-    return juez
+    Con las instrucciones del acta (2026-12-01): el nombre en el orden del
+    papel -- el de pila primero -- y «NINGUNO» si el renglón no trae ninguno.
+    """
+    from ...application.control import Cancelled
+    from ...domain.acta_grado import INSTRUCCIONES_PARA_MIRAR_EL_NOMBRE_DEL_ACTA
+
+    try:
+        return taller.juez_del_nombre(instrucciones=INSTRUCCIONES_PARA_MIRAR_EL_NOMBRE_DEL_ACTA)
+    except Cancelled:
+        raise
+    except Exception:  # noqa: BLE001 - sin IA, lo dudoso va a Revisión
+        logger.warning("no se pudo preparar la IA que mira el nombre del acta", exc_info=True)
+        return None
 
 
 def _padron(taller: Taller):

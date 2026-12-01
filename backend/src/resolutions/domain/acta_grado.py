@@ -2819,6 +2819,28 @@ def asunto_del_graduado(
     return sin_tildes(_NO_VALE_EN_UN_NOMBRE.sub("-", " - ".join(partes)).strip(" .").upper())
 
 
+#: Lo que se le pide a la IA que mira el renglón del nombre en un acta de un
+#: solo alumno (2026-12-01). Las de la ficha de Enfermería
+#: (``INSTRUCCIONES_PARA_MIRAR_EL_NOMBRE``) piden los apellidos primero, y la IA
+#: contestaba «VILLAR TEODORO» por «Teodoro Villar M.»: el acta escribe el
+#: nombre de pila primero, y así tiene que quedar. Y si en el renglón no hay
+#: ningún nombre, que lo diga: el bot le pide el nombre aunque ninguna lectura
+#: lo traiga, porque el acta de un solo alumno tiene que llevarlo.
+INSTRUCCIONES_PARA_MIRAR_EL_NOMBRE_DEL_ACTA = (
+    "Eres archivista de la Universidad de Cartagena (Colombia). La imagen es el renglón de un acta de UN solo "
+    "alumno donde va su nombre: al lado de «Alumno», tras «al estudiante», «del alumno» o «el señor», escrito a "
+    "mano o a máquina. Puedes recibir lo que un OCR leyó de ese renglón (el OCR confunde letras) y los alumnos "
+    "que el inventario del cliente pone en ese punto del libro.\n\n"
+    "Mira la imagen y devuelve el nombre completo del alumno tal como está escrito, en mayúsculas y sin tildes, "
+    "en el mismo orden del papel: primero los nombres y después los apellidos, como en el acta.\n"
+    "- Cada palabra tiene que ser la que se ve escrita: usa las lecturas y la lista sólo para entender la letra.\n"
+    "- No cambies un nombre o apellido por otro distinto ni por uno más común, no agregues palabras que no "
+    "estén escritas y no quites las que sí; conserva las iniciales escritas.\n"
+    "- Si en la imagen no hay ningún nombre de alumno escrito, responde NINGUNO.\n"
+    "- Devuelve solo el nombre, en una línea."
+)
+
+
 def nombre_a_la_perfeccion(
     nombre: str | None,
     conocidas: Collection[str] = (),

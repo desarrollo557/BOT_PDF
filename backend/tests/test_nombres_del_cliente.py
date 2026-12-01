@@ -271,3 +271,170 @@ def test_el_trabajo_lleva_los_asuntos_al_proceso_y_no_a_la_pantalla():
 @pytest.mark.parametrize("asunto", ["", "RESOLUCION 12"])
 def test_un_asunto_sin_nombre_no_da_oficiales(asunto):
     assert oficiales_del_inventario([asunto]) == []
+
+
+# -- el acta de un solo alumno lleva su nombre (2026-12-01) ---------------------------
+
+#: La Forma F3-19 de Medicina, con el renglón del alumno vacío en la capa de
+#: texto: el nombre va a mano y el escáner no lo trae. Datos inventados.
+_F3_19 = (
+    "UNIVERSIDAD DE CARTAGENA\nFacultad de Medicina y Ciencias Naturales\n(Forma F3-19)\n"
+    "En la ciudad de Cartagena, a los trece (13) días del mes de Abril\n"
+    "de 1961 se constituyó en el Paraninfo de la Universidad de Cartagena, el Jurado Examinador\n"
+    "integrado por los Profesores Dres. Pedro Mora y Luis Rivas\n"
+    "y el Dr. Ana Gil Secretario de la Facultad y del Jurado, con el fin de\n"
+    "practicar el examen final de Grado del Alumno\n"
+    "Presidió el acto el señor Decano y estuvieron presentes, el señor Presidente de Tesis Dr. Juan Paz.\n"
+    "Los Profesores en su orden examinaron al alumno en la mencionada Tesis de acuerdo con las disposiciones.\n"
+    "le confirió el título de Doctor en Medicina y Cirugía y le entregó el Diploma que lo acredita como tal."
+)
+
+
+class _Juez:
+    def __init__(self, respuesta: str) -> None:
+        self.respuesta, self.preguntas = respuesta, []
+
+    def resumir(self, texto, imagen=None):
+        self.preguntas.append(texto)
+        return self.respuesta
+
+
+def _del_formato(**opciones):
+    from test_acta_consejo import Fuente
+
+    from resolutions.application.acta_consejo import GRADO, InventariarActa
+
+    outcome = InventariarActa(perfil=GRADO, **opciones).execute(
+        Fuente([_F3_19]), document_name="UPD0000001 ACTAS DE GRADO 1961.pdf"
+    )
+    (fila,) = outcome.filas
+    return fila
+
+
+class TestUnSoloAlumno:
+    def test_el_acta_que_lo_nombra_en_singular(self):
+        from resolutions.domain.nombres import habla_de_un_solo_alumno
+
+        assert habla_de_un_solo_alumno(_F3_19)
+        assert habla_de_un_solo_alumno("el examen supletorio del alumno en los cursos de Biologia")
+
+    def test_la_lista_y_la_promocion_no(self):
+        from resolutions.domain.nombres import habla_de_un_solo_alumno
+
+        assert not habla_de_un_solo_alumno("LISTA DE ALUMNOS QUE OBTUVIERON EL TITULO")
+        assert not habla_de_un_solo_alumno("acta de grado de los alumnos de la promocion 1974")
+        assert not habla_de_un_solo_alumno("Acta No. 20 del Consejo Directivo. Se aprobo el acta anterior.")
+
+
+class TestLosCandidatosPorElOrden:
+    def test_los_de_entre_las_vecinas(self):
+        from resolutions.domain.nombres_del_cliente import candidatos_por_el_orden
+
+        oficiales = _oficiales("ANA RUIZ MORA", "LUIS PEÑA SOTO", "EVA LARA RIOS", "TEO VILLAR MOYA")
+        assert [c.nombre for c in candidatos_por_el_orden(12, [(10, 0), (14, 2)], oficiales)] == ["LUIS PEÑA SOTO"]
+
+    def test_un_hueco_grande_no_da_ninguno(self):
+        from resolutions.domain.nombres_del_cliente import candidatos_por_el_orden
+
+        oficiales = _oficiales(*(f"ALUMNO{n} PEREZ GOMEZ" for n in range(10)))
+        assert candidatos_por_el_orden(12, [(10, 0), (30, 9)], oficiales) == []
+        assert candidatos_por_el_orden(12, [], oficiales) == []
+
+
+class TestElNombreObligatorio:
+    def test_la_ia_lo_lee_en_el_renglon_y_nombra_el_pdf(self):
+        juez = _Juez("TEODORO VILLAR MOYA")
+        fila = _del_formato(juez_del_nombre=juez)
+        assert fila.nombre == "TEODORO VILLAR MOYA" and fila.nombre_seguro
+        # Nadie más lo leyó: va a la Revisión, con lo que dijo la IA.
+        assert fila.revision_del_nombre["estado"] == "duda"
+        assert "acta de un solo alumno" in fila.revision_del_nombre["motivo"]
+        assert any("Ninguna lectura del OCR" in pregunta for pregunta in juez.preguntas)
+
+    def test_si_la_ia_no_ve_ninguno_se_dice(self):
+        fila = _del_formato(juez_del_nombre=_Juez("NINGUNO"))
+        assert not fila.nombre
+        assert fila.revision_del_nombre["estado"] == "duda"
+        assert "no se encontró su nombre" in fila.revision_del_nombre["motivo"]
+
+    def test_sin_ia_tambien_se_dice(self):
+        fila = _del_formato()
+        assert fila.revision_del_nombre["estado"] == "duda"
+
+    def test_la_lista_de_alumnos_no_lo_pide(self):
+        from test_acta_consejo import Fuente
+
+        from resolutions.application.acta_consejo import GRADO, InventariarActa
+
+        juez = _Juez("TEODORO VILLAR MOYA")
+        lista = "UNIVERSIDAD DE CARTAGENA\nLISTA DE ALUMNOS QUE OBTUVIERON EL TITULO DE DOCTOR EN MEDICINA\n1. ANA RUIZ\n2. LUIS PEÑA"
+        InventariarActa(perfil=GRADO, juez_del_nombre=juez).execute(Fuente([lista]), document_name="lista.pdf")
+        assert not any("Ninguna lectura del OCR" in pregunta for pregunta in juez.preguntas)
+
+
+class TestElRenglonDelFormato:
+    def test_la_ia_mira_el_renglon_del_alumno_y_no_la_franja(self):
+        """La franja del examen (0-40 %) cortaba el renglón del alumno de la Forma F3-19 (38-43 %)."""
+        from resolutions.application.acta_consejo import InventariarActa
+        from resolutions.domain.formulario import Trozo
+
+        pedidas = []
+
+        class Hoja:
+            def trozos_of(self, pagina):
+                return [
+                    Trozo("practicar el examen final de Grado del", 40, 370, 236, 384, "f|0"),
+                    Trozo("Alumno", 245, 370, 290, 384, "f|0"),
+                    Trozo("examinaron al alumno en la mencionada", 40, 560, 380, 574, "f|0"),
+                ]
+
+            def size_of(self, pagina):
+                return 600.0, 950.0
+
+            def render(self, pagina, banda, dpi, formato=None):
+                pedidas.append((banda, dpi))
+                return b"jpeg"
+
+        habilidad = InventariarActa(juez_del_nombre=_Juez("X"))
+        assert habilidad._franja_para_mirar(Hoja(), 18) == b"jpeg"
+        banda, dpi = pedidas[0]
+        # El renglón de «del Alumno»: el de arriba, no el de «examinaron al alumno».
+        assert banda.y0 < 370 / 950 < banda.y1 < 0.45 and 0.35 < banda.x0 < 0.45 and dpi == 300
+
+
+#: El acta de calificación de varios alumnos de 1913 (UPD3859683 pág. 27), con
+#: nombres inventados.
+_DE_VARIOS = (
+    "Acta de Calificacion.\nEn la Ciudad de Cartagena a los veinte dias del mes de Junio de 1913 se constituyo el "
+    "Jurado de examen, compuesto de los Dres. Pedro Mora y Luis Rivas, con el fin de calificar los trabajos "
+    "presentados por los alumnos Tomas Lara, Cosme R. Villar, Abel Pino y Dario Vega V., en el 1er examen "
+    "preparatorio de Grado.\nEl resultado de los examenes fue el siguiente:\nTomas Lara 5 ap. plenamente\n"
+    "Cosme R. Villar 5 ap.\nPara constancia firman."
+)
+
+
+class TestElActaDeVariosAlumnos:
+    def test_los_alumnos_que_nombra(self):
+        from resolutions.domain.nombres import alumnos_de_varios
+
+        assert alumnos_de_varios(_DE_VARIOS) == ["TOMAS LARA", "COSME R VILLAR", "ABEL PINO", "DARIO VEGA V"]
+
+    def test_el_acta_de_uno_y_la_frase_suelta_no_son_de_varios(self):
+        from resolutions.domain.nombres import alumnos_de_varios
+
+        assert alumnos_de_varios("del alumno Reginaldo Mora V. Las materias de examen fueron") == []
+        assert alumnos_de_varios("se dio lectura a las calificaciones en presencia de los alumnos. Para constancia") == []
+
+    def test_no_lleva_el_nombre_de_uno_ni_se_le_busca(self):
+        from test_acta_consejo import Fuente
+
+        from resolutions.application.acta_consejo import GRADO, InventariarActa
+
+        juez = _Juez("TOMAS LARA")
+        outcome = InventariarActa(perfil=GRADO, juez_del_nombre=juez).execute(
+            Fuente([_DE_VARIOS]), document_name="UPD0000002 ACTAS DE EXAMENES PREPARATORIOS DE GRADO 1913-1928.pdf"
+        )
+        (fila,) = outcome.filas
+        assert not fila.nombre and not juez.preguntas
+        assert "acta de varios alumnos (TOMAS LARA; COSME R VILLAR; ABEL PINO; DARIO VEGA V)" in fila.observaciones
+        assert "no se pudo leer el nombre del alumno" not in fila.observaciones
