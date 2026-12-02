@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ..domain.conciliacion import Huella
 from ..domain.fechas import fecha_de_expedicion
-from ..domain.grouping import GroupingEngine, GroupingResult
+from ..domain.grouping import GroupingEngine, GroupingResult, PageGroup
 from ..domain.page import PageClassification
 from ..domain.puntas_del_documento import abre_una_resolucion, tramos_por_las_puntas
 from ..domain.serie_del_legajo import (
@@ -139,6 +139,48 @@ class ProcessingReport:
             "issues": [issue.as_dict() for issue in self.issues],
             "inventory": self.inventory.as_dict() if self.inventory else None,
         }
+
+
+_NUMERO_DE_RESOLUCION = re.compile(r"^0*(\d{1,5})(?:-(?:1[89]|20)\d\d)?$")
+
+
+def anexadas_por_el_consecutivo(result: GroupingResult) -> tuple[GroupingResult, dict[int, str]]:
+    """Las resoluciones que rompen el consecutivo del libro, anexas a la anterior (``anexas_por_el_consecutivo``).
+
+    El operador, 2026-12-02: «si llevamos la resolución 23, y la siguiente es
+    98, anexarás la resolución 98 a la 23», sólo cuando el libro va en
+    consecutivo (más de 3 seguidas). Sus hojas pasan al PDF de la anterior, en
+    su orden, y no lleva fila propia. Cada anexo va a la Revisión con su
+    motivo, en su primera hoja: el operador lo ve.
+    """
+    from ..domain.serie_del_legajo import anexas_por_el_consecutivo
+
+    numeros = []
+    for grupo in result.groups:
+        hallado = _NUMERO_DE_RESOLUCION.match(grupo.code.value or "")
+        numeros.append(int(hallado.group(1)) if hallado else None)
+    anexas = anexas_por_el_consecutivo(numeros)
+    if not anexas:
+        return result, {}
+    grupos: dict[int, PageGroup] = {}
+    motivos: dict[int, str] = {}
+    for posicion, grupo in enumerate(result.groups):
+        destino = anexas.get(posicion)
+        if destino is None:
+            grupos[posicion] = grupo
+            continue
+        anterior = grupos[destino]
+        con_orden = anterior.orden is not None or grupo.orden is not None
+        grupos[destino] = replace(
+            anterior,
+            page_numbers=[*anterior.page_numbers, *grupo.page_numbers],
+            orden=tuple([*anterior.en_el_pdf, *grupo.en_el_pdf]) if con_orden else None,
+        )
+        motivos[grupo.page_numbers[0]] = (
+            f"la resolución {grupo.code.value} rompe el orden consecutivo del libro: "
+            f"va anexa a la {anterior.code.value}"
+        )
+    return replace(result, groups=list(grupos.values())), motivos
 
 
 def _partido_por_las_puntas(
@@ -284,6 +326,10 @@ class ProcessDocument:
 
             leidas = {p: lo_leido.texto_de_la_hoja(source, p) for p in range(1, source.page_count + 1)}
             result, por_las_puntas = _partido_por_las_puntas(result, leidas, set(stats.soportes))
+            # El consecutivo de las resoluciones (el operador, 2026-12-02): en un
+            # libro que va seguido, la que rompe el orden va anexa a la anterior.
+            result, por_el_consecutivo = anexadas_por_el_consecutivo(result)
+            por_las_puntas = {**por_las_puntas, **por_el_consecutivo}
             result = self._describir_el_legajo(result, source)
             result = self._certeza_del_legajo(result, source)
 

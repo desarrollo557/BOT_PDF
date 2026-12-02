@@ -379,3 +379,67 @@ def copias_fuera_de_la_serie(codigos: Sequence[str | None]) -> set[str]:
         for codigo in codigos
         if codigo is not None and _DE_RECTORIA.match(codigo) and codigo not in serie
     }
+
+
+# -- el consecutivo de las resoluciones de la UdeC (2026-12-02) -----------------------------------------------
+#
+# El operador: «las resoluciones en UdeC de ahora en adelante, la idea es que
+# vayan los PDF en un orden consecutivo: si llevamos la resolución 23, y la
+# siguiente es 98, anexarás la resolución 98 a la 23». Y la excepción: «si no
+# vienen los números en consecutivo, no apliques la regla; sólo si desde el
+# primero o hay un seguimiento de más de 3 resoluciones en consecutivo». El
+# salto que rompe el orden es el lejano -- más de ``SALTO_QUE_SIGUE`` hacia
+# adelante -- o hacia atrás, también cuando cambia el año. Un número que abre
+# él mismo una racha de más de 3 seguidas es una serie nueva, no un anexo: si
+# no, un año entero quedaría pegado a la última del anterior.
+
+#: Cuánto puede saltar hacia adelante una resolución sin romper el orden: en el
+#: libro puede faltar alguna (23 → 25).
+SALTO_QUE_SIGUE = 5
+#: Cuántas resoluciones seguidas hacen que el libro «vaya en consecutivo»: más de 3.
+SEGUIDAS_PARA_EL_CONSECUTIVO = 4
+
+
+def _sigue(anterior: int | None, siguiente: int | None) -> bool:
+    return anterior is not None and siguiente is not None and 1 <= siguiente - anterior <= SALTO_QUE_SIGUE
+
+
+def _abre_su_racha(numeros: Sequence[int | None], desde: int) -> bool:
+    """Si la resolución ``desde`` abre una racha de más de 3 seguidas: es una serie nueva, no un anexo."""
+    cuenta, previo = 1, numeros[desde]
+    for numero in numeros[desde + 1 :]:
+        if numero is None:
+            continue
+        if not _sigue(previo, numero):
+            break
+        cuenta, previo = cuenta + 1, numero
+        if cuenta >= SEGUIDAS_PARA_EL_CONSECUTIVO:
+            return True
+    return cuenta >= SEGUIDAS_PARA_EL_CONSECUTIVO
+
+
+def anexas_por_el_consecutivo(numeros: Sequence[int | None]) -> dict[int, int]:
+    """Las resoluciones que rompen el consecutivo del libro y la anterior a la que van anexas, por su posición.
+
+    Sólo cuando el libro va en consecutivo: la racha que lleva tiene más de 3
+    resoluciones seguidas. Tras un anexo la cuenta sigue desde la última buena
+    -- 23, 98, 24: la 98 va anexa a la 23 y la 24 sigue a la 23 --. Las que no
+    tienen número no cuentan.
+    """
+    anexas: dict[int, int] = {}
+    ultima: int | None = None
+    racha = 0
+    for posicion, numero in enumerate(numeros):
+        if numero is None:
+            continue
+        if ultima is None:
+            ultima, racha = posicion, 1
+            continue
+        if _sigue(numeros[ultima], numero):
+            ultima, racha = posicion, racha + 1
+            continue
+        if racha >= SEGUIDAS_PARA_EL_CONSECUTIVO and not _abre_su_racha(numeros, posicion):
+            anexas[posicion] = ultima
+            continue
+        ultima, racha = posicion, 1
+    return anexas
