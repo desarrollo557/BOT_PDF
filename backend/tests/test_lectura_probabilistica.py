@@ -605,3 +605,103 @@ class TestElBuscadorDeParametros:
             "Teodoro Quintano",
         }
         assert set(igual.familias) == {FAMILIA_OCR, FAMILIA_VISION}
+
+
+# -- las fechas: el papel y el orden del libro -------------------------------------------------------------
+
+
+class TestLaFechaDelPapel:
+    def test_la_letra_y_la_cifra_que_coinciden(self):
+        from resolutions.domain.fecha_del_papel import fechas_del_papel
+
+        (fecha,) = fechas_del_papel(
+            "Dada en Cartagena, a los veinte y un (21) días del mes de julio de mil no-\nvecientos cuarenta (1940)."
+        )
+        assert fecha.fecha == date(1940, 7, 21) and fecha.coherente is True
+        assert "veinte y un (21)" in fecha.cita
+
+    def test_la_letra_y_la_cifra_que_no_coinciden_dan_dos_candidatas(self):
+        from resolutions.domain.fecha_del_papel import fechas_del_papel
+
+        (fecha,) = fechas_del_papel("a los veinte (21) días del mes de febrero de mil novecientos cuarenta (1940)")
+        assert fecha.coherente is False
+        assert set(fecha.candidatas) == {date(1940, 2, 20), date(1940, 2, 21)}
+
+    def test_las_formas_de_siempre(self):
+        from resolutions.domain.fecha_del_papel import fechas_del_papel
+
+        assert [f.fecha for f in fechas_del_papel("Dado en Cartagena, a 6 de diciembre de 1958.")] == [date(1958, 12, 6)]
+        assert [f.fecha for f in fechas_del_papel("a 1º de abril de 1940")] == [date(1940, 4, 1)]
+        assert [f.fecha for f in fechas_del_papel("los treinta (30) días del mes de Mayo del año de 1.940")] == [date(1940, 5, 30)]
+        assert fechas_del_papel("Dado en Cartagena, a 6 de diciembre de 1958.")[0].coherente is None
+
+
+class TestElOrdenDelLibro:
+    LEIDAS = [
+        date(1955, 12, 6), date(1939, 12, 7), date(1940, 1, 31), date(1940, 5, 5), date(1940, 5, 12),
+        date(1940, 3, 30), date(1940, 4, 1),
+    ]  # fmt: skip
+
+    def test_el_mes_mal_leido_en_varias_seguidas_se_delata_y_se_propone_el_parecido(self):
+        from resolutions.domain.orden_de_las_fechas import juzgar_el_orden
+
+        juicios = juzgar_el_orden(self.LEIDAS)
+        assert [j.en_orden for j in juicios] == [False, True, True, False, False, True, True]
+        # «mayo» por «marzo»: el orden del libro propone el mes parecido que cabe.
+        assert [j.propuesta for j in juicios[3:5]] == [date(1940, 3, 5), date(1940, 3, 12)]
+        # El año mal leído rompe el orden y no tiene un mes que lo arregle.
+        assert juicios[0].propuesta is None
+
+    def test_con_pocas_fechas_no_se_juzga(self):
+        from resolutions.domain.orden_de_las_fechas import juzgar_el_orden
+
+        assert all(j.en_orden for j in juzgar_el_orden([date(1940, 5, 5), None, date(1940, 3, 1)]) if j)
+
+    def test_los_meses_que_se_escriben_parecido(self):
+        from resolutions.domain.orden_de_las_fechas import meses_parecidos
+
+        assert 5 in meses_parecidos(3) and 3 in meses_parecidos(5) and 7 in meses_parecidos(6)
+
+
+class TestLaCertezaDeLaFecha:
+    def _lecturas(self, ocr: str, vision: str):
+        return {1: (_ocr(ocr), _vision(vision))}
+
+    def test_lo_que_el_papel_contradice_no_se_confirma(self):
+        from resolutions.application.certeza import certeza_del_acta
+
+        texto = "Dada a los veinte (21) días del mes de febrero de mil novecientos cuarenta (1940)"
+        decision = certeza_del_acta(
+            nombre=None, fecha=date(1940, 2, 21), numero=None, examen=None, paginas=[1], indices={},
+            lecturas=self._lecturas(texto, texto),
+        )["fecha"]  # fmt: skip
+        assert decision.estado is not Estado.CONFIRMADO
+        assert {valor for valor, _ in decision.alternativas} | {decision.valor} >= {date(1940, 2, 20), date(1940, 2, 21)}
+
+    def test_la_propuesta_del_orden_va_como_alternativa_y_nunca_como_valor(self):
+        from resolutions.application.certeza import certeza_del_acta
+        from resolutions.domain.orden_de_las_fechas import Juicio
+
+        texto = "Dada en Cartagena a los doce días del mes de Mayo de mil novecientos cuarenta (1940)"
+        decision = certeza_del_acta(
+            nombre=None, fecha=date(1940, 5, 12), numero=None, examen=None, paginas=[1], indices={},
+            lecturas=self._lecturas(texto, texto), orden=Juicio(en_orden=False, propuesta=date(1940, 3, 12)),
+        )["fecha"]  # fmt: skip
+        assert decision.valor == date(1940, 5, 12) and decision.estado is not Estado.CONFIRMADO
+        assert (date(1940, 3, 12), 0.0) in decision.alternativas
+        assert "orden del libro propone 12-03-1940" in decision.motivo
+
+    def test_si_un_lector_leyo_el_mes_que_pide_el_orden_esa_lectura_gana(self):
+        from resolutions.application.certeza import certeza_del_acta
+        from resolutions.domain.orden_de_las_fechas import Juicio
+
+        decision = certeza_del_acta(
+            nombre=None, fecha=date(1940, 5, 12), numero=None, examen=None, paginas=[1], indices={},
+            lecturas=self._lecturas(
+                "a los doce días del mes de Mayo de mil novecientos cuarenta (1940)",
+                "a los doce días del mes de Marzo de mil novecientos cuarenta (1940)",
+            ),
+            orden=Juicio(en_orden=False, propuesta=date(1940, 3, 12)),
+        )["fecha"]  # fmt: skip
+        assert decision.valor == date(1940, 3, 12)
+        assert "Marzo" in decision.cita

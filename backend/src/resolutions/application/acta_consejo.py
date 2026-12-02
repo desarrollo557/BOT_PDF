@@ -189,6 +189,7 @@ from ..domain.nombres import (
     sin_perder_conocidas,
     zona_del_nombre,
 )
+from ..domain.orden_de_las_fechas import juzgar_el_orden
 from ..domain.orden_por_el_folio import tramos_seguidos
 from ..domain.piezas_de_acta import (
     ACTA,
@@ -3462,7 +3463,12 @@ class InventariarActa:
         calibracion = getattr(adoptada, "modelo", None)
         libro = libro_de(document_name) or document_name or None
         de_control = 0
-        for lectura in lecturas:
+        # Las fechas de las actas vecinas, para el orden del libro de cada una, y
+        # el juicio del libro entero (``orden_de_las_fechas``): el mes mal leído
+        # en varias actas seguidas sólo se delata mirando todo el libro.
+        fechas = [lectura.acta.fecha if not lectura.colectiva else None for lectura in lecturas]
+        juicios = juzgar_el_orden(fechas)
+        for posicion, lectura in enumerate(lecturas):
             if lectura.colectiva or lectura.anulada:
                 continue
             acta = lectura.acta
@@ -3479,6 +3485,11 @@ class InventariarActa:
                     if any(FECHA_FUERA_DEL_ORDEN in nota for nota in lectura.razonado)
                     else None,
                     calibracion=calibracion,
+                    vecinas=(
+                        next((f for f in reversed(fechas[:posicion]) if f), None),
+                        next((f for f in fechas[posicion + 1 :] if f), None),
+                    ),
+                    orden=juicios[posicion],
                 )
             except Exception:  # noqa: BLE001 - la certeza es un extra: sin ella el acta sigue igual
                 logger.warning("no se pudo calcular la certeza del acta %s", acta.numero, exc_info=True)

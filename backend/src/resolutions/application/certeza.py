@@ -38,9 +38,11 @@ from ..domain.certeza_de_campos import (
     mismo_valor,
 )
 from ..domain.consenso_de_lectores import Lectura
+from ..domain.fecha_del_papel import fechas_del_papel
 from ..domain.fechas import fecha_de_expedicion, fechas_de
 from ..domain.indice_probabilistico import IndiceDeHoja, Ubicacion
 from ..domain.modelos_base import cubeta
+from ..domain.orden_de_las_fechas import Juicio
 
 #: La versión de la certeza que se escribe en cada fila: cambia cuando cambia cómo se decide.
 VERSION_DE_LA_CERTEZA = "certeza-2026-12-02"
@@ -146,6 +148,83 @@ def evidencias_por_familia(
     return salida
 
 
+def _comparten(una: date, otra: date) -> int:
+    """Cuántas partes -- día, mes, año -- comparten dos fechas: con dos, son la misma fecha leída distinto."""
+    return (una.day == otra.day) + (una.month == otra.month) + (una.year == otra.year)
+
+
+def evidencias_de_la_fecha(
+    fecha: date,
+    lecturas: Mapping[int, Sequence[Lectura]],
+    paginas: Sequence[int],
+    *,
+    vecinas: tuple[date | None, date | None] = (None, None),
+    fuera_del_orden: bool = False,
+    orden: Juicio | None = None,
+) -> list[Evidencia]:
+    """Lo que cada lector lee de esa fecha en el papel, anclado a su cita (``fecha_del_papel``).
+
+    * Entran las fechas que comparten con la del acta al menos dos de sus tres
+      partes: son esa misma fecha, leída distinto -- «mayo» por «marzo» -- y no
+      otra que la hoja cita.
+    * Cuando la letra y la cifra del papel no coinciden -- «veinte (21)» --,
+      entran las dos, con la estructura en contra: el papel se contradice y
+      ninguna se confirma.
+    * La que no casa con el orden del libro (sus actas vecinas) va con la
+      estructura en contra; la que casa, a favor.
+    """
+    from ..domain.acta_grado import fecha_fuera_del_orden
+
+    anterior, siguiente = vecinas
+
+    def casa(candidata: date) -> bool | None:
+        # El juicio del libro entero manda (``orden_de_las_fechas``): la vecina
+        # de al lado también puede estar mal leída.
+        if orden is not None:
+            if candidata == fecha:
+                return orden.en_orden
+            if orden.propuesta is not None and candidata == orden.propuesta:
+                return True
+        if anterior is None or siguiente is None or anterior > siguiente:
+            return None
+        return not fecha_fuera_del_orden(candidata, anterior, siguiente)
+
+    mejores: dict[tuple[str, date], Evidencia] = {}
+    for pagina in paginas:
+        for lectura in lecturas.get(pagina, ()):
+            if not lectura.familia:
+                continue
+            for escrita in fechas_del_papel(lectura.texto or ""):
+                for candidata in escrita.candidatas or (escrita.fecha,):
+                    if _comparten(candidata, fecha) < 2:
+                        continue
+                    cabe = casa(candidata)
+                    if escrita.coherente is False or cabe is False or (fuera_del_orden and candidata == fecha):
+                        estructura: bool | None = False
+                    elif escrita.coherente or cabe:
+                        estructura = True
+                    else:
+                        estructura = None
+                    clave = (lectura.familia, candidata)
+                    if clave not in mejores or (estructura is True and mejores[clave].estructura is not True):
+                        mejores[clave] = Evidencia(
+                            campo=Campo.FECHA,
+                            valor=candidata,
+                            lector=lectura.lector,
+                            familia=lectura.familia,
+                            pagina=pagina,
+                            cita=escrita.cita,
+                            estructura=estructura,
+                        )
+    evidencias = list(mejores.values())
+    if not any(e.valor == fecha for e in evidencias):
+        # La fecha del acta en una forma que el papel no escribe como fórmula: la de siempre.
+        evidencias += evidencias_por_familia(
+            Campo.FECHA, fecha, lecturas, paginas, estructura=False if fuera_del_orden else None
+        )
+    return evidencias
+
+
 def _decidir(campo: Campo, valor: object, evidencias: list[Evidencia], calibracion: CalibracionDeCampos | None) -> DecisionDeCampo:
     """La decisión del dato; si el acta lo leyó y ninguna familia lo dice así en la hoja, a la Revisión."""
     if not evidencias:
@@ -167,6 +246,8 @@ def certeza_del_acta(
     fecha_casa_con_el_libro: bool | None = None,
     del_operador: str | None = None,
     calibracion: CalibracionDeCampos | None = None,
+    vecinas: tuple[date | None, date | None] = (None, None),
+    orden: Juicio | None = None,
 ) -> dict[str, DecisionDeCampo]:
     """La decisión de cada dato del acta que se leyó, con sus evidencias de todas las familias."""
     decisiones: dict[str, DecisionDeCampo] = {}
@@ -176,8 +257,10 @@ def certeza_del_acta(
             evidencias.append(Evidencia(Campo.NOMBRE, del_operador, lector="padron", familia=None, del_operador=True))
         decisiones[str(Campo.NOMBRE)] = _con_sus_palabras(_decidir(Campo.NOMBRE, nombre, evidencias, calibracion), ubicado)
     if fecha:
-        evidencias = evidencias_por_familia(Campo.FECHA, fecha, lecturas, paginas, estructura=fecha_casa_con_el_libro)
-        decisiones[str(Campo.FECHA)] = _decidir(Campo.FECHA, fecha, evidencias, calibracion)
+        evidencias = evidencias_de_la_fecha(
+            fecha, lecturas, paginas, vecinas=vecinas, fuera_del_orden=fecha_casa_con_el_libro is False, orden=orden
+        )
+        decisiones[str(Campo.FECHA)] = _con_la_propuesta(_decidir(Campo.FECHA, fecha, evidencias, calibracion), orden)
     if numero:
         evidencias = evidencias_por_familia(Campo.NUMERO, numero, lecturas, paginas)
         decisiones[str(Campo.NUMERO)] = _decidir(Campo.NUMERO, numero, evidencias, calibracion)
@@ -185,6 +268,19 @@ def certeza_del_acta(
         evidencias, ubicado = _del_indice(Campo.EXAMEN, examen, indices, paginas)
         decisiones[str(Campo.EXAMEN)] = _con_sus_palabras(_decidir(Campo.EXAMEN, examen, evidencias, calibracion), ubicado)
     return decisiones
+
+
+def _con_la_propuesta(decision: DecisionDeCampo, orden: Juicio | None) -> DecisionDeCampo:
+    """La fecha con lo que propone el orden del libro, si nadie la leyó así: una alternativa para la Revisión, nunca el valor."""
+    if orden is None or orden.propuesta is None:
+        return decision
+    if decision.valor == orden.propuesta or any(valor == orden.propuesta for valor, _ in decision.alternativas):
+        return decision
+    return replace(
+        decision,
+        alternativas=(*decision.alternativas, (orden.propuesta, 0.0)),
+        motivo=f"{decision.motivo}; el orden del libro propone {orden.propuesta.strftime('%d-%m-%Y')} (mes parecido)",
+    )
 
 
 def _con_sus_palabras(decision: DecisionDeCampo, ubicado: Ubicacion | None) -> DecisionDeCampo:
