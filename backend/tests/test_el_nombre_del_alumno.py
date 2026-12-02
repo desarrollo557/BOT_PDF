@@ -159,10 +159,30 @@ class TestElActaDeVariosAlumnos:
         outcome = InventariarActa(perfil=GRADO, juez_del_nombre=juez).execute(
             Fuente([_DE_VARIOS]), document_name="UPD0000002 ACTAS DE EXAMENES PREPARATORIOS DE GRADO 1913-1928.pdf"
         )
-        (fila,) = outcome.filas
-        assert not fila.nombre and not juez.preguntas
-        assert "acta de varios alumnos (TOMAS LARA; COSME R VILLAR; ABEL PINO; DARIO VEGA V)" in fila.observaciones
-        assert "no se pudo leer el nombre del alumno" not in fila.observaciones
+        # A la IA no se le pide el nombre de un solo alumno: el acta es de varios.
+        assert not any("Ninguna lectura del OCR" in pregunta for pregunta in juez.preguntas)
+        primera = outcome.filas[0]
+        assert "acta de varios alumnos (TOMAS LARA; COSME R VILLAR; ABEL PINO; DARIO VEGA V)" in primera.observaciones
+        assert "no se pudo leer el nombre del alumno" not in primera.observaciones
+
+    def test_un_pdf_del_acta_y_una_fila_por_alumno(self):
+        """La regla del operador del 2026-11-30: el PDF por el acta y el examen; el FUID, una fila por alumno."""
+        from test_acta_consejo import Fuente
+
+        from resolutions.application.acta_consejo import (
+            GRADO,
+            InventariarActa,
+            nombre_de_la_sesion,
+        )
+
+        outcome = InventariarActa(perfil=GRADO).execute(
+            Fuente([_DE_VARIOS]), document_name="UPD0000002 ACTAS DE EXAMENES PREPARATORIOS DE GRADO 1913-1928.pdf"
+        )
+        assert [fila.nombre for fila in outcome.filas] == ["TOMAS LARA", "COSME VILLAR", "ABEL PINO", "DARIO VEGA"]
+        assert {fila.titulo for fila in outcome.filas} == {"PRIMER PREPARATORIO"}
+        assert {nombre_de_la_sesion(fila) for fila in outcome.filas} == {"PRIMER PREPARATORIO - 20-06-1913"}
+        # Los folios del acta, en la fila del primero.
+        assert [fila.folios_en for fila in outcome.filas] == ["", "TOMAS LARA", "TOMAS LARA", "TOMAS LARA"]
 
 
 class TestElPdfDeUnSoloAlumnoLlevaSuNombre:
@@ -198,12 +218,17 @@ class TestElPdfDeUnSoloAlumnoLlevaSuNombre:
     def test_el_de_varios_sigue_sin_nombre(self):
         from test_acta_consejo import Fuente
 
-        from resolutions.application.acta_consejo import GRADO, InventariarActa
+        from resolutions.application.acta_consejo import (
+            GRADO,
+            InventariarActa,
+            nombre_de_la_sesion,
+        )
 
         outcome = InventariarActa(perfil=GRADO).execute(
             Fuente([_DE_VARIOS]), document_name="UPD0000002 ACTAS DE EXAMENES PREPARATORIOS DE GRADO 1913-1928.pdf"
         )
-        assert not outcome.filas[0].nombre
+        # El PDF del acta de varios no lleva el nombre de ninguno: el examen y la fecha.
+        assert "TOMAS" not in nombre_de_la_sesion(outcome.filas[0])
 
 
 class TestElNombreArribaYEnLaFrase:

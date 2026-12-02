@@ -1951,7 +1951,11 @@ _PREPARATORIO = re.compile(
     r"\b(PRIMER|SEGUNDO|TERCER|CUARTO|QUINTO|SEXTO|SEPTIMO|OCTAVO)O?\s+(?:EXAMEN\s+)?PREPARATORI"
 )
 #: El de arriba de la hoja: «(3er Preparatorio)», «4º Preparatorio», «(3ª preparatoria)».
-_PREPARATORIO_DE_ARRIBA = re.compile(r"\b0?([1-8])\s*(?:ER|O|A)?\W{0,2}PREPARATORI")
+#: Y en la frase, con «examen» por medio: «en el 1er examen preparatorio de
+#: Grado» (UPD3859683, 2026-12-02).
+_PREPARATORIO_DE_ARRIBA = re.compile(r"\b0?([1-8])\s*(?:ER|O|A)?\W{0,2}(?:EXAMEN\s+)?PREPARATORI")
+#: En la frase, sólo con «examen»: un número suelto antes de «preparatorio» no.
+_PREPARATORIO_EN_LA_FRASE = re.compile(r"\b0?([1-8])\s*(?:ER|O|A)?\W{0,2}EXAMEN\s+PREPARATORI")
 _ORDINALES = {
     "1": "PRIMER", "2": "SEGUNDO", "3": "TERCER", "4": "CUARTO", "5": "QUINTO", "6": "SEXTO",
     "7": "SEPTIMO", "8": "OCTAVO",
@@ -2006,7 +2010,7 @@ def examen_antiguo(texto: str) -> tuple[str | None, str | None]:
         return None, None
     nombre = _nombre_confirmado(_nombre_de_arriba(texto), _alumno_del_texto(texto))
     preparatorio = _PREPARATORIO.search(plano)
-    de_arriba = _PREPARATORIO_DE_ARRIBA.search(plano[: plano.find("CARTAGENA")])
+    de_arriba = _PREPARATORIO_DE_ARRIBA.search(plano[: plano.find("CARTAGENA")]) or _PREPARATORIO_EN_LA_FRASE.search(plano)
     grado = _TITULO_ANTIGUO.search(plano) or _TITULO_DE_ODONTOLOGO.search(plano)
     otro = _OTRO_EXAMEN.search(plano)
     if preparatorio:

@@ -109,6 +109,7 @@ from ..domain.acta_grado import (
     es_libro_de_actas_colectivas,
     es_nombre_de_persona,
     es_un_titulo,
+    especialidad_del_examen,
     estudiantes_declarados,
     fecha_de_grado,
     fecha_fuera_del_orden,
@@ -4436,6 +4437,14 @@ def _las_de_varios_alumnos(lecturas: list[_Lectura]) -> None:
         lectura.nombre_dudoso = False
         lectura.razonado = [r for r in lectura.razonado if not r.startswith("nombre dudoso")]
         lectura.razonado.append(f"acta de varios alumnos ({'; '.join(alumnos)}): no lleva el nombre de uno solo")
+        if alumnos != [SIN_NOMBRARLOS]:
+            # Un PDF del acta y una fila del FUID por alumno, «NOMBRE - EXAMEN»
+            # (el operador, 2026-11-30): como el libro colectivo de grado, con
+            # la lista que escribe la frase del acta (``_filas_de_la_colectiva``).
+            lectura.colectiva = True
+            lectura.graduados = [
+                GraduadoDelActa(orden=orden, nombre=nombre, puesto=orden) for orden, nombre in enumerate(alumnos, start=1)
+            ]
 
 
 def _los_examenes(lecturas: list[_Lectura]) -> None:
@@ -5413,6 +5422,16 @@ def _filas_de_la_colectiva(
     graduados = lectura.graduados or [GraduadoDelActa(orden=1, nombre=None)]
     numeros, nota_del_rango = numeros_de_los_graduados(acta.numero, lectura.numero_hasta, len(graduados))
     rotulo = rotulo_del_acta_colectiva(acta.numero, lectura.numero_hasta)
+    # El examen de varios alumnos (2026-11-30): el PDF del acta se llama por su
+    # número o su folio y el examen, «ACTA No. 2 - PRIMER PREPARATORIO - fecha»,
+    # «ACTA FOLIO 12 - …», o «PRIMER PREPARATORIO - fecha» sin ninguno; nunca
+    # «ACTA DE GRADO». Y cada fila, «NOMBRE DEL ALUMNO - PRIMER PREPARATORIO».
+    de_examen = acta.examen is not None and bool(lectura.varios_alumnos)
+    if de_examen:
+        folio = lectura.folios.inicial if lectura.folios.inicial not in (None, 0) else None
+        cabeza = f"ACTA No. {acta.numero}" if acta.numero else f"ACTA FOLIO {folio}" if folio else None
+        del_examen = especialidad_del_examen(acta.titulo)
+        rotulo = " - ".join(parte for parte in (cabeza, del_examen) if parte) or (acta.encabezado or NO_APLICA)
     comunes: list[str] = []
     anulada = lectura.anulada and not lectura.sin_terminar
     if lectura.sin_terminar:
@@ -5470,8 +5489,9 @@ def _filas_de_la_colectiva(
         filas.append(
             FilaDeActa(
                 archivo=archivo,
-                acta=(f"{ROTULO_DE_GRADO} No. {numero}" if numero else NO_APLICA)
-                + (f" {ANULADA}" if anulada else ""),
+                acta=(acta.encabezado or NO_APLICA)
+                if de_examen
+                else (f"{ROTULO_DE_GRADO} No. {numero}" if numero else NO_APLICA) + (f" {ANULADA}" if anulada else ""),
                 fecha=acta.fecha.strftime("%d-%m-%Y") if acta.fecha else NO_APLICA,
                 folio_inicial=lectura.folios.inicial if lectura.folios.inicial is not None else NO_APLICA,
                 folio_final=lectura.folios.final if lectura.folios.final is not None else NO_APLICA,
@@ -5484,7 +5504,9 @@ def _filas_de_la_colectiva(
                 numero=numero or "",
                 tipo=TIPO_DE_GRADO,
                 nombre=nombre,
-                titulo=_con_su_parentesis(titulo_limpio(titulo_del_vocabulario(titulo_separado)) or ""),
+                titulo=(del_examen or "")
+                if de_examen
+                else _con_su_parentesis(titulo_limpio(titulo_del_vocabulario(titulo_separado)) or ""),
                 cedula=graduado_.cedula or "",
                 acta_colectiva=rotulo,
                 folios_en=primero if puesto else "",
