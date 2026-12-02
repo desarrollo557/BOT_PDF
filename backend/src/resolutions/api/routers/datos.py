@@ -320,6 +320,7 @@ def datos_por_revisar(report: dict, padron: IndiceDelPadron | None = None) -> li
                 "candidatos": [str(c) for c in revision.get("padron") or []],
                 "motivo": _motivo_del_nombre(fila, cola),
                 "archivo": archivo,
+                **_seguridad(fila, NOMBRE),
             })
         if del_fuid:
             # Una fila del FUID ya hecho (diplomas, matrículas): sólo su nombre.
@@ -345,9 +346,29 @@ def datos_por_revisar(report: dict, padron: IndiceDelPadron | None = None) -> li
                 "candidatos": list(dict.fromkeys(candidatos)),
                 "motivo": "; ".join(motivos),
                 "archivo": archivo,
+                **_seguridad(fila, campo),
             })
     datos += _res_por_revisar(report)
     return datos
+
+
+def _seguridad(fila: dict, campo: str) -> dict:
+    """El porcentaje del dato y sus alternativas, de la lectura probabilística de la fila (2026-12-02).
+
+    Sólo si la fila lo trae (``FilaDeActa.certeza``): ``seguridad`` de 0 a 1 y
+    las otras lecturas posibles con la suya. Los informes de antes no lo traen.
+    """
+    decision = ((fila.get("certeza") or {}).get("campos") or {}).get(campo)
+    if not isinstance(decision, dict):
+        return {}
+    return {
+        "seguridad": decision.get("probabilidad"),
+        "alternativas": [
+            {"valor": str(a.get("valor")), "probabilidad": a.get("probabilidad")}
+            for a in decision.get("alternativas") or []
+            if isinstance(a, dict) and a.get("valor")
+        ],
+    }
 
 
 def hay_datos_por_revisar(report: dict) -> bool:

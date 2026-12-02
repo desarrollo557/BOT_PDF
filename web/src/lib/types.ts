@@ -566,6 +566,10 @@ export interface DatoPorRevisar {
   motivo: string;
   /** El PDF en que quedó, si se escribió. */
   archivo: string | null;
+  /** La seguridad del dato, de 0 a 1, de la lectura probabilística (2026-12-02); ausente en informes de antes. */
+  seguridad?: number | null;
+  /** Las otras lecturas posibles del dato, cada una con su seguridad. */
+  alternativas?: { valor: string; probabilidad: number | null }[];
 }
 
 /** La respuesta entera de `GET /api/jobs/{id}/datos-por-revisar`. */

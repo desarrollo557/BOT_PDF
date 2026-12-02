@@ -233,6 +233,10 @@ def _acta_consejo_job(payload: dict, *, grado: bool = False) -> dict:
             # cada graduado, con los candidatos del padrón de la Universidad.
             juez_del_nombre=_juez_del_nombre(taller) if grado else None,
             padron=_padron(taller) if grado else None,
+            # La lectura probabilística (2026-12-02): el porcentaje de cada dato
+            # del acta manuscrita, en sombra mientras la medida no la respalde.
+            motor_de_lectura=taller.motor_de_lectura(),
+            modo_certeza=taller.modo_certeza(),
         ).execute(source, document_name=Path(taller.name).name, carpeta=carpeta)
     finally:
         source.close()

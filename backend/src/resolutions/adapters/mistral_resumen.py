@@ -21,7 +21,7 @@ import logging
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 
@@ -164,7 +164,81 @@ class MistralResumidor:
         cache_de_lecturas.guardar(llave, respuesta)
         return respuesta
 
-    def _resumir_sin_cache(self, texto: str, imagen: bytes | None) -> str:
+    def preguntar(
+        self,
+        texto: str,
+        *,
+        imagenes: Sequence[bytes] = (),
+        esquema: Mapping | None = None,
+        version: str = "",
+        validar: Callable[[str], bool] | None = None,
+        temperatura: float | None = None,
+        muestra: int = 0,
+        max_tokens: int | None = None,
+    ) -> str:
+        """Lo que contesta el chat, entero y válido, con varias imágenes y, si se da, en JSON con ``esquema``.
+
+        Para el lector de la hoja de pie a cabeza y el juez de opción múltiple
+        (2026-12-02, la lectura probabilística). A diferencia de ``resumir``:
+
+        * manda **varias imágenes** en el mismo mensaje (la hoja y sus franjas);
+        * una respuesta **cortada** por el tope de tokens no se recorta ni se
+          aprovecha: es un fallo, y no se guarda en la caché;
+        * ``validar`` decide si la respuesta sirve **antes** de guardarla: un
+          JSON a medias nunca queda guardado para la próxima vez;
+        * ``temperatura`` y ``muestra`` dejan pedir varias miradas distintas de
+          la misma pregunta (la autoconsistencia del juez), cada una con su
+          lugar en la caché.
+        """
+        if self._cerrado:
+            raise ResumenNoDisponible(self._cerrado)
+        if not texto.strip():
+            raise ResumenNoDisponible("la pregunta no trae texto")
+        from . import cache_de_lecturas
+
+        llave = cache_de_lecturas.clave(
+            "chat-preguntar",
+            self._config.model,
+            self._instrucciones,
+            self._encabezado,
+            texto,
+            *imagenes,
+            json.dumps(esquema, sort_keys=True) if esquema else "",
+            version,
+            "" if temperatura is None else repr(temperatura),
+            str(muestra),
+            str(max_tokens or self._config.max_tokens),
+        )
+        if (guardado := cache_de_lecturas.leer(llave)) is not None and (validar is None or validar(guardado)):
+            return guardado
+        if self._consumo is not None and self._consumo.sin_cupo_de_chat(self._proveedor):
+            raise ResumenNoDisponible(
+                f"se alcanzó el tope de {self._consumo.tope_de_tokens_de_chat} tokens de chat de este trabajo"
+            )
+        formato = (
+            {"type": "json_schema", "json_schema": {"name": "respuesta", "schema": dict(esquema), "strict": False}}
+            if esquema
+            else None
+        )
+        respuesta = self._resumir_sin_cache(
+            texto, None, imagenes=imagenes, formato=formato, temperatura=temperatura, max_tokens=max_tokens, crudo=True
+        )
+        if validar is not None and not validar(respuesta):
+            raise ResumenNoDisponible("la respuesta de Mistral no pasó la validación")
+        cache_de_lecturas.guardar(llave, respuesta)
+        return respuesta
+
+    def _resumir_sin_cache(
+        self,
+        texto: str,
+        imagen: bytes | None,
+        *,
+        imagenes: Sequence[bytes] = (),
+        formato: Mapping | None = None,
+        temperatura: float | None = None,
+        max_tokens: int | None = None,
+        crudo: bool = False,
+    ) -> str:
         """Lo que contesta Mistral, repitiendo lo que se cortó por la red.
 
         Un corte sin enviar (``URLError``) se repite hasta ``reintentos`` porque
@@ -173,24 +247,26 @@ class MistralResumidor:
         un ``URLError``).
         """
         pedido: str | list[dict] = f"{self._encabezado}:\n\n{texto}"
-        if imagen:
+        todas = [i for i in ((imagen,) if imagen else ()) + tuple(imagenes) if i]
+        if todas:
             import base64
 
-            pedido = [
-                {"type": "text", "text": pedido},
-                {"type": "image_url", "image_url": "data:image/jpeg;base64," + base64.b64encode(imagen).decode()},
+            pedido = [{"type": "text", "text": pedido}] + [
+                {"type": "image_url", "image_url": "data:image/jpeg;base64," + base64.b64encode(i).decode()}
+                for i in todas
             ]
-        cuerpo = json.dumps(
-            {
-                "model": self._config.model,
-                "messages": [
-                    {"role": "system", "content": self._instrucciones},
-                    {"role": "user", "content": pedido},
-                ],
-                "max_tokens": self._config.max_tokens,
-                "temperature": self._config.temperatura,
-            }
-        ).encode()
+        datos: dict = {
+            "model": self._config.model,
+            "messages": [
+                {"role": "system", "content": self._instrucciones},
+                {"role": "user", "content": pedido},
+            ],
+            "max_tokens": max_tokens or self._config.max_tokens,
+            "temperature": self._config.temperatura if temperatura is None else temperatura,
+        }
+        if formato:
+            datos["response_format"] = dict(formato)
+        cuerpo = json.dumps(datos).encode()
 
         repetida_tras_enviar = False
         for intento in range(self._config.reintentos + 1):
@@ -244,6 +320,13 @@ class MistralResumidor:
                 raise self._sin_respuesta(error, intento + 1) from error
 
             anotar_uso_json(self._consumo, self._proveedor, payload)
+            if crudo:
+                if _cortado(payload):
+                    raise ResumenNoDisponible("la respuesta de Mistral se cortó por el tope de tokens")
+                contenido = _texto_de(payload).strip()
+                if not contenido:
+                    raise ResumenNoDisponible("Mistral devolvió una respuesta vacía")
+                return contenido
             resumen = sin_cortes(_texto_de(payload).strip(), cortado=_cortado(payload))
             if not resumen:
                 raise ResumenNoDisponible("Mistral devolvió un resumen vacío")

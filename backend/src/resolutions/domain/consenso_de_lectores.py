@@ -33,6 +33,40 @@ from enum import StrEnum
 #: Una palabra o una cifra: lo que se vota. La puntuación queda como la base la escribió.
 _PALABRA = re.compile(r"[^\W\d_]+|\d+", re.UNICODE)
 
+#: Las familias de lectores (2026-12-02, la lectura probabilística). Dos
+#: lectores de la misma familia se equivocan en lo mismo -- el OCR repite
+#: su error en la página y en el renglón ampliado --: dentro de una familia
+#: cuenta la mejor lectura, nunca la suma.
+FAMILIA_OCR = "ocr-documentos"
+FAMILIA_VISION = "vision-chat"
+FAMILIA_HTR = "htr"
+FAMILIA_VISION_LOCAL = "vision-local"
+FAMILIA_LOCAL = "local"
+
+#: De qué familia es cada lector, por el principio de su nombre. El conciliador
+#: no es de ninguna: mezcla lo que leyeron el OCR y la visión, y contarlo como
+#: un voto más sería contar dos veces lo mismo (medido: además estropea fechas).
+_FAMILIAS_POR_LECTOR = (
+    (("conciliador", "conciliada"), None),
+    (("mistral-ocr", "ocr"), FAMILIA_OCR),
+    (("paleografo", "lector-de-la-hoja", "juez", "mistral", "vision-chat", "ia"), FAMILIA_VISION),
+    (("htr", "kraken", "ppocr", "pp-ocr", "mccatmus"), FAMILIA_HTR),
+    (("vision-local", "qwen"), FAMILIA_VISION_LOCAL),
+    (("tesseract", "capa", "local", "tinta"), FAMILIA_LOCAL),
+)
+
+
+def familia_de(lector: str) -> str | None:
+    """La familia de un lector: «mistral-ocr-renglon» es del OCR; el conciliador, de ninguna.
+
+    Un lector que no se conoce es su propia familia: cuenta, pero solo.
+    """
+    nombre = (lector or "").strip().lower()
+    for prefijos, familia in _FAMILIAS_POR_LECTOR:
+        if nombre.startswith(prefijos):
+            return familia
+    return nombre or None
+
 
 class Nivel(StrEnum):
     """Cuánto se fía uno de una palabra, para la pantalla y para la Revisión."""
@@ -94,6 +128,16 @@ def plano(palabra: str) -> str:
 
 def _palabras(texto: str) -> list[tuple[str, int, int]]:
     return [(m.group(0), m.start(), m.end()) for m in _PALABRA.finditer(texto or "")]
+
+
+def alinear(base: list[str], otra: list[str]) -> dict[int, int]:
+    """Para cada palabra de la base, la que le corresponde en la otra lectura (si alguna)."""
+    return _alinear(base, otra)
+
+
+def palabras_con_posicion(texto: str) -> list[tuple[str, int, int]]:
+    """Las palabras y cifras de un texto, con dónde empiezan y acaban."""
+    return _palabras(texto)
 
 
 def _alinear(base: list[str], otra: list[str]) -> dict[int, int]:

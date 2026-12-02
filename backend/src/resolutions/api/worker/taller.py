@@ -810,6 +810,27 @@ class Taller:
             return None
         return self.lector_de_manuscritos(ocr, self.settings["mistral_api_key"])
 
+    def motor_de_lectura(self):
+        """El motor de la lectura probabilística de los manuscritos (2026-12-02), o nadie.
+
+        Arma el índice de cada hoja con lo que ya leyeron el OCR y la visión, y
+        lo pesa con el modelo de palabra aprendido (el adoptado en
+        ``modelos_dir`` si lo hay; si no, el que viene en ``assets``). No paga
+        nada. Apagado con ``RESOLUTIONS_CERTEZA=apagada`` o con «Solo OCR».
+        """
+        if self.modo_certeza() == "apagada" or not self._con_ia():
+            return None
+        from ...application.motor_de_lectura import MotorDeLectura
+        from ...domain.indice_probabilistico import PesosDelIndice
+        from ...domain.modelos_base import RegresionLogistica
+
+        datos = _modelo_de_palabra(self.settings.get("modelos_dir"))
+        pesos = PesosDelIndice(modelo=RegresionLogistica.de_dict(datos["modelo"])) if datos else None
+        return MotorDeLectura(pesos=pesos)
+
+    def modo_certeza(self) -> str:
+        return str(self.settings.get("certeza") or "sombra")
+
     def motivo_sin_resumidor(self) -> str:
         """Por qué este trabajo no tiene resumidor, dicho para la columna de notas."""
         if not self._con_ia():
@@ -852,6 +873,27 @@ class Taller:
 
     def ubicacion(self):
         return _ubicacion(self.settings)
+
+
+#: El modelo de palabra del índice probabilístico que viene con el bot (2026-12-02).
+MODELO_DE_PALABRA = Path(__file__).resolve().parents[2] / "assets" / "modelo_de_palabra.json"
+
+
+def _modelo_de_palabra(modelos_dir: object) -> dict | None:
+    """El modelo de palabra: el adoptado en ``modelos_dir`` si lo hay; si no, el de ``assets``; o ``None``."""
+    import json
+
+    for ruta in ((Path(str(modelos_dir)) / "modelo_de_palabra.json") if modelos_dir else None, MODELO_DE_PALABRA):
+        if ruta is None or not ruta.is_file():
+            continue
+        try:
+            datos = json.loads(ruta.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            logger.warning("no se pudo leer el modelo de palabra %s", ruta, exc_info=True)
+            continue
+        if isinstance(datos, dict) and isinstance(datos.get("modelo"), dict):
+            return datos
+    return None
 
 
 def _control(payload: dict) -> RunControl:

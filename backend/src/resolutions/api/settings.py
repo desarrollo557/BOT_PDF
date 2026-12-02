@@ -25,6 +25,10 @@ def _float_opcional(name: str) -> float | None:
         return None
 
 
+#: Los modos de la lectura probabilística (``Settings.certeza``).
+MODOS_DE_LA_CERTEZA = ("apagada", "sombra", "activa")
+
+
 def _int_opcional(name: str) -> int | None:
     """Un entero del entorno, o nada. Un valor ilegible es nada, no cero.
 
@@ -103,6 +107,13 @@ class Settings:
     #: mientras la cuenta de Mistral admite 4.000 por minuto y 4 millones de
     #: tokens (cabeceras ``x-ratelimit-*``) y no dio ni un 429.
     ia_a_la_vez: int = 24
+
+    #: La lectura probabilística de los manuscritos (2026-12-02): «apagada»;
+    #: «sombra» -- cada dato del acta manuscrita lleva su porcentaje, su estado
+    #: y sus alternativas en el informe, sin cambiar nada de lo que se entrega
+    #: --; o «activa», cuando la medida lo respalde. Sin gasto: se arma con las
+    #: lecturas que ya se pagan.
+    certeza: str = "sombra"
 
     #: Cuántas veces más se intenta un documento cuyo fallo no dice nada del
     #: papel -- la red que se cayó, el proceso del pool que murió, un tiempo
@@ -286,6 +297,8 @@ class Settings:
                 self, "folder_documents", min(self.folder_documents, self.document_workers)
             )
         object.__setattr__(self, "ia_a_la_vez", max(1, self.ia_a_la_vez))
+        modo = (self.certeza or "").strip().lower()
+        object.__setattr__(self, "certeza", modo if modo in MODOS_DE_LA_CERTEZA else "sombra")
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -298,6 +311,7 @@ class Settings:
             verificar_a_la_vez=_int("RESOLUTIONS_VERIFICAR_A_LA_VEZ", 8),
             entregas_a_la_vez=_int("RESOLUTIONS_ENTREGAS_A_LA_VEZ", 4),
             ia_a_la_vez=_int("RESOLUTIONS_IA_A_LA_VEZ", 24),
+            certeza=os.environ.get("RESOLUTIONS_CERTEZA", "sombra"),
             queue_limit=_int("RESOLUTIONS_QUEUE_LIMIT", 10_000),
             reintentos=_int("RESOLUTIONS_REINTENTOS", 2),
             espera_de_reintento=_float("RESOLUTIONS_ESPERA_REINTENTO", 15.0),
@@ -381,4 +395,6 @@ class Settings:
             "padron_path": str(self.padron_path),
             # Los modelos adoptados que usa el trabajo (2026-11-28): sólo se leen.
             "modelos_dir": str(self.modelos_dir),
+            # La lectura probabilística de los manuscritos (2026-12-02).
+            "certeza": self.certeza,
         }

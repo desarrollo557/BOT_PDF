@@ -55,6 +55,7 @@ import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 
 from ..application.ports import OcrResult
+from ..domain.consenso_de_lectores import FAMILIA_OCR, FAMILIA_VISION, Lectura
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +102,17 @@ HOJAS_A_LA_VEZ = 8
 def _palabras(texto: str) -> list[str]:
     plano = unicodedata.normalize("NFD", texto or "").encode("ascii", "ignore").decode().upper()
     return re.findall(r"[A-Z0-9]+", plano)
+
+
+def _lecturas(del_ocr: OcrResult, visual: str) -> tuple[Lectura, ...]:
+    """El OCR (con su confianza por palabra, si la pidió) y el paleógrafo, cada uno con su familia."""
+    lecturas: list[Lectura] = []
+    if (del_ocr.text or "").strip():
+        propia = next((lectura for lectura in del_ocr.lecturas if lectura.familia == FAMILIA_OCR), None)
+        lecturas.append(propia or Lectura(lector="mistral-ocr", familia=FAMILIA_OCR, texto=del_ocr.text))
+    if visual:
+        lecturas.append(Lectura(lector="paleografo", familia=FAMILIA_VISION, texto=visual))
+    return tuple(lecturas)
 
 
 def lecturas_iguales(una: str, otra: str) -> bool:
@@ -174,16 +186,19 @@ class LectorDeManuscritos:
             )
             del_ocr = pedido_al_ocr.result()
             visual = pedido_al_paleografo.result()
+        # Lo que leyó cada familia por separado, para el índice probabilístico
+        # (2026-12-02): la conciliada no va, mezcla las dos y no vota.
+        lecturas = _lecturas(del_ocr, visual)
         if not visual:
-            return del_ocr
+            return OcrResult(text=del_ocr.text, mean_confidence=0.0, lecturas=lecturas)
         if not (del_ocr.text or "").strip():
-            return OcrResult(text=visual, mean_confidence=0.0)
+            return OcrResult(text=visual, mean_confidence=0.0, lecturas=lecturas)
         if lecturas_iguales(del_ocr.text, visual):
-            return del_ocr
+            return OcrResult(text=del_ocr.text, mean_confidence=0.0, lecturas=lecturas)
         conciliada = self._preguntar(
             self._conciliador, f"Lector A (OCR):\n{del_ocr.text}\n\nLector B (visual):\n{visual}", imagen, "el conciliador"
         )
-        return OcrResult(text=conciliada or del_ocr.text, mean_confidence=0.0)
+        return OcrResult(text=conciliada or del_ocr.text, mean_confidence=0.0, lecturas=lecturas)
 
     def read_franja(self, image_png: bytes) -> OcrResult:
         """La franja de un formulario impreso con los datos a mano: sólo el OCR, una consulta.

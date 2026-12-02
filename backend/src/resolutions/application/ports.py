@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+from ..domain.consenso_de_lectores import Lectura
 from ..domain.diploma import TextLine
 from ..domain.grouping import GroupingResult
 from ..domain.usuario import Usuario
@@ -38,7 +39,16 @@ HEADER_BAND = Band(0.0, 0.0, 1.0, 0.28)
 @dataclass(frozen=True, slots=True)
 class OcrResult:
     text: str
+    #: La confianza media de Tesseract. **El OCR de Mistral la deja en 0**: la
+    #: ruta de resoluciones lee ese cero como «lo leyó el lector de pago, es
+    #: manuscrita» (``pipeline``); la confianza por palabra va en ``lecturas``.
     mean_confidence: float = 0.0
+    #: Lo que leyó cada lector por separado, con su familia y su confianza por
+    #: palabra (2026-12-02, la lectura probabilística): el índice de la hoja se
+    #: arma con esto. Vacío en los lectores que no lo dan.
+    lecturas: tuple[Lectura, ...] = ()
+    #: La hoja leída de pie a cabeza (``domain.lector_de_la_hoja.HojaLeida``), si se leyó.
+    hoja: object | None = None
 
 
 @dataclass(frozen=True, slots=True)

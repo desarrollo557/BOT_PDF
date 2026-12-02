@@ -46,6 +46,7 @@ from ..application import latido
 from ..application.consumo import Consumo
 from ..application.control import Cancelled
 from ..application.ports import OcrResult
+from ..domain.consenso_de_lectores import FAMILIA_OCR, Lectura, palabras_con_posicion
 from .pymupdf_source import CALIDAD_JPEG
 from .turnos import turno
 
@@ -87,6 +88,10 @@ class MistralOcrConfig:
     #: 16. Un minuto largo de paciencia en total, que es lo que tarda en pasar
     #: una ráfaga.
     espera_inicial: float = 2.0
+    #: Pedir la confianza de cada palabra (OCR 4.1, sin costo extra; 2026-12-02).
+    #: Va en ``OcrResult.lecturas``, nunca en ``mean_confidence``: la ruta de
+    #: resoluciones lee ese cero como «lo leyó el lector de pago».
+    confianza_por_palabra: bool = False
 
 
 class MistralOcrError(RuntimeError):
@@ -168,23 +173,22 @@ class MistralOcr:
         # La misma imagen, la misma respuesta: no se vuelve a pagar (2026-11-18).
         from . import cache_de_lecturas
 
-        llave = cache_de_lecturas.clave("ocr", self._config.model, image_png)
+        con_confianza = self._config.confianza_por_palabra
+        llave = cache_de_lecturas.clave("ocr-palabras" if con_confianza else "ocr", self._config.model, image_png)
         if (guardado := cache_de_lecturas.leer(llave)) is not None:
-            return OcrResult(text=guardado, mean_confidence=0.0)
+            return _resultado(guardado) if con_confianza else OcrResult(text=guardado, mean_confidence=0.0)
 
         imagen = _aligerada(image_png)
-        cuerpo = json.dumps(
-            {
-                "model": self._config.model,
-                "document": {
-                    "type": "image_url",
-                    "image_url": f"data:{_tipo_de(imagen)};base64,"
-                    + base64.b64encode(imagen).decode(),
-                },
-            }
-        ).encode()
-
-        respuesta = self._pedir(cuerpo)
+        datos: dict = {
+            "model": self._config.model,
+            "document": {
+                "type": "image_url",
+                "image_url": f"data:{_tipo_de(imagen)};base64," + base64.b64encode(imagen).decode(),
+            },
+        }
+        if con_confianza:
+            datos["confidence_scores_granularity"] = "word"
+        respuesta = self._pedir(json.dumps(datos).encode())
         if respuesta is None:
             return OcrResult(text="", mean_confidence=0.0)
         # Lo que el proveedor dice haber cobrado, no lo que se le mandó: una
@@ -192,6 +196,11 @@ class MistralOcr:
         facturadas = (respuesta.get("usage_info") or {}).get("pages_processed") or 1
         self._anotar(facturadas)
         texto = _texto_de(respuesta)
+        if con_confianza:
+            guardado = json.dumps({"texto": texto, "palabras": _palabras_con_confianza(respuesta)}, ensure_ascii=False)
+            if texto:
+                cache_de_lecturas.guardar(llave, guardado)
+            return _resultado(guardado)
         cache_de_lecturas.guardar(llave, texto)
         return OcrResult(text=texto, mean_confidence=0.0)
 
@@ -509,6 +518,55 @@ def _textos_por_pagina(respuesta: dict, cuantas: int) -> list[str]:
         if 0 <= indice < cuantas:
             textos[indice] = (pagina.get("markdown") or "").strip()
     return textos
+
+
+def _palabras_con_confianza(respuesta: dict) -> list[list[float]]:
+    """[inicio, fin, confianza] de cada palabra que el OCR 4.1 puntuó, sobre el texto de ``_texto_de``.
+
+    El proveedor da ``confidence_scores.word_confidence_scores``: el trozo, su
+    confianza y dónde empieza en el Markdown de su página (comprobado en vivo
+    el 2026-11-30). Aquí se pasan al texto unido y recortado.
+    """
+    paginas = respuesta.get("pages")
+    if not isinstance(paginas, list):
+        return []
+    salida: list[list[float]] = []
+    desplazamiento = 0
+    primero = True
+    for pagina in paginas:
+        if not isinstance(pagina, dict) or not pagina.get("markdown"):
+            continue
+        markdown = pagina["markdown"]
+        if primero:
+            # ``_texto_de`` recorta el principio del texto unido.
+            desplazamiento = -(len(markdown) - len(markdown.lstrip()))
+            primero = False
+        confianzas = (pagina.get("confidence_scores") or {}).get("word_confidence_scores") or []
+        for trozo in confianzas:
+            if not isinstance(trozo, dict):
+                continue
+            texto, inicio, confianza = trozo.get("text") or "", trozo.get("start_index"), trozo.get("confidence")
+            if not isinstance(inicio, int) or not isinstance(confianza, (int, float)):
+                continue
+            salida.append([inicio + desplazamiento, inicio + desplazamiento + len(texto), float(confianza)])
+        desplazamiento += len(markdown) + 1
+    return salida
+
+
+def _resultado(guardado: str) -> OcrResult:
+    """El resultado con su lectura y la confianza de cada palabra, alineada con ``palabras_con_posicion``."""
+    try:
+        datos = json.loads(guardado)
+    except (ValueError, TypeError):
+        return OcrResult(text=guardado, mean_confidence=0.0)
+    texto = str(datos.get("texto") or "")
+    tramos = [t for t in datos.get("palabras") or [] if isinstance(t, list) and len(t) == 3]
+    confianzas: list[float | None] = []
+    for _, inicio, fin in palabras_con_posicion(texto):
+        dentro = [c for a, b, c in tramos if a < fin and inicio < b]
+        confianzas.append(min(dentro) if dentro else None)
+    lectura = Lectura(lector=PROVEEDOR, familia=FAMILIA_OCR, texto=texto, confianzas=tuple(confianzas))
+    return OcrResult(text=texto, mean_confidence=0.0, lecturas=(lectura,))
 
 
 def _texto_de(respuesta: dict) -> str:

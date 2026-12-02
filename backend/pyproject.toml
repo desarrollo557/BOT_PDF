@@ -36,7 +36,7 @@ where = ["src"]
 # viajan con el paquete: instalado con `pip install` -- como en la imagen de
 # Docker -- sin esto no se podía escribir ningún FUID.
 [tool.setuptools.package-data]
-resolutions = ["assets/*.xlsx", "assets/*.txt", "assets/plantillas/*.xlsx"]
+resolutions = ["assets/*.xlsx", "assets/*.txt", "assets/*.json", "assets/plantillas/*.xlsx"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,0 +1,20 @@
+{
+ "nombre": "modelo de palabra del índice probabilístico",
+ "entrenado": "2026-12-02",
+ "con": "32 hojas manuscritas de la carpeta 13 (3716, 3705, 3714, 3689) con su verdad; OCR de Mistral + paleógrafo",
+ "medido": "dejando fuera un libro: acierto 89,3 %, ECE 0,034, Brier 0,054; P>=0,8: 81 % de los sitios, 0 errores",
+ "ejemplos": 886,
+ "modelo": {
+  "positiva": "1",
+  "sesgo": -0.840165,
+  "pesos": {
+   "familia:ocr-documentos:comun": 0.925067,
+   "familia:ocr-documentos:mes": 0.281258,
+   "familia:ocr-documentos:nombre": 0.851609,
+   "familia:vision-chat:comun": 1.249277,
+   "familia:vision-chat:mes": 0.281258,
+   "familia:vision-chat:nombre": 1.102072,
+   "unanime": 5.360218
+  }
+ }
+}

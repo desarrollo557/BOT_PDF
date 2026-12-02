@@ -127,7 +127,18 @@
     {#if dato.pagina}
       <span class="paginas tabular">pág. {dato.pagina}</span>
     {/if}
+    {#if typeof dato.seguridad === 'number'}
+      <span class="pill pill-neutral tabular" title="Lo que el bot confía en esta lectura">
+        Seguridad {Math.round(dato.seguridad * 100)} %
+      </span>
+    {/if}
   </div>
+  {#if dato.alternativas?.length}
+    <p class="nota-del-dato">
+      También podría decir:
+      {dato.alternativas.map((a) => `${a.valor}${typeof a.probabilidad === 'number' ? ` (${Math.round(a.probabilidad * 100)} %)` : ''}`).join(' · ')}
+    </p>
+  {/if}
   {#if dato.motivo}
     <p class="nota-del-dato">{dato.motivo}</p>
   {/if}

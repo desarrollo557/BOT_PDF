@@ -207,6 +207,8 @@ from ..domain.razonamiento import (
 )
 from ..domain.resolution_code import ResolutionCode
 from ..domain.serie_del_legajo import rango_de_anios_del_nombre
+from .certeza import certeza_del_acta
+from .certeza import como_dict as certeza_como_dict
 from .control import (
     ESPERA_ENTRE_CONSULTAS,
     NullRunControl,
@@ -514,6 +516,10 @@ class FilaDeActa:
     #: leído queda en su columna (el operador, 2026-11-28). En los informes de
     #: antes, el nombre manda.
     nombre_seguro: bool = True
+    #: La lectura probabilística del acta manuscrita (2026-12-02): cada dato
+    #: con su porcentaje, su estado, sus fuentes, sus alternativas y su cita
+    #: (``application.certeza``). En sombra sólo se escribe; no va al FUID.
+    certeza: dict | None = None
 
 
 @dataclass(slots=True)
@@ -1109,6 +1115,8 @@ class _Lectura:
     #: D» -- (``_las_de_varios_alumnos``, 2026-12-01): no lleva el nombre de
     #: ninguno, ni se le busca uno.
     varios_alumnos: tuple[str, ...] = ()
+    #: La certeza de sus datos (``_certeza_de_los_datos``, 2026-12-02).
+    certeza: dict | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1230,7 +1238,16 @@ class InventariarActa:
         juez_del_nombre=None,
         #: El padrón de la Universidad (``IndiceDelPadron``), para los candidatos.
         padron=None,
+        #: El motor de la lectura probabilística (``MotorDeLectura``, 2026-12-02):
+        #: arma el índice de cada hoja manuscrita con lo que leyó cada familia.
+        motor_de_lectura=None,
+        #: «apagada», «sombra» o «activa» (``Settings.certeza``).
+        modo_certeza: str = "apagada",
     ) -> None:
+        self._motor_de_lectura = motor_de_lectura
+        self._modo_certeza = modo_certeza
+        self._indices: dict = {}
+        self._lecturas_por_familia: dict = {}
         self._juez_del_nombre = juez_del_nombre
         self._padron = padron
         self._nombres_revisados: dict = {}
@@ -1265,6 +1282,8 @@ class InventariarActa:
         self._formulario_antiguo = rango is not None and rango[1] < ANIO_DEL_FORMULARIO_A_MAQUINA
 
         self._textos_de_la_ia: dict[int, str] = {}
+        self._indices = {}
+        self._lecturas_por_familia = {}
         if self._relector_de_pago is not None and self._es_manuscrito(source):
             # Un libro escrito a mano -- los exámenes de grado de 1924-1946 (20.
             # ACTAS DE GRADO 3362) --: ni la capa ni Tesseract leen la letra, y
@@ -1419,6 +1438,8 @@ class InventariarActa:
             # Después de que las vecinas corrijan el año: lo que aún no casa
             # con el orden del libro se relee ampliado (2026-11-28).
             self._fechas_fuera_del_orden(source, lecturas, document_name)
+            # La lectura probabilística (2026-12-02): el porcentaje de cada dato.
+            self._certeza_de_los_datos(lecturas)
             self._report(
                 ProgressEvent(
                     stage=Stage.IDENTIFYING,
@@ -1471,12 +1492,15 @@ class InventariarActa:
                 )
                 if lectura.colectiva
                 else [
-                    _fila(
+                    _con_la_certeza(
+                        _fila(
+                            lectura,
+                            archivo=document_name,
+                            carpeta=carpeta,
+                            ilegibles=[p for p in ilegibles if p in lectura.tramo.en_el_pdf],
+                            por_eleccion=self._motivo_sin_resumidor,
+                        ),
                         lectura,
-                        archivo=document_name,
-                        carpeta=carpeta,
-                        ilegibles=[p for p in ilegibles if p in lectura.tramo.en_el_pdf],
-                        por_eleccion=self._motivo_sin_resumidor,
                     )
                 ]
             )
@@ -3360,7 +3384,7 @@ class InventariarActa:
                 except Exception:  # noqa: BLE001 - esa página se queda como estaba
                     logger.warning("no se pudo rasterizar la página %s", numero, exc_info=True)
                     continue
-                vuelo.append((numero, lectores.submit(lector.read, imagen)))
+                vuelo.append((numero, lectores.submit(self._leer_la_hoja, lector, imagen, numero)))
             for hechas, (numero, futuro) in enumerate(vuelo, start=1):
                 aguardar(futuro, self._control)
                 try:
@@ -3377,6 +3401,53 @@ class InventariarActa:
                 )
         self._releer_los_bucles(source, leidas)
         return leidas
+
+    def _leer_la_hoja(self, lector: OcrEngine, imagen: bytes, numero: int):
+        """La hoja leída por la IA y, con la lectura probabilística, su índice (2026-12-02).
+
+        El índice se arma con lo que ya leyó cada familia -- el OCR y la visión
+        --: no se paga nada más. Un fallo del índice deja la hoja como se leyó.
+        """
+        resultado = lector.read(imagen)
+        if self._motor_de_lectura is not None and self._modo_certeza != "apagada":
+            try:
+                leida = self._motor_de_lectura.leer(imagen, resultado)
+                self._indices[numero] = leida.indice
+                self._lecturas_por_familia[numero] = leida.lecturas
+            except Exception:  # noqa: BLE001 - el índice es un extra: sin él la hoja sigue igual
+                logger.warning("no se pudo armar el índice de la hoja %s", numero, exc_info=True)
+        return resultado
+
+    def _certeza_de_los_datos(self, lecturas: list[_Lectura]) -> None:
+        """Cada dato del acta manuscrita con su porcentaje, su estado y sus alternativas (2026-12-02).
+
+        En sombra sólo se calcula y se escribe en la fila: ningún nombre,
+        fecha ni PDF cambia. El acta de varios alumnos queda para después.
+        """
+        if not self._indices or self._modo_certeza == "apagada":
+            return
+        for lectura in lecturas:
+            if lectura.colectiva or lectura.anulada:
+                continue
+            acta = lectura.acta
+            try:
+                decisiones = certeza_del_acta(
+                    nombre=acta.nombre or lectura.nombre_obligatorio,
+                    fecha=acta.fecha,
+                    numero=acta.numero,
+                    examen=acta.titulo if acta.examen is not None else None,
+                    paginas=list(lectura.tramo.en_el_pdf),
+                    indices=self._indices,
+                    lecturas=self._lecturas_por_familia,
+                    fecha_casa_con_el_libro=False
+                    if any(FECHA_FUERA_DEL_ORDEN in nota for nota in lectura.razonado)
+                    else None,
+                )
+            except Exception:  # noqa: BLE001 - la certeza es un extra: sin ella el acta sigue igual
+                logger.warning("no se pudo calcular la certeza del acta %s", acta.numero, exc_info=True)
+                continue
+            if decisiones:
+                lectura.certeza = certeza_como_dict(decisiones, modo=self._modo_certeza)
 
     def _releer_los_bucles(self, source: PageSource, leidas: dict[int, str]) -> None:
         """La hoja que la IA leyó en bucle, releída en dos mitades con más zoom.
@@ -5125,6 +5196,11 @@ def _fila_de_calificaciones(lectura: _Lectura, *, archivo: str, carpeta: str, il
         anio_inicial=calificaciones.anio_inicial if calificaciones else None,
         anio_final=calificaciones.anio_final if calificaciones else None,
     )
+
+
+def _con_la_certeza(fila: FilaDeActa, lectura: _Lectura) -> FilaDeActa:
+    """La fila con la certeza de los datos de su acta, si se calculó (2026-12-02)."""
+    return replace(fila, certeza=lectura.certeza) if lectura.certeza else fila
 
 
 def _fila_de_grado(
