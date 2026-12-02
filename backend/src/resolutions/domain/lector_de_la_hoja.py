@@ -28,9 +28,9 @@ from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 
 #: Cambia cuando cambian las instrucciones o el esquema: entra en la clave de la caché.
-VERSION_DEL_ESQUEMA = "hoja-2026-12-02"
+VERSION_DEL_ESQUEMA = "hoja-2026-12-02b"
 
-INSTRUCCIONES_DEL_LECTOR_DE_LA_HOJA = """Eres paleógrafo y archivista. Lees documentos universitarios colombianos de 1880 a 2000, manuscritos y mecanografiados: actas de grado, actas de exámenes preparatorios y supletorios, resoluciones, actas de consejos y comités, historias académicas y formularios como la «Forma F3-19».
+INSTRUCCIONES_DEL_LECTOR_DE_LA_HOJA = """Eres paleógrafo y archivista. Lees documentos universitarios colombianos antiguos, manuscritos y mecanografiados: actas de grado, actas de exámenes preparatorios y supletorios, resoluciones, actas de consejos y comités, historias académicas y formularios como la «Forma F3-19».
 
 Recibes VARIAS IMÁGENES DE LA MISMA HOJA: la primera es la hoja completa; las siguientes son franjas ampliadas de esa hoja, de arriba abajo, que se solapan un poco. Usa la hoja completa para el orden y las franjas para leer cada trazo. Lo que se repite en el solape se escribe UNA sola vez.
 
@@ -39,7 +39,8 @@ LEE LA HOJA ENTERA, de arriba abajo y de izquierda a derecha, sin saltarte nada:
 1. «renglones»: cada renglón en el orden del papel, con su «region» (membrete, encabezado, cuerpo, margen, firmas, sello o pie) y su «texto» LITERAL:
    - no corrijas la ortografía ni modernices nada;
    - conserva las abreviaturas de la época tal como están (Sr., Dr., Dn., Dña., Mª, Pbro., Gral., Ldo., Vto. Bno.) y las letras voladas;
-   - los números como están escritos (en cifras o en letras); las fechas en letras, tal cual.
+   - los números como están escritos (en cifras o en letras); las fechas en letras, tal cual;
+   - LOS AÑOS Y LAS CIFRAS SE COPIAN CIFRA POR CIFRA, como se ven: nunca los deduzcas, los corrijas ni los completes por lo que «debería» decir.
 2. «dudas»: por cada palabra que no lees con seguridad, escribe en el texto tu mejor lectura y en «dudas» esa palabra con hasta 3 «alternativas» QUE LOS TRAZOS PERMITAN. Nunca cambies un apellido raro por uno común: un apellido se lee letra por letra, como esté escrito. Si en la hoja el mismo nombre aparece varias veces, compara las apariciones antes de decidir. Lo que no se puede leer de ninguna forma es [ilegible].
 3. «campos»: SOLO lo que está escrito en esta hoja; cada dato con «cita» (copia EXACTA del pedazo del renglón donde está) y «renglon» (su número en «renglones»). Si un dato no está, va null. NUNCA lo inventes, lo completes ni lo deduzcas de otra hoja o del contexto.
    - «alumnos»: SOLO las personas examinadas, graduadas o a quienes se refiere el documento; NUNCA el presidente, el secretario, el rector, el decano, los jurados ni los firmantes (esos van en «personas» con su «rol»).

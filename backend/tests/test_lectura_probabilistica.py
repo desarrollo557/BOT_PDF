@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from datetime import date
 
 import pytest
@@ -552,6 +553,9 @@ class TestElLectorDeLaHoja:
     def test_las_instrucciones_y_el_contexto(self):
         assert "NUNCA el presidente" in INSTRUCCIONES_DEL_LECTOR_DE_LA_HOJA
         assert "NUNCA lo inventes" in INSTRUCCIONES_DEL_LECTOR_DE_LA_HOJA
+        # Sin años de referencia: «de 1880 a 2000» hacía leer 1888 donde dice 1958 (medido el 2026-12-02).
+        assert not re.search(r"1[89]\d\d", INSTRUCCIONES_DEL_LECTOR_DE_LA_HOJA)
+        assert "CIFRA POR CIFRA" in INSTRUCCIONES_DEL_LECTOR_DE_LA_HOJA
         contexto = contexto_del_libro(
             tipo="exámenes preparatorios",
             anios=(1913, 1928),
