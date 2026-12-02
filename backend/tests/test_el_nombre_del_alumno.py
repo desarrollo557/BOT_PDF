@@ -378,3 +378,47 @@ class TestLoMedidoEnElPapelDe1913a1928:
 
         assert zona_del_nombre("Declarado abierto el acto por el Sr Presi- dente Sr J. M. Rivas, que examino") is None
         assert zona_del_nombre("El Jurado fue presidido por el Sr. Dr. L. A. Rivas, Presidente de la Facultad.") is None
+
+
+class TestElRenglonDeLaFormaF319AunquePiseLaLetra:
+    """La letra a mano pisa el rótulo «Alumno» y la capa lo trae roto (3700 y 3684, 2026-12-02)."""
+
+    def test_el_rotulo_roto_se_reconoce_y_el_plural_no(self):
+        from resolutions.application.acta_consejo import _es_el_rotulo_del_alumno
+
+        for roto in ("Alumno", "Alumno__", "Alumno^£;;^^^^", "Alumn", "Alumnc", "del,^lumno", "AlumnoVÜT]^"):
+            assert _es_el_rotulo_del_alumno(roto), roto
+        for otro in ("alumnos", "aluiunos", "Presidió", "Grado"):
+            assert not _es_el_rotulo_del_alumno(otro), otro
+
+    def test_sin_rotulo_el_renglon_de_practicar(self):
+        from resolutions.application.acta_consejo import _banda_del_alumno
+        from resolutions.domain.formulario import Trozo
+
+        trozos = [
+            Trozo("practicar", 123, 377, 163, 389, "f|0"),
+            Trozo("el examen final de", 166, 377, 270, 389, "f|0"),
+            Trozo("Grado'^^", 275, 376, 328, 388, "f|0"),
+            Trozo("Presidió", 123, 400, 159, 412, "f|0"),
+            # El de más abajo: «examinaron al alumno en la mencionada Tesis».
+            Trozo("7on^alumno", 227, 537, 280, 549, "f|0"),
+        ]
+        banda = _banda_del_alumno(trozos, 692.0, 953.0)
+        assert banda is not None and banda.y0 < 377 / 953 < banda.y1 < 420 / 953 and 0.35 < banda.x0 < 0.42
+
+    def test_la_lista_tras_los_dos_puntos(self):
+        from resolutions.domain.nombres import alumnos_de_varios
+
+        texto = "el examen de Habilitacion de los alumnos: Tomas Lara, Abel Pino, Dario Vega. El Jurado quedo integrado"
+        assert alumnos_de_varios(texto) == ["TOMAS LARA", "ABEL PINO", "DARIO VEGA"]
+
+    def test_el_examen_de_los_alumnos_de_un_curso_es_de_varios(self):
+        from resolutions.domain.nombres import (
+            habla_de_un_solo_alumno,
+            habla_de_varios_alumnos,
+        )
+
+        texto = "para verificar el examen Supletorio de los alumnos de Biologia. El Consejo fue integrado por los Profesores"
+        assert habla_de_varios_alumnos(texto) and not habla_de_un_solo_alumno(texto)
+        uno = "el examen del alumno Tomas Lara. Terminado el examen se leyo la nota en presencia de los alumnos."
+        assert not habla_de_varios_alumnos(uno) and habla_de_un_solo_alumno(uno)

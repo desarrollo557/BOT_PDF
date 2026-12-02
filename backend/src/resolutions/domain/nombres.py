@@ -349,15 +349,25 @@ _DE_UN_PROFESOR = frozenset({"DR", "DOCTOR", "DRES", "DRA", "PROFESOR", "PROF"})
 #: acta de varios. En el texto tal cual, con sus mayúsculas.
 _LOS_ALUMNOS = re.compile(
     r"\b(?:por|de|a)\s+l[oa]s\s+(?:(?:dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|\d{1,2})\s+)?"
-    r"(?:alumn[oa]s|estudiantes)\s+(?P<lista>[^;:]{3,300})",
+    # «de los alumnos: Agapito N., Emiliano N., …», con los dos puntos (UPD3859689 pág. 163).
+    r"(?:alumn[oa]s|estudiantes)\s*:?\s+(?P<lista>[^;:]{3,300})",
     re.IGNORECASE,
 )
 #: Donde acaba la lista de los alumnos en la frase: «… en el 1er examen», «…
 #: A la 1 p.m. se declaró abierto el examen», «… Declarado abierto el Jurado».
 _TRAS_LA_LISTA = re.compile(
     r"\b(?:en\s+el|en\s+la|en\s+los|en\s+las|para|con\s+el|que|quienes|el\s+resultado|el\s+jurado"
-    r"|a\s+las?\s+\d|se\s+declar\w*|declarad\w*|se[ñn]alad\w*|abiert\w*|presidid\w*|precid\w*"
-    r"|las\s+siguientes|los\s+siguientes)\b",
+    r"|a\s+las?\s+\d|se\s+declar\w*|[dso]eclarad\w*|se[ñn]alad\w*|abiert\w*|presidid\w*|precid\w*"
+    r"|las\s+siguientes|los\s+siguientes|fueron\s+llamad\w*"
+    # «Abierto el acto», como lo deforma el OCR: «Aliento», «Ahiento», «Abirto».
+    r"|aliento|ahiento|abirto)\b",
+    re.IGNORECASE,
+)
+#: Lo que va entre «los alumnos» y sus nombres: «de los alumnos de la Facultad
+#: N. N.», «de esta Facultad N. N.», «de la Facultad de M. y C. N., N. N.»
+#: (UPD3859683, 2026-12-02); y el «=» o el «por» de delante.
+_ANTES_DE_LA_LISTA = re.compile(
+    r"^\s*(?:[=\-–—]+\s*)?(?:por\s+)?(?:de\s+(?:la|esta)\s+Facultad(?:\s+de\s+[^,]{1,25},)?\s*)?(?:[=\-–—]+\s*)?",
     re.IGNORECASE,
 )
 #: Dónde se separan dos alumnos de la lista: la coma, la «y», el punto tras una
@@ -377,19 +387,49 @@ def alumnos_de_varios(texto: str | None) -> list[str]:
     dos (2026-12-02, UPD3859683 págs. 3, 44 y 49).
     """
     seguido = " ".join((texto or "").split())
+    # El nombre partido por el guion del renglón: «Ma- nuel».
+    seguido = re.sub(r"(?<=[A-Za-zÁÉÍÓÚÑáéíóúñ])-\s+(?=[a-záéíóúñ])", "", seguido)
     hallada = _LOS_ALUMNOS.search(seguido)
     if not hallada or hallada.group("lista").lstrip().startswith((".", ",")):
         return []
-    lista = _TRAS_LA_LISTA.split(hallada.group("lista") + " ", maxsplit=1)[0]
+    lista = _TRAS_LA_LISTA.split(_ANTES_DE_LA_LISTA.sub("", hallada.group("lista"), count=1) + " ", maxsplit=1)[0]
     nombres: list[str] = []
+    # La lista empieza justo tras «alumnos» y acaba en lo primero que no es un
+    # alumno: «el examen supletorio de los alumnos de Biología. El Consejo fue
+    # integrado por los Profesores Drs. N. N., …» no nombra a ningún alumno, y
+    # los profesores no son la lista (UPD3859689 págs. 15 y 17, 2026-12-02).
     for parte in _ENTRE_ALUMNOS.split(lista):
         palabras = [palabra for palabra in re.sub(r"[^\wÑñ ]", " ", parte).split() if palabra]
-        if not palabras or not palabras[0][:1].isupper() or len(palabras) > PALABRAS_DEL_ALUMNO:
+        if not palabras:
             continue
-        if not any(len(palabra) >= 3 and palabra[:1].isupper() for palabra in palabras):
-            continue
+        if (
+            not palabras[0][:1].isupper()
+            or len(palabras) > PALABRAS_DEL_ALUMNO
+            or not any(len(palabra) >= 3 and palabra[:1].isupper() for palabra in palabras)
+        ):
+            break
         nombres.append(" ".join(clave(palabra) for palabra in palabras))
     return nombres if len(nombres) >= 2 else []
+
+
+#: El examen de un grupo de alumnos, sin nombrarlos: «…el examen supletorio de
+#: los alumnos de Biología», «…Examen Supletorio de Patología General a los
+#: alumnos…» (UPD3859689, 2026-12-02).
+_EXAMEN_DE_LOS_ALUMNOS = re.compile(
+    r"\b(?:EXAMEN\w*|SU\w{0,2}LETORIO\w*|PREPARATORIO\w*|HABILITACION\w*)\b(?P<entre>.{0,90}?)"
+    r"\b(?:DE|A|POR)\s+LOS\s+(?:ALUMN[OA]S|ESTUDIANTES)\b"
+)
+
+
+def habla_de_varios_alumnos(texto: str | None) -> bool:
+    """Si la hoja es de varios alumnos: su lista, la promoción, o el examen «de los alumnos de» un curso.
+
+    «En presencia de los alumnos» no cuenta: lo dice también el acta de uno.
+    """
+    plano = " ".join(re.sub(r"[^A-Z ]", " ", clave(texto or "")).split())
+    if _VARIOS_ALUMNOS.search(plano) or alumnos_de_varios(texto):
+        return True
+    return any("PRESENCIA" not in hallado.group("entre") for hallado in _EXAMEN_DE_LOS_ALUMNOS.finditer(plano))
 
 
 def habla_de_un_solo_alumno(texto: str | None) -> bool:
@@ -400,9 +440,9 @@ def habla_de_un_solo_alumno(texto: str | None) -> bool:
     solo estudiante y cuándo no… y cuando sepa que está el nombre, que se
     obligue»). «LISTA DE ALUMNOS», la promoción o el acta colectiva no lo son.
     """
-    plano = " ".join(re.sub(r"[^A-Z ]", " ", clave(texto or "")).split())
-    if _VARIOS_ALUMNOS.search(plano) or alumnos_de_varios(texto):
+    if habla_de_varios_alumnos(texto):
         return False
+    plano = " ".join(re.sub(r"[^A-Z ]", " ", clave(texto or "")).split())
     return bool(_UN_SOLO_ALUMNO.search(plano)) or _examen_del_senor(plano)
 
 

@@ -180,6 +180,7 @@ from ..domain.nombres import (
     consenso,
     consenso_de_cedulas,
     habla_de_un_solo_alumno,
+    habla_de_varios_alumnos,
     palabras_de,
     parece_palabra_de_nombre,
     sin_perder_conocidas,
@@ -4189,6 +4190,16 @@ ROTULO_AL_FINAL_DEL_RENGLON = 0.6
 BAJO_EL_ROTULO_AL_FINAL = 3.5
 
 
+def _es_el_rotulo_del_alumno(texto: str) -> bool:
+    """Si el trozo de la capa es el rótulo «Alumno», entero o pisado por la letra a mano; nunca «alumnos»."""
+    letras = re.sub(r"[^a-z]", "", unicodedata.normalize("NFD", texto.lower()))
+    if letras.startswith("alumnos") or letras.endswith("alumnos"):
+        return False
+    return bool(re.fullmatch(r"[\W_]*alumn[oa][\W_]*", texto, re.IGNORECASE)) or bool(
+        re.match(r"(?:del)?a?lumn", letras) and len(letras) <= 14
+    )
+
+
 def _banda_del_alumno(trozos, ancho: float, alto: float) -> Band | None:
     """El renglón de «del Alumno …» del formulario de 1946-1975, desde el rótulo hasta el borde derecho.
 
@@ -4198,11 +4209,29 @@ def _banda_del_alumno(trozos, ancho: float, alto: float) -> Band | None:
     alumno siempre va el nombre del alumno»). El primero de la hoja: el de más
     abajo es «examinaron al alumno en la mencionada Tesis».
     """
-    # «Alumno__»: la raya del formulario pegada al rótulo (UPD3859700 pág. 11).
-    rotulos = [t for t in trozos if re.fullmatch(r"[\W_]*alumn[oa][\W_]*", t.texto, re.IGNORECASE)]
-    if not rotulos or not alto or not ancho:
+    if not alto or not ancho:
         return None
-    rotulo = min(rotulos, key=lambda t: t.y0)
+    # «Alumno__»: la raya del formulario pegada al rótulo (UPD3859700 pág. 11).
+    # Y el rótulo que la letra a mano pisa y la capa trae fundido o roto:
+    # «Alumno^£;;^^», «Alumn», «Alumnc», «del,^lumno» (2026-12-02: 26 actas de
+    # la Forma F3-19 sin su renglón). «Alumnos», en plural, no.
+    rotulos = [t for t in trozos if _es_el_rotulo_del_alumno(t.texto)]
+    # El renglón del formulario empieza con «practicar el examen final de Grado
+    # del Alumno ____»: «practicar», en el margen, la capa lo trae entero aunque
+    # el rótulo se pierda (UPD3859700 pág. 77).
+    practicar = min((t for t in trozos if re.fullmatch(r"[\W_]*practicar[\W_]*", t.texto, re.IGNORECASE)), key=lambda t: t.y0, default=None)
+    rotulo = min(rotulos, key=lambda t: t.y0) if rotulos else None
+    if practicar is not None and (rotulo is None or rotulo.y0 > practicar.y1 + (practicar.y1 - practicar.y0)):
+        # Sin rótulo, o el que hay es el de más abajo («examinaron al alumno en
+        # la mencionada Tesis»): el renglón de «practicar», desde «Grado».
+        grado = next(
+            (t for t in trozos if re.match(r"[\W_]*grado", t.texto, re.IGNORECASE) and abs(t.y0 - practicar.y0) < 6),
+            None,
+        )
+        desde = grado.x0 if grado is not None else practicar.x1
+        rotulo = replace(practicar, x0=desde)
+    if rotulo is None:
+        return None
     renglon = max(rotulo.y1 - rotulo.y0, 1.0)
     al_final = rotulo.x0 / ancho > ROTULO_AL_FINAL_DEL_RENGLON
     return Band(
@@ -4372,9 +4401,15 @@ def _es_de_un_solo_alumno(lectura: _Lectura) -> bool:
     """
     if lectura.colectiva or lectura.varios_alumnos:
         return False
+    if any(habla_de_varios_alumnos(texto) for texto, _peso in lectura.textos):
+        return False
     if any(habla_de_un_solo_alumno(texto) for texto, _peso in lectura.textos):
         return True
     return lectura.acta.examen is not None
+
+
+#: Lo que dice la observación del acta de varios que no los nombra.
+SIN_NOMBRARLOS = "sin nombrarlos"
 
 
 def _las_de_varios_alumnos(lecturas: list[_Lectura]) -> None:
@@ -4391,7 +4426,11 @@ def _las_de_varios_alumnos(lecturas: list[_Lectura]) -> None:
             continue
         alumnos = next((hallados for texto, _peso in lectura.textos if (hallados := alumnos_de_varios(texto))), [])
         if not alumnos:
-            continue
+            if not any(habla_de_varios_alumnos(texto) for texto, _peso in lectura.textos):
+                continue
+            # «El examen supletorio de los alumnos de Biología»: de varios, sin
+            # nombrarlos (UPD3859689 págs. 15 y 17, 2026-12-02).
+            alumnos = [SIN_NOMBRARLOS]
         lectura.varios_alumnos = tuple(alumnos)
         lectura.acta = replace(lectura.acta, nombre=None)
         lectura.nombre_dudoso = False
