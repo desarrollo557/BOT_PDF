@@ -334,7 +334,7 @@ class TestLaFilaDelFuid:
         # Sin RESUELVE legible, el título con la forma del estándar único de la
         # UdeC: «RESOLUCION NNN - …» (2026-11-27).
         assert fila.asunto == (
-            "RESOLUCION 00002 - POR MEDIO DE LA CUAL SE FIJA CRONOGRAMA DE CEREMONIA DE GRADO PARA CARTAGENA"
+            "RESOLUCION 00002 - Por medio de la cual se fija cronograma de ceremonia de grado para Cartagena"
         )
         assert (fila.consecutivo_inicial, fila.consecutivo_final) == ("00002", "00002")
         assert (fila.fecha_inicial, fila.fecha_final) == ("16-01-2025", "16-01-2025")
@@ -448,11 +448,13 @@ class TestLasResolucionesInternas:
             agrupacion.groups, nombre_del_archivo="UPD3859990-RESOLUCIONES INTERNAS 2010.pdf",
             texto_de=lambda numero: textos[numero - 1],
         )
+        # El rótulo en mayúsculas y lo que resuelve como lo escribe el papel (el
+        # operador, 2026-12-02: el inventario estandarizado).
         assert [f.asunto for f in filas] == [
-            "RESOLUCION 030-2010 - CONFORMAR EL COMITÉ DE INVESTIGACIÓN DE LA FACULTAD DE CIENCIAS "
-            "SOCIALES Y EDUCACIÓN, INTEGRADO POR LOS SIGUIENTES MIEMBROS",
-            "RESOLUCION 031-2010 - CONFORMAR EL COMITÉ DE BIENESTAR DE LA FACULTAD DE CIENCIAS "
-            "SOCIALES Y EDUCACIÓN, INTEGRADO POR LOS SIGUIENTES MIEMBROS",
+            "RESOLUCION 030-2010 - Conformar el comité de investigación de la Facultad de Ciencias "
+            "Sociales y Educación, integrado por los siguientes miembros",
+            "RESOLUCION 031-2010 - Conformar el Comité de Bienestar de la Facultad de Ciencias "
+            "Sociales y Educación, integrado por los siguientes miembros",
         ]
         assert [f.consecutivo_inicial for f in filas] == ["030-2010", "031-2010"]
 
@@ -462,7 +464,7 @@ class TestLasResolucionesInternas:
             nombre_del_archivo="x.pdf",
             texto_de=lambda _numero: "RESOLUCIÓN No. 010\nCierre proceso disciplinario",
         )
-        assert filas[0].asunto == "RESOLUCION 010 - CIERRE PROCESO DISCIPLINARIO"
+        assert filas[0].asunto == "RESOLUCION 010 - Cierre proceso disciplinario"
 
 
 INTERNA_026_SIN_ANIO = "UNIVERSIDAD DE CARTAGENA\nRESOLUCIÓN No. 026\nPor la cual se aprueba el plan de estudios del programa"

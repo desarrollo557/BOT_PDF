@@ -106,11 +106,31 @@ def _partir_y_fichar(payload: dict, task, taller: Taller, fuente) -> dict:
             if resultado.inventory is not None
             else {}
         )
+        # Lo que resuelve cada resolución leída a mano, resumido por la IA en la
+        # ortografía de siempre (el operador, 2026-12-02): la capa del escáner
+        # de la mecanografiada ya lo trae bien escrito y no se paga por ella.
+        from ...application.acta_consejo import nombres_conocidos
+        from ...application.lo_leido import leido
+        from ...application.resolution_fuid import resumenes_del_resuelve
+
+        resumidor = taller.resumidor_del_resuelve()
+        resumenes = (
+            resumenes_del_resuelve(
+                resultado.grouping.groups,
+                texto_de,
+                resumidor.resumir,
+                cuales=lambda grupo: any(leido(fuente, pagina) for pagina in grupo.page_numbers),
+            )
+            if resumidor is not None
+            else {}
+        )
         filas = filas_de_resoluciones(
             resultado.grouping.groups,
             nombre_del_archivo=taller.name,
             ubicacion=taller.ubicacion(),
             texto_de=texto_de,
+            resumenes=resumenes,
+            conocidas=nombres_conocidos(),
         )
         # El revisor de fechas (2026-11-10), con la fuente todavía abierta: la
         # fecha de cada resolución contra su fórmula «Dada en…», en el mismo

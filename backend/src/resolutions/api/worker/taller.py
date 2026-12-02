@@ -415,6 +415,36 @@ class Taller:
             proveedor=PROVEEDOR,
         )
 
+    def resumidor_del_resuelve(self):
+        """Quien resume lo que resuelve una resolución para su asunto en el FUID, si se pidió la IA.
+
+        El operador, 2026-12-02: las resoluciones manuscritas, «sacar el
+        resuelve y un resumen, pero manteniendo el estándar ortográfico». Lee el
+        texto del RESUELVE que ya se leyó de la hoja, nunca la imagen: se paga
+        por tokens. Con «Solo OCR» no hay, y el asunto lleva el artículo primero.
+        """
+        if not self._con_ia():
+            return None
+        llave = self.settings.get("mistral_api_key")
+        if not llave:
+            return None
+
+        from ...adapters.mistral_resumen import MistralResumenConfig, MistralResumidor
+        from ...domain.asunto_de_la_resolucion import (
+            INSTRUCCIONES_PARA_RESUMIR_EL_RESUELVE,
+        )
+
+        return MistralResumidor(
+            api_key=llave,
+            config=MistralResumenConfig(max_tokens=300, temperatura=0.0),
+            consumo=self.consumo,
+            turnos=self.turnos_de_ia,
+            instrucciones=INSTRUCCIONES_PARA_RESUMIR_EL_RESUELVE,
+            encabezado="Lo que resuelve la resolución",
+            antes_de_pedir=self.control.check,
+            proveedor="mistral-resuelve",
+        )
+
     def nombrador(self):
         """Quien nombra con la IA un documento que nada supo nombrar, si se pidió la IA.
 

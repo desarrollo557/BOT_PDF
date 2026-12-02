@@ -366,8 +366,10 @@ class TestElAsuntoYElNombreDelPdf:
         texto = decano("007", "Dada en Cartagena a los 26 dias de marzo de 1998.")
         grupo = PageGroup(code=ResolutionCode.parse("007-1998"), page_numbers=[1], fecha="1998-03-26")
         [fila] = filas_de_resoluciones([grupo], nombre_del_archivo="07-115 TOMO 1.pdf", texto_de=lambda _n: texto)
+        # Lo que resuelve, como lo escribe el papel: el día en mayúsculas lo
+        # escribió así la decanatura (el operador, 2026-12-02: el inventario estandarizado).
         assert fila.asunto == (
-            "RESOLUCION 007-1998 - FIJAR LA FECHA DEL JUEVES 26 DE MARZO DE 1998, A LAS 15:00 HORAS, PARA EL EXAMEN"
+            "RESOLUCION 007-1998 - Fijar la fecha del JUEVES 26 DE MARZO DE 1998, a las 15:00 horas, para el examen"
         )
         assert (fila.consecutivo_inicial, fila.consecutivo_final) == ("007-1998", "007-1998")
         assert (fila.fecha_inicial, fila.fecha_final) == ("26-03-1998", "26-03-1998")
@@ -418,7 +420,7 @@ class TestElAsuntoYElNombreDelPdf:
 
         grupo = PageGroup(code=grupo.code, page_numbers=[1], title=extract_title(texto, titulo_encima=True))
         assert asunto_del_grupo(grupo, lambda _n: texto) == (
-            "RESOLUCION 016-1995 - POR LA CUAL SE NOMBRA COORDINADOR DE LA UNIDAD ESTOMATOLÓGICA"
+            "RESOLUCION 016-1995 - Por la cual se nombra coordinador de la unidad estomatológica"
         )
 
     def test_la_fecha_con_el_mes_roto_no_es_el_titulo(self):

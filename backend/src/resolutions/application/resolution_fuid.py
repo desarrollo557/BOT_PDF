@@ -13,8 +13,15 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 
+from ..domain.asunto_de_la_resolucion import (
+    LETRAS_DE_LA_ORDEN,
+    LETRAS_DEL_ASUNTO,
+    en_ortografia_normal,
+    resumen_valido,
+    seccion_del_resuelve,
+)
 from ..domain.fechas import fecha_de_expedicion
 from ..domain.grouping import PageGroup
 from ..domain.hoja_compartida import texto_de_su_tramo
@@ -27,12 +34,15 @@ logger = logging.getLogger(__name__)
 
 
 def asunto(group: PageGroup, resuelve: str | None = None, *, nombre_del_archivo: str = "") -> str:
-    """«RESOLUCION 030-2010 - CONFORMAR EL COMITÉ DE INVESTIGACIÓN…».
+    """«RESOLUCION 030-2010 - Conformar el comité de investigación de la Facultad…».
 
-    El número y lo que ordena su RESUELVE, en mayúsculas (el operador,
-    2026-11-03: «Asunto: RESOLUCION + RESUELVE»). Si el RESUELVE no se dejó
-    leer, el título del encabezado («POR MEDIO DE LA CUAL SE FIJA…»): una fila
-    que dijera sólo el número no distingue la 00006 de la 00007.
+    El número y lo que ordena su RESUELVE (el operador, 2026-11-03: «Asunto:
+    RESOLUCION + RESUELVE»). El rótulo va en mayúsculas y lo que resuelve en la
+    ortografía de siempre, como el resumen de las actas del mismo FUID (el
+    operador, 2026-12-02: «que esté todo el inventario estandarizado»,
+    ``en_ortografia_normal``). Si el RESUELVE no se dejó leer, el título del
+    encabezado («Por medio de la cual se fija…»): una fila que dijera sólo el
+    número no distingue la 00006 de la 00007.
 
     Las hojas de antes de la primera resolución (``es_de_las_previas``) no son
     una resolución: su asunto es el título que imprimen -- «SOLICITUD DE
@@ -50,12 +60,13 @@ def asunto(group: PageGroup, resuelve: str | None = None, *, nombre_del_archivo:
         previas = (titulo or nombre_por_su_origen(nombre_del_archivo, group.page_numbers)).upper()
         paginas = (group.page_numbers[0], group.page_numbers[-1]) if group.page_numbers else None
         return con_identificador(previas, paginas=paginas)
+    rotulo = f"RESOLUCION {group.code.value}".upper()
     if resuelve:
-        return f"RESOLUCION {group.code.value} - {resuelve}".upper()
+        return f"{rotulo} - {resuelve}"
     # Con el título, la misma forma que con lo que resuelve: «RESOLUCION NNN -
-    # …», el estándar único de la UdeC (2026-11-27).
-    titulo = (group.title or "").strip()
-    return (f"RESOLUCION {group.code.value} - {titulo}" if titulo else f"RESOLUCION {group.code.value}").upper()
+    # …», el estándar único de la UdeC (2026-11-27), en la misma ortografía.
+    titulo = en_ortografia_normal((group.title or "").strip())
+    return f"{rotulo} - {titulo}" if titulo else rotulo
 
 
 def nombre_del_pdf(group: PageGroup, *, nombre_del_archivo: str = "") -> str:
@@ -74,19 +85,78 @@ def nombre_del_pdf(group: PageGroup, *, nombre_del_archivo: str = "") -> str:
 
 
 def asunto_del_grupo(
-    group: PageGroup, texto_de: Callable[[int], str] | None, *, nombre_del_archivo: str = ""
+    group: PageGroup,
+    texto_de: Callable[[int], str] | None,
+    *,
+    nombre_del_archivo: str = "",
+    resumen: str | None = None,
+    conocidas: Collection[str] = (),
 ) -> str:
     """El asunto de la fila de ``group``, leído de sus páginas: «RESOLUCION NNN-AAAA - lo que resuelve».
 
-    Sólo el asunto del FUID: el nombre del PDF es su número, sin frases
-    (``nombre_del_pdf``, 2026-11-30).
+    Con el ``resumen`` de lo que resuelve, si la IA lo escribió y es válido
+    (``resumenes_del_resuelve``); si no, lo que ordena su artículo primero,
+    entero y en la ortografía de siempre (2026-12-02). Sólo el asunto del FUID:
+    el nombre del PDF es su número, sin frases (``nombre_del_pdf``, 2026-11-30).
     """
+    if resumen:
+        return asunto(group, resumen, nombre_del_archivo=nombre_del_archivo)
     resuelve = (
-        lo_que_resuelve(_textos(group, texto_de))
+        lo_que_resuelve(_textos(group, texto_de), max_length=LETRAS_DEL_ASUNTO)
         if texto_de is not None and not es_de_las_previas(group.code.value)
         else None
     )
-    return asunto(group, resuelve, nombre_del_archivo=nombre_del_archivo)
+    return asunto(group, en_ortografia_normal(resuelve, conocidas), nombre_del_archivo=nombre_del_archivo)
+
+
+#: Cuántas resoluciones se resumen a la vez con la IA.
+RESUMENES_A_LA_VEZ = 8
+
+
+def clave_del_grupo(group: PageGroup) -> tuple[str, int | None]:
+    """Con qué se reconoce una resolución del legajo: su número y su primera página."""
+    return group.code.value, group.page_numbers[0] if group.page_numbers else None
+
+
+def resumenes_del_resuelve(
+    groups: Sequence[PageGroup],
+    texto_de: Callable[[int], str],
+    resumir: Callable[[str], str],
+    *,
+    cuales: Callable[[PageGroup], bool] = lambda _grupo: True,
+) -> dict[tuple[str, int | None], str]:
+    """El resumen de lo que resuelve cada resolución, escrito por la IA y comprobado contra su papel.
+
+    El operador, 2026-12-02, sobre las resoluciones manuscritas: «sacar el
+    resuelve y un resumen, pero manteniendo el estándar ortográfico». La IA
+    lee del RESUELVE a la fórmula de cierre (``seccion_del_resuelve``) y su
+    resumen sólo entra si está en la ortografía de siempre, entero y con los
+    nombres que dice el papel (``resumen_valido``). Las que no, llevan su
+    artículo primero. Un fallo de la IA no tumba la fila: queda sin resumen.
+    """
+    pendientes: list[tuple[tuple[str, int | None], list[str], str]] = []
+    for group in groups:
+        if es_de_las_previas(group.code.value) or not cuales(group):
+            continue
+        paginas = list(_textos(group, texto_de))
+        seccion = seccion_del_resuelve(paginas)
+        if len(seccion) >= LETRAS_DE_LA_ORDEN:
+            pendientes.append((clave_del_grupo(group), paginas, seccion))
+
+    def uno(pendiente: tuple[tuple[str, int | None], list[str], str]) -> tuple[tuple[str, int | None], str | None]:
+        clave, paginas, seccion = pendiente
+        try:
+            return clave, resumen_valido(resumir(seccion), paginas)
+        except Exception:  # noqa: BLE001 - sin resumen, su artículo primero
+            logger.warning("no se pudo resumir lo que resuelve la %s", clave[0], exc_info=True)
+            return clave, None
+
+    if not pendientes:
+        return {}
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=min(RESUMENES_A_LA_VEZ, len(pendientes))) as hilos:
+        return {clave: resumen for clave, resumen in hilos.map(uno, pendientes) if resumen}
 
 
 def _textos(group: PageGroup, texto_de: Callable[[int], str]) -> Iterator[str]:
@@ -141,11 +211,14 @@ def filas_de_resoluciones(
     ubicacion: Ubicacion | None = None,
     desde: int = 1,
     texto_de: Callable[[int], str] | None = None,
+    resumenes: dict[tuple[str, int | None], str] | None = None,
+    conocidas: Collection[str] = (),
 ) -> list[FuidRow]:
     """Una fila por resolución, en el orden en que aparecen en el documento.
 
     ``texto_de`` da el texto de una página; con él, el asunto lleva lo que
-    ordena el RESUELVE (``lo_que_resuelve``).
+    ordena el RESUELVE (``lo_que_resuelve``). Con ``resumenes`` -- de
+    ``resumenes_del_resuelve`` --, el resumen de la IA de cada una que lo tenga.
     """
     donde = ubicacion or Ubicacion()
     upd = donde.carpeta_de(nombre_del_archivo)
@@ -164,7 +237,13 @@ def filas_de_resoluciones(
         FuidRow(
             orden=desde + desplazamiento,
             codigo_trd=donde.codigo_trd,
-            asunto=asunto_del_grupo(group, texto_de, nombre_del_archivo=nombre_del_archivo),
+            asunto=asunto_del_grupo(
+                group,
+                texto_de,
+                nombre_del_archivo=nombre_del_archivo,
+                resumen=(resumenes or {}).get(clave_del_grupo(group)),
+                conocidas=conocidas,
+            ),
             # El número de la resolución es el número de identificación de la
             # unidad documental, que es lo que el instructivo pide en esta
             # columna. En un legajo de facultad, con su año: «007-1998».

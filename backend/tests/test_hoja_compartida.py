@@ -190,8 +190,8 @@ class TestLasFilasDelFuid:
         filas = filas_de_resoluciones(grupos, nombre_del_archivo="UPD0000001.pdf", texto_de=lambda _: HOJA_DE_DOS)
         assert [f.consecutivo_inicial for f in filas] == ["002-1924", "003-1924"]
         assert [f.fecha_inicial for f in filas] == ["02-04-1924", "03-04-1924"]
-        assert "BELISARIO MONTES" in filas[0].asunto and "CASIMIRO" not in filas[0].asunto
-        assert "CASIMIRO LEDESMA" in filas[1].asunto
+        assert "Belisario Montes" in filas[0].asunto and "Casimiro" not in filas[0].asunto
+        assert "Casimiro Ledesma" in filas[1].asunto
         # La hoja, en los folios de la primera.
         assert [f.folios for f in filas] == [1, 0]
 

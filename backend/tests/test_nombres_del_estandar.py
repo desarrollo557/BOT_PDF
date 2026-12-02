@@ -27,7 +27,8 @@ class TestLaResolucionSeLlamaPorSuNumero:
         grupo = PageGroup(code=ResolutionCode(value="007-1998", raw="7"), page_numbers=[3, 4])
         assert nombre_del_pdf(grupo) == "RESOLUCION 007-1998"
         # Lo que resuelve sigue en el asunto de su fila del FUID.
-        assert asunto(grupo, "Fijar la fecha del examen") == "RESOLUCION 007-1998 - FIJAR LA FECHA DEL EXAMEN"
+        # Lo que resuelve, en su ortografía (el operador, 2026-12-02: el inventario estandarizado).
+        assert asunto(grupo, "Fijar la fecha del examen") == "RESOLUCION 007-1998 - Fijar la fecha del examen"
 
 
 class TestElExamen:
