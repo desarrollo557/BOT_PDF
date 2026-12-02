@@ -772,6 +772,10 @@ def tipo_del_documento_de_varios(fila: FilaDeActa) -> str:
     if titulo and re.search(r"PREPARATORI|\bEXAMEN\b|SUPLETORI|HABILITACION|REVALIDACION", titulo):
         return titulo
     libro = re.split(r"[\\/]", str(fila.archivo or ""))[-1]
+    if es_acta_de_examen(fila.acta):
+        # El examen de varios nunca es «ACTA DE GRADO» (2026-11-30): el título
+        # que dice su papel, el examen del libro o, si nada lo dice, el examen.
+        return titulo or examen_del_libro(libro) or "EXAMEN DE GRADO"
     return examen_del_libro(libro) or ROTULO_DE_GRADO
 
 
@@ -787,7 +791,7 @@ def nombre_de_la_sesion(fila: FilaDeActa) -> str:
         # tipo de archivo estandarizado y el nombre del primer estudiante»:
         # «CUARTO PREPARATORIO - TOMAS R LARA», «ACTA DE GRADO - NOMBRE».
         if primero := primer_alumno_del_pdf(fila):
-            anulada = f" {ANULADA}" if fila.acta_colectiva.rstrip().endswith(ANULADA) else ""
+            anulada = f" - {ANULADA}" if fila.acta_colectiva.rstrip().endswith(ANULADA) else ""
             return _NO_VALE_EN_UNA_CARPETA.sub("-", f"{tipo_del_documento_de_varios(fila)} - {primero}{anulada}").strip(" .")
         # Sin ningún alumno legible, el acta y su fecha, «ACTA DE GRADO
         # 05408120 A 05408124 - 26-09-2008» (el operador, 2026-11-12).

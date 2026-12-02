@@ -77,6 +77,26 @@ class TestLaFechaPorSuLetra:
     def test_el_anio_con_el_punto_de_los_miles_y_el_dia_en_letras(self):
         assert fecha_de_grado_y_como(_DE_1915)[0] == date(1915, 6, 4)
 
+    def test_un_trozo_del_numero_no_corrige_la_cifra(self):
+        """La revisión del 2026-12-02: la unidad de un número partido o la decena sola no le ganan a la cifra."""
+        for leido, dia in (
+            ("a los veinti siete (27) días del mes de Noviembre de 1980", 27),
+            ("a los veinte siete (27) días del mes de Noviembre de 1980", 27),
+            ("a los veinti un (21) días del mes de Enero de 1961", 21),
+            ("a los treinta v un (31) días del mes de Diciembre de 1980", 31),
+            ("a los trese (13) días del mes de Marzo de 1961", 13),
+            ("a los veinte (21) días del mes de Febrero de 1940", 21),
+        ):
+            fecha, como = fecha_de_grado_y_como(leido)
+            assert fecha.day == dia and como == POR_LA_FORMA, leido
+        assert "27 de octubre" in fechas._todas_las_formas("el día siete (27) de octubre de 1950")
+        assert "31 de mayo" in fechas._todas_las_formas("el día uno (31) de mayo de 1950")
+
+    def test_con_el_anio_en_cifras_el_dia_va_delante(self):
+        from resolutions.domain.acta_grado import fecha_en_letras
+
+        assert fecha_en_letras("A 4 DE JUNIO DE 1.915, SE CONSTITUYO EL JURADO COMPUESTO DE LOS TRES DRES") is None
+
 
 class TestElAlumnoAlLadoDeAlumno:
     def test_el_examen_de_1915_es_un_examen_de_un_alumno(self):
@@ -93,6 +113,9 @@ class TestElAlumnoAlLadoDeAlumno:
         assert _alumno_del_texto(_F319) == "ANDRES LOPEZ MORA"
         assert _alumno_del_texto("… presentados por el alumno Tomas Lara, en el primer preparatorio") == "TOMAS LARA"
         assert _alumno_del_texto("… fue examinado el alumno antes mencionado en las materias") is None
+        # La marca nueva delante de un verbo no da nombre (la revisión del 2026-12-02).
+        assert _alumno_del_texto("Leídas las cuestiones, el alumno sacó la suerte número tres") is None
+        assert _alumno_del_texto("terminado el examen, el alumno contestó satisfactoriamente las preguntas") is None
 
     def test_el_f3_19_lleva_su_alumno_y_su_fecha(self):
         from test_acta_consejo import Fuente
@@ -127,11 +150,18 @@ class TestElDocumentoDeVarios:
                        "PRESIDIO EL DR PEDRO MORA"):
             assert not es_alumno_de_la_lista(basura), basura
         assert es_alumno_de_la_lista("LARA") and es_alumno_de_la_lista("ELEUTERIO DE LA CRUZ")
+        # Los apellidos que acaban como un verbo y los que llevan partícula (la revisión del 2026-12-02).
+        for alumno in ("CALDERON", "AARON PINO", "CERON", "DE LA HOZ", "DEL CASTILLO"):
+            assert es_alumno_de_la_lista(alumno), alumno
+        assert not es_alumno_de_la_lista("FUERON")
 
     def test_el_apellido_suelto_con_su_nombre_de_la_tabla(self):
         assert nombre_completo_en_la_tabla("LARA", _DE_VARIOS_CON_TABLA) == "TOMAS R LARA"
         # El renglón de la frase, con sus comas, no es de la tabla.
         assert nombre_completo_en_la_tabla("SOLIS", "alumnos Lara, Pino, Vega y\nPerez Diaz, Mora y Solis en el") is None
+        # Ni quien firma el acta, aunque se apellide igual; y con su Ñ.
+        assert nombre_completo_en_la_tabla("LARA", "por los alumnos Lara y Pino.\nPara constancia firman.\nPedro R. Lara") is None
+        assert nombre_completo_en_la_tabla("PENA", "Alumnos Calificaciones\nTomas R. Peña 5 cinco\n") == "TOMAS R PEÑA"
 
     def test_su_pdf_lleva_el_tipo_y_el_primer_alumno(self):
         from test_acta_consejo import Fuente
@@ -161,6 +191,9 @@ class TestElDocumentoDeVarios:
         assert tipo_del_documento_de_varios(FilaDeActa(archivo="UPD0000006 ACTAS DE GRADO 1961-1975.pdf", **base)) == (
             "ACTA DE GRADO"
         )
+        # El examen de varios en un libro de grado no es «ACTA DE GRADO» (la revisión del 2026-12-02).
+        examen = FilaDeActa(archivo="UPD0000006 ACTAS DE GRADO 1961-1975.pdf", **{**base, "acta": "ACTA DE EXAMEN FINAL DE GRADO"})
+        assert tipo_del_documento_de_varios(examen) != "ACTA DE GRADO"
 
     def test_la_lista_de_alumnos_lleva_al_primero(self):
         lista = (

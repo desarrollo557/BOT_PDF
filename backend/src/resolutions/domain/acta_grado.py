@@ -39,7 +39,7 @@ from dataclasses import dataclass, replace
 from datetime import date, timedelta
 
 from .acta_consejo import ActaDeConsejo, ActasDelPdf, TramoDeActa, abre_con_la_ciudad
-from .fechas import MESES, fecha_de_la_pagina
+from .fechas import MESES, fecha_de_la_pagina, la_letra_corrige_la_cifra
 from .graduado import (
     LUGARES_DE_EXPEDICION,
     PALABRAS_DEL_FORMULARIO_EN_EL_NOMBRE,
@@ -176,9 +176,11 @@ def fecha_en_letras(trozo: str) -> date | None:
     1980: o se completa con la cifra entre paréntesis o con la unidad que quedó
     más adelante, o no hay fecha.
     """
-    tokens = re.findall(r"[A-Z]+", trozo)
+    sitios = list(re.finditer(r"[A-Z]+", trozo))
+    tokens = [sitio.group(0) for sitio in sitios]
     palabras = [_palabra(token) for token in tokens]
     usados: set[int] = set()
+    hasta = len(palabras)
 
     anio = None
     for indice, palabra in enumerate(palabras):
@@ -205,9 +207,12 @@ def fecha_en_letras(trozo: str) -> date | None:
         if en_cifras is None:
             return None
         anio = int(re.sub(r"\D", "", en_cifras.group(0)))
+        # El día en letras va delante del año: lo que sigue -- «compuesto de
+        # los tres Dres» -- no es el día (la revisión del 2026-12-02).
+        hasta = sum(1 for sitio in sitios if sitio.start() < en_cifras.start())
 
     dia = None
-    for indice, palabra in enumerate(palabras):
+    for indice, palabra in enumerate(palabras[:hasta]):
         if indice in usados or palabra is None:
             continue
         if palabra in _DEL_DIEZ_AL_TREINTA or palabra in _UNIDADES:
@@ -310,12 +315,13 @@ _DECENAS_DEL_DIA = {"DIEZ": 10, "VEINTE": 20, "TREINTA": 30}
 def dia_en_letras_delante(plano: str, inicio: int) -> int | None:
     """El día escrito en letras justo delante de su cifra, «a los VEINTISIETE (24) días»; ``None`` si no lo hay.
 
-    Lee las tres últimas palabras antes de la cifra, con las lecturas mal
-    hechas que reconoce ``_palabra`` («AIETE» es «SIETE»): «VEINTISIETE»,
-    «VEINTE Y SIETE», «DIEZ Y SEIS». Sólo un día posible, de 1 a 31.
+    Lee las tres últimas palabras antes de la cifra, sólo si son palabras de
+    número enteras: «VEINTISIETE», «VEINTE Y SIETE», «DIEZ Y SEIS». Una
+    parecida no vale -- «TRESE» no es «TRES» --: para corregir una cifra hace
+    falta leer la palabra. Sólo un día posible, de 1 a 31.
     """
     tokens = re.findall(r"[A-Z]+", plano[max(0, inicio - LETRAS_DELANTE_DEL_DIA) : inicio])[-3:]
-    palabras = [_palabra(token) for token in tokens]
+    palabras = [token if token in _PALABRAS_DE_NUMERO else None for token in tokens]
     if not palabras or palabras[-1] is None:
         return None
     ultima = palabras[-1]
@@ -348,9 +354,12 @@ def fecha_de_grado_y_como(texto: str) -> tuple[date | None, str]:
         # leído como 4. La palabra entera casi nunca se lee mal; la cifra, sí.
         # Si las dos no dicen lo mismo, manda la letra (UPD3859700, 2026-12-02).
         en_letras = dia_en_letras_delante(plano, match.start())
-        fecha = _fecha(en_letras if en_letras is not None else dia, _mes(match.group("mes")), match.group("anio"))
+        # Sólo si la letra es el número entero: en «veinti siete (27)» la
+        # unidad es un trozo y la cifra está bien (``la_letra_corrige_la_cifra``).
+        corrige = en_letras is not None and la_letra_corrige_la_cifra(en_letras, dia)
+        fecha = _fecha(en_letras if corrige else dia, _mes(match.group("mes")), match.group("anio"))
         if fecha is not None:
-            return fecha, POR_LAS_LETRAS if en_letras is not None and en_letras != dia else POR_LA_FORMA
+            return fecha, POR_LAS_LETRAS if corrige else POR_LA_FORMA
     # En letras: el formulario de los libros viejos, con las cifras rotas.
     # Primero detrás de «a los»; y si el día quedó delante -- la capa pone
     # «Diez y siete ( J días del mes de» antes de «En la ciudad» --, la frase
@@ -2055,19 +2064,33 @@ _PREPARATORIO_DE_LA_FRASE = re.compile(
 #: «DISTRIBUYERONSE ENTRE LOS ALUMNOS», «LAS MATERIAS DE EXAMEN FUERON» (2026-12-02).
 _NO_ES_ALUMNO = frozenset({"DECLARO", "ENTRE", "DR", "DRES", "MATERIAS", "SIGUIENTES", "CUESTIONES", "ALUMNOS", "ALUMNAS"})
 _FORMA_DE_VERBO = re.compile(r"(?:ARON|ERON|IERON)(?:SE)?$|(?:ARSE|ERSE|IRSE)$")
+#: Los apellidos y nombres que acaban como un verbo en pretérito y no lo son:
+#: Calderón, Cerón, Barón, Aarón (la revisión del 2026-12-02).
+_NOMBRES_CON_FORMA_DE_VERBO = frozenset({
+    "CALDERON", "CERON", "BARON", "VARON", "VERON", "AARON", "HERON", "CHARON", "MARON", "GUERON", "SOLERON",
+})  # fmt: skip
+#: Las partículas con que empieza un apellido: «De la Hoz», «Del Castillo».
+_PARTICULAS = frozenset({"DE", "DEL"})
 
 
-def es_alumno_de_la_lista(nombre: str | None) -> bool:
-    """Si lo que nombra la lista del acta puede ser un alumno: su apellido solo vale, nada del papel ni un verbo."""
+def es_alumno_de_la_lista(nombre: str | None, conocidas: Collection[str] = ()) -> bool:
+    """Si lo que nombra la lista del acta puede ser un alumno: su apellido solo vale, nada del papel ni un verbo.
+
+    «De la Hoz» y «Calderón» son alumnos; «DECLARO», «FUERON» y «LAS MATERIAS
+    DE EXAMEN FUERON» no.
+    """
     from .nombres import CONECTORES, parece_palabra_de_nombre
 
     palabras = [p for p in re.sub(r"[^A-Z ]", " ", _plano(nombre or "")).split() if p]
-    if not palabras or palabras[0] in CONECTORES:
+    if not palabras or (palabras[0] in CONECTORES and palabras[0] not in _PARTICULAS):
         return False
     propias = [p for p in palabras if p not in CONECTORES and len(p) >= 2]
+
+    def es_verbo(palabra: str) -> bool:
+        return bool(_FORMA_DE_VERBO.search(palabra)) and palabra not in _NOMBRES_CON_FORMA_DE_VERBO and palabra not in conocidas
+
     return bool(propias) and not any(
-        p in _NO_ES_ALUMNO or _FORMA_DE_VERBO.search(p) or es_palabra_del_papel(p) or not parece_palabra_de_nombre(p)
-        for p in propias
+        p in _NO_ES_ALUMNO or es_verbo(p) or es_palabra_del_papel(p) or not parece_palabra_de_nombre(p) for p in propias
     )
 
 
@@ -2084,15 +2107,25 @@ def nombre_completo_en_la_tabla(apellido: str, texto: str | None) -> str | None:
     buscado = _plano(apellido).strip()
     if not buscado or " " in buscado:
         return None
-    for renglon in _RENGLON_DE_LA_TABLA.finditer(texto or ""):
+    # La tabla va antes de las firmas: quien firma no es un alumno, aunque se
+    # apellide igual (la revisión del 2026-12-02).
+    antes_de_las_firmas = re.split(r"(?i)\bpara\s+constancia\b|\bfirma(?:n|mos|ron)\b", texto or "", maxsplit=1)[0]
+    for renglon in _RENGLON_DE_LA_TABLA.finditer(antes_de_las_firmas):
         # El renglón de la frase -- «Pérez Díaz, Mora y Solis.» -- no es
         # de la tabla: lleva comas, o la palabra «alumnos».
         if "," in renglon.group(0) or re.search(r"(?i)alumn", renglon.group(0)):
             continue
-        palabras = re.sub(r"[^A-Z ]", " ", _plano(renglon.group("nombre"))).split()
-        if len(palabras) >= 2 and palabras[-1] == buscado and es_alumno_de_la_lista(" ".join(palabras)):
+        # Con su Ñ: «Peña» es PEÑA, no PENA.
+        palabras = re.sub(r"[^A-ZÑ ]", " ", _mayusculas_con_enie(renglon.group("nombre"))).split()
+        if len(palabras) >= 2 and _plano(palabras[-1]) == buscado and es_alumno_de_la_lista(" ".join(palabras)):
             return " ".join(palabras)
     return None
+
+
+def _mayusculas_con_enie(texto: str) -> str:
+    """En mayúsculas y sin tildes, pero con su Ñ: «Tomás R. Peña» es «TOMAS R. PEÑA»."""
+    marcado = unicodedata.normalize("NFC", texto or "").upper().replace("Ñ", "\x00")
+    return unicodedata.normalize("NFD", marcado).encode("ascii", "ignore").decode().replace("\x00", "Ñ")
 
 
 def examen_de_la_frase(texto: str | None) -> str | None:
@@ -2415,6 +2448,20 @@ _EL_EXAMINADO_EN_EL_TEXTO = re.compile(
     r"|(?:DEL?|AL?|EL|POR\s+EL|DE\s+LA|A\s+LA)\s+AL[UV][MN][NMU][OA])\b\W{0,3}",
     re.IGNORECASE,
 )
+#: Las marcas de antes del 2026-12-02, que no necesitan ver la mayúscula del nombre.
+_EL_EXAMINADO_DE_SIEMPRE = re.compile(
+    r"\b(?:DEL\s+ALUMN[OA]|DE\s+LA\s+ALUMNA|AL\s+SENOR|A\s+LA\s+SENORITA|DEL\s+POSTULANTE|DEL\s+SR|DE\s+LA\s+SRTA"
+    r"|AL?\s+(?:LA\s+)?ALUMN[OA](?:\s+DE\s+ESTA\s+FACULTAD)?)\b",
+    re.IGNORECASE,
+)
+
+
+def _empieza_por_un_nombre(detras: str) -> bool:
+    """Si lo que sigue a la marca empieza por un nombre: sus dos primeras palabras, sin los enlaces, con mayúscula."""
+    palabras = [p for p in re.findall(r"[A-Za-zÁÉÍÓÚÑÜáéíóúñü]+", detras or "")[:4] if p.upper() not in _ENLACES_DEL_NOMBRE]
+    return bool(palabras) and all(p[:1].isupper() for p in palabras[:2])
+
+
 #: La abreviatura en medio del nombre: «Luis Edo. Torrente», «José Ma. García».
 _ABREVIATURA_DEL_NOMBRE = re.compile(r"\b([A-Z][a-z]{1,2})\.\s+(?=[A-Z][a-z])")
 
@@ -2433,6 +2480,11 @@ def _alumno_del_texto(texto: str, conocidas: Collection[str] = ()) -> str | None
     corrido = re.sub(r"\s+", " ", re.sub(r"(\w)-\s+(\w)", r"\1\2", _sin_tildes(texto)))
     for marca in _EL_EXAMINADO_EN_EL_TEXTO.finditer(corrido):
         detras = sin_tratamiento(corrido[marca.end() : marca.end() + 160], conocidas)
+        # Las marcas nuevas -- «el alumno», «por el alumno» -- también van
+        # delante de un verbo: «el alumno sacó la suerte». Sólo valen si detrás
+        # va un nombre, con mayúscula (la revisión del 2026-12-02).
+        if not _EL_EXAMINADO_DE_SIEMPRE.match(corrido, marca.start()) and not _empieza_por_un_nombre(detras):
+            continue
         # La abreviatura no acaba el nombre: «Luis Edo. Torrente S.».
         nombre = _nombre_tras(_plano(_ABREVIATURA_DEL_NOMBRE.sub(r"\1 ", detras)))
         if nombre and es_nombre_de_persona(nombre, conocidas):

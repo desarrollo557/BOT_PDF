@@ -307,14 +307,31 @@ _DIA_CON_CIFRA = re.compile(
 )
 
 
+def la_letra_corrige_la_cifra(letra: int, cifra: int) -> bool:
+    """Si el día en letras corrige a su cifra: sólo si la letra es el número entero, no un trozo de él.
+
+    «veintisiete (24)» es el 27: el 7 a mano leído como 4 (UPD3859700,
+    2026-12-02). Pero en «veinti siete (27)» o «siete (27)» la letra es la
+    unidad suelta de un número partido, y en «veinte (21)» la decena sin su «y
+    un»: la cifra se queda (la revisión del 2026-12-02).
+    """
+    if not 1 <= letra <= 31 or letra == cifra:
+        return False
+    if letra < 10 <= cifra:
+        return False
+    return not (letra % 10 == 0 and cifra // 10 == letra // 10)
+
+
 def _dia_con_cifra(hallazgo: re.Match[str]) -> str:
-    """El día de «veintisiete (24)»: el de la letra si se lee entera, porque la cifra a mano se lee mal más a menudo.
+    """El día de «veintisiete (24)»: el de la letra si es el número entero, porque la cifra a mano se lee mal más a menudo.
 
     «a los veintisiete (24) días del mes de Enero de 1961» (UPD3859700,
-    2026-12-02): el 7 a mano leído como 4. La palabra entera casi nunca.
+    2026-12-02): el 7 a mano leído como 4. La palabra entera casi nunca. Un
+    trozo del número -- «siete (27)» -- no corrige nada (``la_letra_corrige_la_cifra``).
     """
     numero = _numero(hallazgo.group("letra"))
-    return str(numero) if numero is not None and 1 <= numero <= 31 else hallazgo.group("cifra")
+    cifra = int(hallazgo.group("cifra"))
+    return str(numero) if numero is not None and la_letra_corrige_la_cifra(numero, cifra) else hallazgo.group("cifra")
 #: «siete de octubre», «primero de mayo», «treinta y uno de diciembre»: sólo letra.
 _DIA_EN_LETRA = re.compile(
     rf"\b({_PALABRA_DE_NUMERO}(?:\s+y\s+{_PALABRA_DE_NUMERO})?)(\s+(?:d[ií]as?\s+del\s+mes\s+)?de\s+(?:{_MES})\b)",
