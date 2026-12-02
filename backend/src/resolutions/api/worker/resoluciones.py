@@ -76,6 +76,10 @@ def _partir_y_fichar(payload: dict, task, taller: Taller, fuente) -> dict:
         huellas=huellas_de,
         # Lo que el revisor deja fuera del margen, a la IA si se eligió.
         juez=taller.juez_de_costuras(),
+        # La lectura probabilística de las resoluciones manuscritas (2026-12-02):
+        # el porcentaje de su número y su fecha, en sombra.
+        motor_de_lectura=taller.motor_de_lectura(),
+        modo_certeza=taller.modo_certeza(),
     )
     resultado = use_case.execute(taller.source, taller.destination, source_name=taller.name)
     report = resultado.as_dict()

@@ -547,6 +547,7 @@ class PageAnalyzer:
         full_image = source.render(page_number, None, config.ocr_dpi)
         full = self._ocr.read(full_image)
         lo_leido.recordar(source, page_number, full.text)
+        lo_leido.recordar_lecturas(source, page_number, full.lecturas)
         encabezados = tuple(n for n, _ in encabezados_de_la_hoja(full.text)) if manuscrita else ()
         if candidates:
             # El número, el de la cabeza; el texto, el de la hoja entera.
@@ -599,6 +600,7 @@ class PageAnalyzer:
             de_la_hoja = dos.submit(leer, source.render(page_number, None, config.ocr_dpi))
             band, full = de_la_franja.result(), de_la_hoja.result()
         lo_leido.recordar(source, page_number, full.text)
+        lo_leido.recordar_lecturas(source, page_number, full.lecturas)
         # El número, el de la franja del encabezado; si no lo trae, el de la hoja
         # entera: la misma regla que antes, con las mismas lecturas.
         de_la_banda = extract_candidates(band.text)

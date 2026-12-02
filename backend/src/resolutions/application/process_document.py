@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -81,6 +82,9 @@ class ProcessingReport:
     aviso_del_revisor: str | None = None
     #: Lo escrito, vuelto a abrir y casado hoja por hoja con el original.
     comprobacion: dict[str, object] = field(default_factory=dict)
+    #: Los parámetros que anuncia cada hoja manuscrita con sus rótulos, por
+    #: página (la lectura probabilística, 2026-12-02).
+    parametros_de_las_hojas: dict[int, list[dict]] = field(default_factory=dict)
 
     @property
     def issues(self):
@@ -103,9 +107,15 @@ class ProcessingReport:
                     "title": group.title,
                     "pages": group.page_numbers,
                     "size": group.size,
+                    **({"certeza": group.certeza} if group.certeza else {}),
                 }
                 for group in self.grouping.groups
             ],
+            **(
+                {"parametros_de_las_hojas": {str(k): v for k, v in sorted(self.parametros_de_las_hojas.items())}}
+                if self.parametros_de_las_hojas
+                else {}
+            ),
             "quarantine": self.grouping.quarantine,
             "repairs": [
                 {
@@ -221,7 +231,13 @@ class ProcessDocument:
         control: RunControl | None = None,
         huellas: Callable[[Path], list[Huella]] | None = None,
         juez: JuezDeCosturas | None = None,
+        motor_de_lectura=None,
+        modo_certeza: str = "apagada",
     ) -> None:
+        #: La lectura probabilística de las resoluciones manuscritas (2026-12-02).
+        self._motor_de_lectura = motor_de_lectura
+        self._modo_certeza = modo_certeza
+        self._parametros: dict[int, list[dict]] = {}
         self._store = store
         self._pipeline = pipeline
         self._assembler = assembler
@@ -269,6 +285,7 @@ class ProcessDocument:
             leidas = {p: lo_leido.texto_de_la_hoja(source, p) for p in range(1, source.page_count + 1)}
             result, por_las_puntas = _partido_por_las_puntas(result, leidas, set(stats.soportes))
             result = self._describir_el_legajo(result, source)
+            result = self._certeza_del_legajo(result, source)
 
             # Última oportunidad de parar antes de escribir: a partir de aquí
             # empiezan a aparecer archivos en la carpeta de destino.
@@ -343,6 +360,7 @@ class ProcessDocument:
                 revision=revision,
                 aviso_del_revisor=aviso_del_revisor,
                 comprobacion=entregado.comprobacion,
+                parametros_de_las_hojas=dict(self._parametros),
             )
         except Exception as error:  # noqa: BLE001 - re-raised after reporting
             self._report(
@@ -363,6 +381,81 @@ class ProcessDocument:
             # Se traga, pero deja rastro: un aviso que falla en silencio deja la
             # pantalla quieta y hace que un trabajo sano parezca colgado.
             logger.debug("el reportero de progreso falló, se sigue", exc_info=True)
+
+    def _certeza_del_legajo(self, result: GroupingResult, source) -> GroupingResult:
+        """El número y la fecha de cada resolución manuscrita con su porcentaje, y los parámetros de cada hoja (2026-12-02).
+
+        En sombra: no cambia ningún número, fecha ni PDF. Arma el índice de cada
+        hoja con lo que ya leyó cada familia (``lo_leido.lecturas``, sin pagar
+        nada), busca los parámetros que anuncia cada hoja y juzga el orden de
+        las fechas del libro entero (``juzgar_el_orden``). Un fallo deja el
+        legajo como estaba.
+        """
+        self._parametros = {}
+        if self._motor_de_lectura is None or self._modo_certeza == "apagada":
+            return result
+        try:
+            return self._con_la_certeza(result, source)
+        except Exception:  # noqa: BLE001 - la certeza es un extra: sin ella el legajo sigue igual
+            logger.warning("no se pudo calcular la certeza de las resoluciones", exc_info=True)
+            return result
+
+    def _con_la_certeza(self, result: GroupingResult, source) -> GroupingResult:
+        from datetime import date
+
+        from ..domain.orden_de_las_fechas import juzgar_el_orden
+        from . import lo_leido, modelos_en_uso
+        from .certeza import certeza_del_acta, modo_del_campo
+        from .certeza import como_dict as certeza_como_dict
+        from .ports import OcrResult
+
+        indices, por_familia = {}, {}
+        for pagina in sorted({p for grupo in result.groups for p in grupo.page_numbers}):
+            suyas = lo_leido.lecturas(source, pagina)
+            if not suyas:
+                continue
+            leida = self._motor_de_lectura.leer(b"", OcrResult(text="", lecturas=suyas))
+            indices[pagina], por_familia[pagina] = leida.indice, leida.lecturas
+            if leida.parametros:
+                self._parametros[pagina] = [hallado.como_dict() for hallado in leida.parametros]
+        if not indices:
+            return result
+
+        def fecha_de(grupo) -> date | None:
+            try:
+                return date.fromisoformat(grupo.fecha) if grupo.fecha else None
+            except ValueError:
+                return None
+
+        fechas = [fecha_de(grupo) for grupo in result.groups]
+        juicios = juzgar_el_orden(fechas)
+        adoptada = modelos_en_uso.activo("certeza")
+        calibracion = getattr(adoptada, "modelo", None)
+        grupos = []
+        for grupo, fecha, juicio in zip(result.groups, fechas, juicios, strict=True):
+            if not any(pagina in indices for pagina in grupo.page_numbers):
+                grupos.append(grupo)
+                continue
+            hallado = re.match(r"^0*(\d{1,5})", grupo.code.value or "")
+            decisiones = certeza_del_acta(
+                nombre=None,
+                fecha=fecha,
+                numero=hallado.group(1) if hallado else None,
+                examen=None,
+                paginas=grupo.page_numbers,
+                indices=indices,
+                lecturas=por_familia,
+                calibracion=calibracion,
+                orden=juicio,
+            )
+            if not decisiones:
+                grupos.append(grupo)
+                continue
+            certeza = certeza_como_dict(decisiones, modo=self._modo_certeza)
+            for campo, dato in certeza["campos"].items():
+                dato["modo"] = modo_del_campo(self._modo_certeza, campo, calibracion)
+            grupos.append(replace(grupo, certeza=certeza))
+        return replace(result, groups=grupos)
 
     @staticmethod
     def _describir_el_legajo(result: GroupingResult, source) -> GroupingResult:

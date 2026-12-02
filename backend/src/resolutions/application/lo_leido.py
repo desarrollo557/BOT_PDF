@@ -21,6 +21,9 @@ from ..domain.legibility import is_garbled
 
 _cerrojo = threading.Lock()
 _leido: dict[tuple[str, int], str] = {}
+#: Lo que leyó cada familia de lectores de la hoja manuscrita (el OCR, la
+#: visión), para su índice probabilístico (2026-12-02).
+_lecturas: dict[tuple[str, int], tuple] = {}
 
 
 def clave_de(source: object) -> str | None:
@@ -45,6 +48,24 @@ def leido(source: object, pagina: int) -> str | None:
         return _leido.get((clave, pagina))
 
 
+def recordar_lecturas(source: object, pagina: int, lecturas: tuple) -> None:
+    """Guarda lo que leyó cada familia de una hoja (``OcrResult.lecturas``), si las hay."""
+    clave = clave_de(source)
+    if clave is None or not lecturas:
+        return
+    with _cerrojo:
+        _lecturas[(clave, pagina)] = tuple(lecturas)
+
+
+def lecturas(source: object, pagina: int) -> tuple:
+    """Lo que leyó cada familia de esa hoja en este trabajo, o vacío."""
+    clave = clave_de(source)
+    if clave is None:
+        return ()
+    with _cerrojo:
+        return _lecturas.get((clave, pagina), ())
+
+
 def olvidar(source: object) -> None:
     """Lo leído de un documento, fuera: al cerrar su trabajo."""
     clave = clave_de(source)
@@ -53,6 +74,8 @@ def olvidar(source: object) -> None:
     with _cerrojo:
         for llave in [llave for llave in _leido if llave[0] == clave]:
             del _leido[llave]
+        for llave in [llave for llave in _lecturas if llave[0] == clave]:
+            del _lecturas[llave]
 
 
 def capa_que_no_dice(capa: str) -> bool:

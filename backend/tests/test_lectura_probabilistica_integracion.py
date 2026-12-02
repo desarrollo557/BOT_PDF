@@ -280,3 +280,61 @@ class TestLaRevisionEnsenaLaSeguridad:
         from resolutions.api.routers.datos import _seguridad
 
         assert _seguridad({"nombre": "X"}, "nombre") == {}
+
+
+# -- las resoluciones manuscritas -------------------------------------------------------------------------
+
+
+class _Fuente:
+    clave_de_lo_leido = "LIBRO DE RESOLUCIONES.pdf"
+    nombre = "LIBRO DE RESOLUCIONES.pdf"
+    page_count = 3
+
+
+RESOLUCION = (
+    "Resolución Número 12\nEl Consejo Directivo de la Facultad de Medicina\nResuelve: Nómbrase al Dr. Anselmo Berrocal\n"
+    "Dada en Cartagena, a los veinte (20) días del mes de marzo de mil novecientos cuarenta (1940)."
+)
+
+
+class TestLasResoluciones:
+    def _legajo(self):
+        from resolutions.domain.grouping import GroupingResult, PageGroup
+        from resolutions.domain.resolution_code import ResolutionCode
+
+        return GroupingResult(
+            groups=[PageGroup(code=ResolutionCode(value="012", raw="12"), page_numbers=[1, 2], fecha="1940-03-20")]
+        )
+
+    def _caso(self, motor):
+        from resolutions.application.process_document import ProcessDocument
+
+        caso = object.__new__(ProcessDocument)
+        caso._motor_de_lectura, caso._modo_certeza, caso._parametros = motor, "sombra", {}
+        return caso
+
+    def test_lo_leido_guarda_y_olvida_lo_de_cada_familia(self):
+        from resolutions.application import lo_leido
+
+        lo_leido.recordar_lecturas(_Fuente, 1, _resultado("a", "b").lecturas)
+        assert [lectura.familia for lectura in lo_leido.lecturas(_Fuente, 1)] == [FAMILIA_OCR, FAMILIA_VISION]
+        lo_leido.olvidar(_Fuente)
+        assert lo_leido.lecturas(_Fuente, 1) == ()
+
+    def test_cada_resolucion_lleva_la_certeza_de_su_numero_y_su_fecha(self):
+        from resolutions.application import lo_leido
+
+        lo_leido.recordar_lecturas(_Fuente, 1, _resultado(RESOLUCION, RESOLUCION).lecturas)
+        try:
+            caso = self._caso(MotorDeLectura(pesos=_pesos()))
+            (grupo,) = caso._certeza_del_legajo(self._legajo(), _Fuente).groups
+        finally:
+            lo_leido.olvidar(_Fuente)
+        campos = grupo.certeza["campos"]
+        assert campos["numero"]["fuentes"] == [FAMILIA_OCR, FAMILIA_VISION]
+        assert campos["fecha"]["valor"] == "20-03-1940" and "(20)" in campos["fecha"]["cita"]
+        assert any(p["parametro"] == "nombre" and p["valor"] == "Anselmo Berrocal" for p in caso._parametros[1])
+
+    def test_sin_motor_el_legajo_queda_igual(self):
+        legajo = self._legajo()
+        assert self._caso(None)._certeza_del_legajo(legajo, _Fuente) is legajo

@@ -50,6 +50,9 @@ class PageGroup:
     #: De ``compartidas``, las que se cuentan en la otra: la carpeta no suma dos
     #: veces la misma hoja. Están en el PDF, no en sus folios.
     contadas_en_otra: tuple[int, ...] = ()
+    #: La lectura probabilística de la resolución manuscrita (2026-12-02): su
+    #: número y su fecha con su porcentaje, su estado, sus alternativas y su cita.
+    certeza: dict | None = None
 
     @property
     def size(self) -> int:
