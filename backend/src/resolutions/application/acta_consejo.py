@@ -4368,7 +4368,7 @@ def _las_de_varios_alumnos(lecturas: list[_Lectura]) -> None:
     trabajos presentados por los alumnos A, B, C y D» (UPD3859683 pág. 27):
     salía con «CALIFICACION» y el nombre de uno de ellos, como si fuera de uno. La de varios lleva su identificador
     -- el acta, el examen, la fecha -- y la observación dice a quiénes nombra.
-    No se le busca un nombre ni se empareja con un alumno del inventario.
+    No se le busca un nombre ni se le pregunta a la IA por uno solo.
     """
     for lectura in lecturas:
         if lectura.acta.rotulo != ROTULO_DE_GRADO or lectura.tramo.ceremonia or lectura.colectiva:

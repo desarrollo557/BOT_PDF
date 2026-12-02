@@ -288,3 +288,45 @@ class TestElExamenQueNombraConSr:
 
         assert not habla_de_un_solo_alumno("el examen final de grado; presidio el Sr. Presidente de Tesis")
         assert not habla_de_un_solo_alumno("presentados por los alumnos A, B y C en el examen del Sr. Lara")
+
+
+class TestLaRevisionDiceElMotivo:
+    """Lo que dice la Revisión de un acta de un solo alumno sin nombre: su motivo, no uno genérico (2026-12-01)."""
+
+    def test_el_motivo_del_acta_de_un_solo_alumno_llega_a_la_revision(self):
+        from dataclasses import asdict
+
+        from resolutions.api.routers.datos import datos_por_revisar
+
+        fila = _del_formato()
+        datos = datos_por_revisar({"inventario_actas": [asdict(fila)], "review_queue": []})
+        (del_nombre,) = [dato for dato in datos if dato["campo"] == "nombre"]
+        assert del_nombre["motivo"].startswith("acta de un solo alumno")
+
+
+class TestLaIaDelActaTieneSusInstrucciones:
+    """La IA que mira el nombre del acta lo escribe en el orden del papel, no con los apellidos primero (2026-12-01)."""
+
+    def test_el_worker_le_pasa_las_instrucciones_del_acta(self):
+        from resolutions.api.worker import inventario
+        from resolutions.domain.acta_grado import (
+            INSTRUCCIONES_PARA_MIRAR_EL_NOMBRE_DEL_ACTA,
+        )
+
+        pedidas = []
+
+        class Taller:
+            def juez_del_nombre(self, instrucciones=None):
+                pedidas.append(instrucciones)
+                return "juez"
+
+        assert inventario._juez_del_nombre(Taller()) == "juez"
+        assert pedidas == [INSTRUCCIONES_PARA_MIRAR_EL_NOMBRE_DEL_ACTA]
+
+    def test_las_instrucciones_piden_el_orden_del_papel_y_ninguno(self):
+        from resolutions.domain.acta_grado import (
+            INSTRUCCIONES_PARA_MIRAR_EL_NOMBRE_DEL_ACTA as instrucciones,
+        )
+
+        assert "mismo orden del papel" in instrucciones and "NINGUNO" in instrucciones
+        assert "inventario" not in instrucciones

@@ -274,8 +274,10 @@ def _motivo_del_nombre(fila: dict, cola: dict[object, list[dict]]) -> str:
         if any(duda in motivo for duda in nombres.DUDAS_DEL_NOMBRE):
             return motivo
     if revision.get("motivo"):
-        # El que dejó quien lo puso a mirar: lo leído contra el inventario del
-        # cliente, palabra por palabra (2026-12-01).
+        # El que dejó quien lo puso a mirar (2026-12-01): el acta de un solo
+        # alumno con su nombre sin confirmar o sin encontrar
+        # (``_el_nombre_obligatorio``, ``_fila_de_grado``), o lo que la IA leyó
+        # en el renglón del formato (``_con_lo_leido_en_el_renglon_del_formato``).
         return str(revision["motivo"])
     if revision.get("estado") == "corregido":
         # Lo cambió la máquina -- la IA mirando el renglón, o el padrón --: la

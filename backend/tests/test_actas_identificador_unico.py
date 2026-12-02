@@ -434,15 +434,17 @@ class TestDePuntaAPunta:
         nombres = [nombre_de_la_sesion(fila) for fila in out.filas]
         assert nombres == [
             "PEDRO PEREZ GOMEZ - DOCTOR EN ODONTOLOGIA",
-            "ACTA NO. 2 - DOCTOR EN ODONTOLOGIA - 20-05-1953",
+            # El acta de un solo alumno lleva su nombre en el PDF siempre (el
+            # operador, 2026-12-01); el que no está confirmado va a Revisión.
+            "ZOILO QUEMBA TUIRAN - DOCTOR EN ODONTOLOGIA",
             "CONSTANCIA DE ESTUDIOS - ANSELMO QUINTANA BELTRAN",
             "JORGE HERRERA SIERRA - DOCTOR EN ODONTOLOGIA - ANULADA",
         ]
         assert [(f.pagina_inicial, f.pagina_final) for f in out.filas] == [(1, 2), (3, 4), (5, 5), (6, 7)]
-        # El nombre leído queda en su columna, y la nota dice por qué no nombra el PDF.
         segunda = out.filas[1]
-        assert segunda.nombre == "ZOILO QUEMBA TUIRAN" and not segunda.nombre_seguro
-        assert "no es seguro" in segunda.observaciones
+        assert segunda.nombre == "ZOILO QUEMBA TUIRAN" and segunda.nombre_seguro
+        assert segunda.revision_del_nombre["estado"] == "duda"
+        assert "no está confirmado" in segunda.observaciones
         # El FUID dice lo mismo que el PDF, con el número del acta en desde.
         for fila, nombre in zip(out.filas, nombres, strict=True):
             datos = asdict(fila)
