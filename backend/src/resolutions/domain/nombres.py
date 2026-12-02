@@ -129,7 +129,11 @@ _TRAS_EL_ALUMNO = frozenset(
     # Sin «Y»: «DE LA HOZ Y MORA» es un apellido. Y el «alumno» que va detrás
     # del nombre: «del Sr. TEODORO M. VILLAR V. alumno de la Facultad» (1916, 2026-12-01).
     {"QUIEN", "QUE", "LAS", "LOS", "CON", "PARA", "EN", "FUE", "SE", "HA", "EL", "LA", "AL", "A", "LE", "POR", "ESTE", "ESTA",
-     "ALUMNO", "ALUMNA", "ESTUDIANTE"}
+     "ALUMNO", "ALUMNA", "ESTUDIANTE",
+     # Y lo que abre la frase de después en los exámenes manuscritos: «…del
+     # alumno N. Declarado abierto el Jurado», que el OCR lee también
+     # «Señalado abierto» o «Incluido abierto» (UPD3859683, 2026-12-02).
+     "DECLARADO", "DECLARADA", "SENALADO", "SENALADA", "INCLUIDO", "ABIERTO", "ABIERTA", "PRESIDIDO", "PRESIDIDA"}
 )
 
 
@@ -280,6 +284,20 @@ _CARGOS = frozenset(
 )
 
 
+#: «Declarado abierto el acto», como lo deforma el OCR de la letra a mano:
+#: «Seclarado», «Oeclarado», «Abirto» (UPD3859683 págs. 194 y 218, 2026-12-02).
+_ABRE_LA_FRASE_DE_DESPUES = re.compile(r"^(?:[DSO]ECLARAD|ABI?E?RT[OA]$)")
+
+
+def _sin_signos(palabra: str) -> str:
+    """La palabra sólo con sus letras, la Ñ como N: «SEÑOR» es SENOR y «SEÑALADO» SENALADO.
+
+    Sin esto la Ñ se perdía -- «SEOR» --, y «Señor» nunca era el tratamiento
+    que sigue al nombre (UPD3859683, 2026-12-02).
+    """
+    return re.sub(r"[^A-Z]", "", palabra.replace("Ñ", "N"))
+
+
 def _fin_tras_el_alumno(tokens: Sequence[str], claves: Sequence[str], inicio: int) -> int | None:
     """Dónde acaba el nombre que sigue a «alumno» en la frase de un acta de un solo alumno.
 
@@ -290,12 +308,18 @@ def _fin_tras_el_alumno(tokens: Sequence[str], claves: Sequence[str], inicio: in
     de después. «De la», como en «DE LA HOZ», es del nombre. ``None`` si tras
     «alumno» no viene ningún nombre: «examinaron al alumno en la mencionada…».
     """
-    if inicio + 1 < len(claves) and re.sub(r"[^A-Z]", "", claves[inicio + 1]) in _CARGOS:
-        return None  # «el señor Decano», «el Sr. Presidente»: un cargo, no un nombre
+    siguiente = _sin_signos(claves[inicio + 1]) if inicio + 1 < len(claves) else ""
+    anterior_al_rotulo = _sin_signos(claves[inicio - 1]) if inicio > 0 else ""
+    if siguiente in _CARGOS or siguiente in _DE_UN_PROFESOR:
+        return None  # «el señor Decano», «el Sr. Dr. N., Presidente»: un cargo o un profesor, no el alumno
+    if anterior_al_rotulo in _CARGOS:
+        return None  # «el Presidente Sr. J. M. N.»: quien tiene el cargo, no el alumno (UPD3859683 pág. 62)
     fin = inicio + 1
     while fin < len(tokens) and fin - inicio - 1 < PALABRAS_DEL_ALUMNO:
-        limpia = re.sub(r"[^A-Z]", "", claves[fin])
-        anterior = re.sub(r"[^A-Z]", "", claves[fin - 1]) if fin - 1 > inicio else ""
+        limpia = _sin_signos(claves[fin])
+        anterior = _sin_signos(claves[fin - 1]) if fin - 1 > inicio else ""
+        if _ABRE_LA_FRASE_DE_DESPUES.match(limpia):
+            break
         if limpia in _TRAS_EL_ALUMNO and not (limpia in ("LA", "EL", "LOS", "LAS") and anterior == "DE"):
             break
         if _es_rotulo(limpia, _DESPUES_DEL_NOMBRE):
@@ -309,35 +333,62 @@ def _fin_tras_el_alumno(tokens: Sequence[str], claves: Sequence[str], inicio: in
 #: Lo que dice el acta de un solo alumno: «del Alumno», «al estudiante», «el
 #: postulante», «el examinando».
 _UN_SOLO_ALUMNO = re.compile(r"\b(?:ALUMN[OA]|ESTUDIANTE|POSTULANTE|EXAMINANDO|GRADUANDO|EGRESAD[OA])\b")
-#: Y lo que dice la que es de varios: la lista, la promoción.
-_VARIOS_ALUMNOS = re.compile(r"\b(?:ALUMNOS|ALUMNAS|ESTUDIANTES|GRADUANDOS|EGRESADOS|PROMOCION|LISTA)\b")
+#: Y lo que dice la que es de varios aunque no traiga la frase con su lista:
+#: la lista, la promoción, «los siguientes estudiantes». «Los alumnos» suelto
+#: no: el acta de uno dice «fueron distribuidas entre los alumnos las
+#: cuestiones» o «en presencia de los alumnos» (UPD3859683 pág. 57, 2026-12-02).
+_VARIOS_ALUMNOS = re.compile(
+    r"\b(?:LISTA|PROMOCION|GRADUANDOS|EGRESADOS|SIGUIENTES\s+(?:ALUMN[OA]S|ESTUDIANTES|GRADUANDOS))\b"
+)
+#: Lo que sigue al «Sr.» de un profesor: «el Sr. Dr. N., Presidente de la Facultad».
+_DE_UN_PROFESOR = frozenset({"DR", "DOCTOR", "DRES", "DRA", "PROFESOR", "PROF"})
 
 
 #: «… presentados por los alumnos A, B, C y D, en el 1er examen
-#: preparatorio» (UPD3859683, 1913): el acta de varios.
-_LOS_ALUMNOS = re.compile(r"\b(?:POR|DE|A)\s+L[OA]S\s+(?:ALUMN[OA]S|ESTUDIANTES)\s+(?P<lista>[^;:]{5,300})")
-#: Donde acaba la lista de los alumnos en la frase.
-_TRAS_LA_LISTA = re.compile(r"\b(?:EN\s+EL|EN\s+LA|EN\s+LOS|EN\s+LAS|PARA|CON\s+EL|QUE|QUIENES|EL\s+RESULTADO)\b")
+#: preparatorio» (UPD3859683, 1913), «… de los Tres alumnos A, B y C»: el
+#: acta de varios. En el texto tal cual, con sus mayúsculas.
+_LOS_ALUMNOS = re.compile(
+    r"\b(?:por|de|a)\s+l[oa]s\s+(?:(?:dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|\d{1,2})\s+)?"
+    r"(?:alumn[oa]s|estudiantes)\s+(?P<lista>[^;:]{3,300})",
+    re.IGNORECASE,
+)
+#: Donde acaba la lista de los alumnos en la frase: «… en el 1er examen», «…
+#: A la 1 p.m. se declaró abierto el examen», «… Declarado abierto el Jurado».
+_TRAS_LA_LISTA = re.compile(
+    r"\b(?:en\s+el|en\s+la|en\s+los|en\s+las|para|con\s+el|que|quienes|el\s+resultado|el\s+jurado"
+    r"|a\s+las?\s+\d|se\s+declar\w*|declarad\w*|se[ñn]alad\w*|abiert\w*|presidid\w*|precid\w*"
+    r"|las\s+siguientes|los\s+siguientes)\b",
+    re.IGNORECASE,
+)
+#: Dónde se separan dos alumnos de la lista: la coma, la «y», el punto tras una
+#: palabra entera -- «Policarpo Lafont. Juan A. Ibarra» -- y no tras la inicial.
+_ENTRE_ALUMNOS = re.compile(r",|;|\s+[yY]\s+|(?<=[A-Za-zÁÉÍÓÚÑáéíóúñ]{3})\.\s+(?=[A-ZÁÉÍÓÚÑ])")
 
 
 def alumnos_de_varios(texto: str | None) -> list[str]:
     """Los alumnos que nombra el acta de varios -- «por los alumnos A, B, C y D» --; vacío si no es de varios.
 
     El operador, 2026-12-01, con un acta de calificación de 1913 que nombra a
-    cuatro: el acta de varios no lleva el nombre de uno solo. Hacen falta dos
-    nombres de dos palabras como mínimo; «en presencia de los alumnos.» no da
-    ninguno.
+    cuatro: el acta de varios no lleva el nombre de uno solo. Cada alumno de la
+    lista empieza en mayúscula, como los escribe el papel; el apellido solo
+    vale («por los alumnos Vargas, Pape, James, Zapata y Castro»). Lo que sigue
+    en minúscula -- «a los alumnos examinando las siguientes cuestiones» -- no
+    es un alumno, y «en presencia de los alumnos.» no da ninguno. Hacen falta
+    dos (2026-12-02, UPD3859683 págs. 3, 44 y 49).
     """
-    plano = " ".join(re.sub(r"[^A-ZÑ0-9.,; ]", " ", clave(texto or "")).split())
-    hallada = _LOS_ALUMNOS.search(plano)
+    seguido = " ".join((texto or "").split())
+    hallada = _LOS_ALUMNOS.search(seguido)
     if not hallada or hallada.group("lista").lstrip().startswith((".", ",")):
         return []
     lista = _TRAS_LA_LISTA.split(hallada.group("lista") + " ", maxsplit=1)[0]
-    nombres = [
-        " ".join(parte.replace(".", " ").split())
-        for parte in re.split(r",|\bY\b", lista)
-        if len([palabra for palabra in parte.replace(".", " ").split() if len(palabra) >= 3]) >= 2
-    ]
+    nombres: list[str] = []
+    for parte in _ENTRE_ALUMNOS.split(lista):
+        palabras = [palabra for palabra in re.sub(r"[^\wÑñ ]", " ", parte).split() if palabra]
+        if not palabras or not palabras[0][:1].isupper() or len(palabras) > PALABRAS_DEL_ALUMNO:
+            continue
+        if not any(len(palabra) >= 3 and palabra[:1].isupper() for palabra in palabras):
+            continue
+        nombres.append(" ".join(clave(palabra) for palabra in palabras))
     return nombres if len(nombres) >= 2 else []
 
 
@@ -350,7 +401,7 @@ def habla_de_un_solo_alumno(texto: str | None) -> bool:
     obligue»). «LISTA DE ALUMNOS», la promoción o el acta colectiva no lo son.
     """
     plano = " ".join(re.sub(r"[^A-Z ]", " ", clave(texto or "")).split())
-    if _VARIOS_ALUMNOS.search(plano):
+    if _VARIOS_ALUMNOS.search(plano) or alumnos_de_varios(texto):
         return False
     return bool(_UN_SOLO_ALUMNO.search(plano)) or _examen_del_senor(plano)
 
@@ -377,10 +428,14 @@ def zona_del_nombre(
     """
     # «del alumno:JUAN B. PEREZ»: los dos puntos pegados al nombre (UPD3859700 pág. 105).
     texto = re.sub(r"(?i)\b(alumn[oa])\s*:\s*", r"\1 ", texto)
+    # La palabra partida por el guion del renglón: «el Sr Presi- dente», que
+    # sin unirla no se reconoce como cargo (UPD3859683 pág. 62, 2026-12-02).
+    # Sólo entre minúsculas: «Le-Frane» es un apellido.
+    texto = re.sub(r"(?<=[a-záéíóúñ])-\s+(?=[a-záéíóúñ])", "", texto)
     tokens = texto.split()
     claves = [clave(t) for t in tokens]
     for inicio, palabra in enumerate(claves):
-        limpia = re.sub(r"[^A-Z]", "", palabra)
+        limpia = _sin_signos(palabra)
         if not (_es_rotulo(limpia, _ANTES_DEL_NOMBRE) or limpia in _TRATAMIENTOS):
             continue
         fin = None
@@ -389,7 +444,7 @@ def zona_del_nombre(
             if fin is None:
                 continue  # «al alumno en la mencionada Tesis»: no lo sigue un nombre
         for indice in range(inicio + 1, min(len(claves), inicio + 1 + PALABRAS_DE_LA_ZONA)) if fin is None else ():
-            siguiente = re.sub(r"[^A-Z]", "", claves[indice])
+            siguiente = _sin_signos(claves[indice])
             con_cedula = siguiente == "CON" and indice + 1 < len(claves) and claves[indice + 1].startswith("C")
             if _es_rotulo(siguiente, _DESPUES_DEL_NOMBRE) or con_cedula:
                 fin = indice

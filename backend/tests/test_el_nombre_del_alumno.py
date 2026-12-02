@@ -287,7 +287,7 @@ class TestElExamenQueNombraConSr:
         from resolutions.domain.nombres import habla_de_un_solo_alumno
 
         assert not habla_de_un_solo_alumno("el examen final de grado; presidio el Sr. Presidente de Tesis")
-        assert not habla_de_un_solo_alumno("presentados por los alumnos A, B y C en el examen del Sr. Lara")
+        assert not habla_de_un_solo_alumno("presentados por los alumnos Tomas Lara, Abel Pino y Dario Vega en el examen del Sr. Lara")
 
 
 class TestLaRevisionDiceElMotivo:
@@ -330,3 +330,51 @@ class TestLaIaDelActaTieneSusInstrucciones:
 
         assert "mismo orden del papel" in instrucciones and "NINGUNO" in instrucciones
         assert "inventario" not in instrucciones
+
+
+class TestLoMedidoEnElPapelDe1913a1928:
+    """Lo que el papel de los preparatorios 1913-1928 enseñó (UPD3859683, 2026-12-02). Nombres inventados."""
+
+    def test_el_plural_suelto_no_anula_al_alumno(self):
+        from resolutions.domain.nombres import habla_de_un_solo_alumno
+
+        texto = (
+            "con el fin de practicar el primer preparatorio de grado del alumno Tomas Lara R. El Jurado fue presidido. "
+            "Declarado abierto el examen fueron distribuidas entre los alumnos las siguientes cuestiones."
+        )
+        assert habla_de_un_solo_alumno(texto)
+
+    def test_la_lista_con_su_numero_y_la_de_apellidos(self):
+        from resolutions.domain.nombres import alumnos_de_varios
+
+        assert alumnos_de_varios("el Cuarto de grado de los Tres alumnos Abel Pino. Juan A. Vega y Dario Mora. Presidido el Jurado") == [
+            "ABEL PINO",
+            "JUAN A VEGA",
+            "DARIO MORA",
+        ]
+        assert alumnos_de_varios("calificar los trabajos presentados por los alumnos Vega, Pino, Lara y Mora, en el 5º preparatorio") == [
+            "VEGA",
+            "PINO",
+            "LARA",
+            "MORA",
+        ]
+        lista = alumnos_de_varios("de los alumnos Tomas Lara y Abel Pino. A la 1 p.m. se declaró abierto el examen")
+        assert lista == ["TOMAS LARA", "ABEL PINO"]
+
+    def test_lo_que_sigue_en_minuscula_no_es_un_alumno(self):
+        from resolutions.domain.nombres import alumnos_de_varios
+
+        assert alumnos_de_varios("se dio a los alumnos examinando las siguientes cuestiones, aprobadas por el Jurado") == []
+
+    def test_el_nombre_se_corta_donde_abre_la_frase_de_despues(self):
+        from resolutions.domain.nombres import zona_del_nombre
+
+        assert zona_del_nombre("del alumno Tomas C. de la Vega.  Señalado abierto el Jurado se dio") == "TOMAS C DE LA VEGA"
+        assert zona_del_nombre("preparatorio de grado del alumno Abel Pino Seclarado abierto el acto") == "ABEL PINO"
+        assert zona_del_nombre("preparatorio de grado del alumno Abel Pino Abirto el acto se presento") == "ABEL PINO"
+
+    def test_el_senor_del_presidente_o_del_profesor_no_es_el_alumno(self):
+        from resolutions.domain.nombres import zona_del_nombre
+
+        assert zona_del_nombre("Declarado abierto el acto por el Sr Presi- dente Sr J. M. Rivas, que examino") is None
+        assert zona_del_nombre("El Jurado fue presidido por el Sr. Dr. L. A. Rivas, Presidente de la Facultad.") is None

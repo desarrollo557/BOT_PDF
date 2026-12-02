@@ -3139,7 +3139,7 @@ class InventariarActa:
             and not lectura.acta.constancia
             and not lectura.varios_alumnos
             and not es_nombre_de_persona(lectura.acta.nombre)
-            and any(habla_de_un_solo_alumno(texto) for texto, _peso in lectura.textos)
+            and _es_de_un_solo_alumno(lectura)
         ]
         for lectura in sin_nombre:
             self._control.check()
@@ -4361,6 +4361,22 @@ def _con_el_anio_de_las_vecinas(leida: date, anterior: date, siguiente: date) ->
     return None
 
 
+def _es_de_un_solo_alumno(lectura: _Lectura) -> bool:
+    """Si el acta es de un solo alumno: lo dice su hoja, o es un examen que no nombra a varios.
+
+    La hoja lo dice en singular -- «del alumno N.», «el examen del Sr. N.» --
+    (``habla_de_un_solo_alumno``). El examen de grado es de un alumno aunque
+    el OCR no deje leer su frase: la pág. 67 de UPD3859683 salió en bucle,
+    «de la V. de Francisco y Francisco…», y el papel dice «…del alumno Antonio
+    N.» (2026-12-02). El de varios lo muestra con su lista (``varios_alumnos``).
+    """
+    if lectura.colectiva or lectura.varios_alumnos:
+        return False
+    if any(habla_de_un_solo_alumno(texto) for texto, _peso in lectura.textos):
+        return True
+    return lectura.acta.examen is not None
+
+
 def _las_de_varios_alumnos(lecturas: list[_Lectura]) -> None:
     """El acta que nombra a varios alumnos no lleva el nombre de uno solo.
 
@@ -5161,12 +5177,7 @@ def _fila_de_grado(
             lecturas=lectura.lecturas_del_manuscrito,
             mirado=lectura.nombre_mirado,
         )
-        de_un_solo_alumno = (
-            not lectura.colectiva
-            and not lectura.varios_alumnos
-            and es_nombre_de_persona(nombre)
-            and any(habla_de_un_solo_alumno(texto) for texto, _peso in lectura.textos)
-        )
+        de_un_solo_alumno = es_nombre_de_persona(nombre) and _es_de_un_solo_alumno(lectura)
         if not seguro and de_un_solo_alumno:
             # El acta de un solo alumno lleva su nombre en el PDF, siempre (el
             # operador, 2026-12-01: «cuando esté dedicado a un solo estudiante,
