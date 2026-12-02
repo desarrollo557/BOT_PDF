@@ -200,10 +200,11 @@ def fecha_en_letras(trozo: str) -> date | None:
         # diría otra cosa.
         if any(palabra == "NOVECIENTOS" for palabra in palabras):
             return None
-        en_cifras = re.search(r"\b(?:19|20)\d\d\b", trozo)
+        # También con el punto de los miles: «de Junio de 1.915» (UPD3859683, 2026-12-02).
+        en_cifras = re.search(r"\b(?:19|20)\d\d\b|\b1[.,]9\d\d\b|\b2[.,]0\d\d\b", trozo)
         if en_cifras is None:
             return None
-        anio = int(en_cifras.group(0))
+        anio = int(re.sub(r"\D", "", en_cifras.group(0)))
 
     dia = None
     for indice, palabra in enumerate(palabras):
@@ -300,6 +301,32 @@ POR_LAS_LETRAS = "letras"
 POR_PIEZAS = "piezas"
 
 
+#: Cuánto se mira delante de la cifra del día para hallar el día en letras.
+LETRAS_DELANTE_DEL_DIA = 40
+#: Las decenas que llevan detrás «y» y la unidad: «veinte y siete», «diez y seis».
+_DECENAS_DEL_DIA = {"DIEZ": 10, "VEINTE": 20, "TREINTA": 30}
+
+
+def dia_en_letras_delante(plano: str, inicio: int) -> int | None:
+    """El día escrito en letras justo delante de su cifra, «a los VEINTISIETE (24) días»; ``None`` si no lo hay.
+
+    Lee las tres últimas palabras antes de la cifra, con las lecturas mal
+    hechas que reconoce ``_palabra`` («AIETE» es «SIETE»): «VEINTISIETE»,
+    «VEINTE Y SIETE», «DIEZ Y SEIS». Sólo un día posible, de 1 a 31.
+    """
+    tokens = re.findall(r"[A-Z]+", plano[max(0, inicio - LETRAS_DELANTE_DEL_DIA) : inicio])[-3:]
+    palabras = [_palabra(token) for token in tokens]
+    if not palabras or palabras[-1] is None:
+        return None
+    ultima = palabras[-1]
+    valor = _UNIDADES.get(ultima) or _DEL_DIEZ_AL_TREINTA.get(ultima)
+    if valor is None:
+        return None
+    if ultima in _UNIDADES and len(palabras) == 3 and palabras[1] == "Y" and palabras[0] in _DECENAS_DEL_DIA:
+        valor += _DECENAS_DEL_DIA[palabras[0]]
+    return valor if 1 <= valor <= 31 else None
+
+
 def fecha_de_grado(texto: str) -> date | None:
     """La fecha de la ceremonia escrita en el cuerpo del acta, o ``None``."""
     return fecha_de_grado_y_como(texto)[0]
@@ -316,9 +343,14 @@ def fecha_de_grado_y_como(texto: str) -> tuple[date | None, str]:
     """
     plano = _plano(texto)
     for match in _FECHA.finditer(plano):
-        fecha = _fecha(int(match.group("dia")), _mes(match.group("mes")), match.group("anio"))
+        dia = int(match.group("dia"))
+        # «a los veintisiete (24) días del mes de Enero de 1961»: el 7 a mano
+        # leído como 4. La palabra entera casi nunca se lee mal; la cifra, sí.
+        # Si las dos no dicen lo mismo, manda la letra (UPD3859700, 2026-12-02).
+        en_letras = dia_en_letras_delante(plano, match.start())
+        fecha = _fecha(en_letras if en_letras is not None else dia, _mes(match.group("mes")), match.group("anio"))
         if fecha is not None:
-            return fecha, POR_LA_FORMA
+            return fecha, POR_LAS_LETRAS if en_letras is not None and en_letras != dia else POR_LA_FORMA
     # En letras: el formulario de los libros viejos, con las cifras rotas.
     # Primero detrás de «a los»; y si el día quedó delante -- la capa pone
     # «Diez y siete ( J días del mes de» antes de «En la ciudad» --, la frase
@@ -407,7 +439,10 @@ _EXAMEN_ANTIGUO = re.compile(
     r"|CONSEJO\s+EXAMINAD\w*|JURADO\s+(?:DE\s+)?EXAMINAD\w*"
     # Desde 1965, sin examen ni tesis: «… con el fin de conferirse el grado de
     # Doctor en Odontología … al alumno de esta Facultad Sr. …» (2026-11-28).
-    r"|CONFERIR\w*\s+EL\s+GRADO)"
+    r"|CONFERIR\w*\s+EL\s+GRADO"
+    # 1914-1915: «el Jurado de examen … con el fin de practicar el primer
+    # preparatorio de grado del alumno N.» (UPD3859683 pág. 57, 2026-12-02).
+    r"|JURADO\s+DE\s+EXAMEN|\b(?:PRIMER|SEGUNDO|TERCER|CUARTO|QUINTO|SEXTO)O?\s+(?:EXAMEN\s+)?PREPARATORI)"
 )
 
 
@@ -1383,7 +1418,14 @@ def _encabezado_de_lo_cosido(paginas: Sequence[str]) -> str | None:
     primera = tipo_de_hoja(paginas[0] or "")
     if primera == LISTA:
         titulos = [titulo_de_la_lista(texto or "") for texto in paginas if tipo_de_hoja(texto or "") == LISTA]
-        return titulo_de_las_hojas(titulos) or LISTA_DE_ALUMNOS
+        titulo = titulo_de_las_hojas(titulos) or LISTA_DE_ALUMNOS
+        # El documento de varios alumnos lleva al primero (el operador,
+        # 2026-12-02): «LISTA DE ALUMNOS - NOMBRE DEL PRIMERO».
+        primero = next(
+            (g.nombre for texto in paginas for g in graduados_de_la_lista(texto or "") if g.nombre and es_nombre_de_persona(g.nombre)),
+            None,
+        )
+        return f"{titulo} - {primero}" if primero else titulo
     if primera == CALIFICACIONES_DEL_ALUMNO:
         calificaciones = calificaciones_del_alumno(paginas)
         nombre = calificaciones.nombre if calificaciones else None
@@ -1788,6 +1830,8 @@ _ENLACES_DEL_NOMBRE = {"DE", "DEL", "LA", "LAS", "LOS", "Y"}
 _NO_ES_NOMBRE = {
     "ESTE", "QUIEN", "CON", "PARA", "POR", "EL", "SE", "QUE", "OTRAS", "OTROS", "HOY", "QUIENES",
     "PRESIDIO", "PRECEDIO", "CONSEJO", "FUE",
+    # «JOSE PEREZ ROA Representante de…», «… y estuvieron presentes» (UPD3859700, 2026-12-02).
+    "REPRESENTANTE", "ESTUVIERON", "PRESENTES", "CALIFICACION",
 }
 #: «Licenciada en Enfermería a: MARTHA PEÑALOZA DIAZ (hoy Sra. de Vela) y otras»:
 #: la graduada a quien se expide la constancia, nombrada tras los dos puntos.
@@ -1997,6 +2041,69 @@ def examen_del_libro(libro: str | None) -> str | None:
     return None
 
 
+#: El preparatorio dentro de la frase del acta, con su artículo delante: «en el
+#: 4º preparatorio de grado», «en el 3er examen preparatorio», «del primer
+#: preparatorio» (UPD3859683, actas de calificación de 1914; 2026-12-02).
+_PREPARATORIO_DE_LA_FRASE = re.compile(
+    r"\b(?:EN|DEL|AL|EL)\s+(?:EL\s+)?(?:0?(?P<cifra>[1-8])\s*(?:ER|O|A)?|(?P<ordinal>PRIMER|SEGUNDO|TERCER|CUARTO|QUINTO|SEXTO|SEPTIMO|OCTAVO)O?)"
+    # «en el 3er se amen preparatorio»: el «examen» mal leído en una o dos palabras.
+    r"\W{0,2}(?:[A-Z]{1,8}\s+){0,2}PREPARATORI"
+)
+
+
+#: Lo que la lista de «los alumnos A, B y C» arrastra y no es un alumno: «DECLARO»,
+#: «DISTRIBUYERONSE ENTRE LOS ALUMNOS», «LAS MATERIAS DE EXAMEN FUERON» (2026-12-02).
+_NO_ES_ALUMNO = frozenset({"DECLARO", "ENTRE", "DR", "DRES", "MATERIAS", "SIGUIENTES", "CUESTIONES", "ALUMNOS", "ALUMNAS"})
+_FORMA_DE_VERBO = re.compile(r"(?:ARON|ERON|IERON)(?:SE)?$|(?:ARSE|ERSE|IRSE)$")
+
+
+def es_alumno_de_la_lista(nombre: str | None) -> bool:
+    """Si lo que nombra la lista del acta puede ser un alumno: su apellido solo vale, nada del papel ni un verbo."""
+    from .nombres import CONECTORES, parece_palabra_de_nombre
+
+    palabras = [p for p in re.sub(r"[^A-Z ]", " ", _plano(nombre or "")).split() if p]
+    if not palabras or palabras[0] in CONECTORES:
+        return False
+    propias = [p for p in palabras if p not in CONECTORES and len(p) >= 2]
+    return bool(propias) and not any(
+        p in _NO_ES_ALUMNO or _FORMA_DE_VERBO.search(p) or es_palabra_del_papel(p) or not parece_palabra_de_nombre(p)
+        for p in propias
+    )
+
+
+#: Un renglón de la tabla de calificaciones: «Tomas R. Lara 5 cinco», «- Abel E. Pino».
+_RENGLON_DE_LA_TABLA = re.compile(r"^\W{0,3}(?P<nombre>[A-ZÁÉÍÓÚÑ][^\d\n]{3,60}?)\s*(?:\d|$)", re.MULTILINE)
+
+
+def nombre_completo_en_la_tabla(apellido: str, texto: str | None) -> str | None:
+    """El nombre entero del alumno que la frase nombra por su apellido, si la tabla de calificaciones lo trae.
+
+    «…presentados por los alumnos Lara, Pino, Vega…» y debajo «Tomas R.
+    Lara 5 cinco»: el primero es TOMAS R LARA (UPD3859683 pág. 36, 2026-12-02).
+    """
+    buscado = _plano(apellido).strip()
+    if not buscado or " " in buscado:
+        return None
+    for renglon in _RENGLON_DE_LA_TABLA.finditer(texto or ""):
+        # El renglón de la frase -- «Pérez Díaz, Mora y Solis.» -- no es
+        # de la tabla: lleva comas, o la palabra «alumnos».
+        if "," in renglon.group(0) or re.search(r"(?i)alumn", renglon.group(0)):
+            continue
+        palabras = re.sub(r"[^A-Z ]", " ", _plano(renglon.group("nombre"))).split()
+        if len(palabras) >= 2 and palabras[-1] == buscado and es_alumno_de_la_lista(" ".join(palabras)):
+            return " ".join(palabras)
+    return None
+
+
+def examen_de_la_frase(texto: str | None) -> str | None:
+    """Cuál preparatorio dice la frase del acta, «CUARTO EXAMEN PREPARATORIO DE GRADO»; ``None`` si no lo dice."""
+    hallado = _PREPARATORIO_DE_LA_FRASE.search(_plano(texto or ""))
+    if hallado is None:
+        return None
+    ordinal = hallado.group("ordinal") or _ORDINALES.get(hallado.group("cifra") or "")
+    return f"{ordinal} EXAMEN PREPARATORIO DE GRADO" if ordinal else None
+
+
 def examen_antiguo(texto: str) -> tuple[str | None, str | None]:
     """El nombre del examinado y lo que obtuvo, de un acta manuscrita de 1924-1946; ``(None, None)`` si no lo es.
 
@@ -2095,12 +2202,25 @@ _PALABRAS_DEL_PAPEL = frozenset({
     "MINISTERIO", "CONFIRIO", "PORTADOR", "PORTADORA", "OTORGA", "RESOLUCION", "CIRUGIA",
     # El pie del papel oficial: «Imprenta Nacional - Bogotá» (1980-1984 TOMO I pág. 24).
     "IMPRENTA", "NACIONAL",
+    # Lo impreso de la Forma F3-19 y de las actas de 1961-1975 que salía como
+    # nombre: «ESTUVIERON PRESENTES», «ELA CAFIFICACION LA CUAL FUE», «NOS
+    # CONTINUACION ENUMERAN» (UPD3859700, 2026-12-02).
+    "ESTUVIERON", "PRESENTES", "PRESIDIO", "ACTO", "CUAL", "FUE",
+    "CONTINUACION", "ENUMERAN", "REPRESENTANTE", "JURAMENTO", "RIGOR", "DECLARADA",
+    "ABIERTA", "LECTURA", "INFORME", "MIEMBROS", "NORMATIVO", "EXAMINADO", "SIGUIENTE", "RESULTADO",
+    # «…el alumno antes mencionado», «dicho alumno»: lo que sigue a la palabra
+    # alumno cuando no es su nombre (UPD3859700 págs. 46-48, 2026-12-02).
+    "ANTES", "MENCIONADO", "MENCIONADA", "CITADO", "CITADA", "DICHO", "DICHA", "REFERIDO", "REFERIDA",
 })
 #: JURADO, en cambio, es también un apellido -- «ALVARO JURADO OLIVO» --: el
 #: «Jurado Examinador» lo reconoce la frase del examen, no el nombre.
 #: Las palabras largas del membrete, para reconocerlas mal leídas o partidas:
 #: «Inversidad», «Bo- brinos», «Ja- cultad», «Obniología».
-_MEMBRETE = ("UNIVERSIDAD", "FACULTAD", "REPUBLICA", "DEPARTAMENTO", "ODONTOLOGIA", "DECANATO", "PARANINFO", "SECRETARIO")
+_MEMBRETE = (
+    "UNIVERSIDAD", "FACULTAD", "REPUBLICA", "DEPARTAMENTO", "ODONTOLOGIA", "DECANATO", "PARANINFO", "SECRETARIO",
+    # «CONTINUACON», «ESTUVIERAN»: lo impreso del acta mal leído (2026-12-02).
+    "CONTINUACION", "ESTUVIERON", "REPRESENTANTE",
+)  # fmt: skip
 #: Desde cuánto una palabra es una del membrete mal leída.
 PARECIDO_AL_MEMBRETE = 0.75
 #: Los trozos de una palabra del membrete partida al final del renglón, que
@@ -2288,7 +2408,11 @@ def _es_renglon_del_membrete(plano: str) -> bool:
 _EL_EXAMINADO_EN_EL_TEXTO = re.compile(
     r"\b(?:DEL\s+ALUMN[OA]|DE\s+LA\s+ALUMNA|AL\s+SENOR|A\s+LA\s+SENORITA|DEL\s+POSTULANTE|DEL\s+SR|DE\s+LA\s+SRTA"
     # Desde 1965: «… al alumno de esta Facultad Sr. Gabriel Pinedo Ramos».
-    r"|AL?\s+(?:LA\s+)?ALUMN[OA](?:\s+DE\s+ESTA\s+FACULTAD)?)\b\W{0,3}",
+    r"|AL?\s+(?:LA\s+)?ALUMN[OA](?:\s+DE\s+ESTA\s+FACULTAD)?"
+    # Al lado de la palabra alumno va casi siempre el alumno (el operador,
+    # 2026-12-02): también «el alumno N.», «por el alumno N.», y la palabra
+    # como la lee la IA en la letra de 1914, «alunno», «alumuo», «del Alumno:».
+    r"|(?:DEL?|AL?|EL|POR\s+EL|DE\s+LA|A\s+LA)\s+AL[UV][MN][NMU][OA])\b\W{0,3}",
     re.IGNORECASE,
 )
 #: La abreviatura en medio del nombre: «Luis Edo. Torrente», «José Ma. García».

@@ -104,6 +104,7 @@ from ..domain.acta_grado import (
     es_acta_abreviada,
     es_acta_colectiva,
     es_acta_de_examen,
+    es_alumno_de_la_lista,
     es_encabezado_con_fila,
     es_encabezado_de_lista,
     es_libro_de_actas_colectivas,
@@ -111,6 +112,7 @@ from ..domain.acta_grado import (
     es_un_titulo,
     especialidad_del_examen,
     estudiantes_declarados,
+    examen_de_la_frase,
     fecha_de_grado,
     fecha_fuera_del_orden,
     folio_del_texto,
@@ -124,6 +126,7 @@ from ..domain.acta_grado import (
     mejor_lectura,
     necesita_zoom,
     nombre_a_la_perfeccion,
+    nombre_completo_en_la_tabla,
     nombre_de_lo_que_no_es_un_graduado,
     numero_en_el_encabezado,
     numero_y_rango,
@@ -132,6 +135,7 @@ from ..domain.acta_grado import (
     orden_del_libro,
     ordinal_del_renglon,
     paginas_compartidas,
+    palabras_en_comun,
     puestos_de_la_lista,
     rango_reparado,
     renglones_en_bucle,
@@ -702,6 +706,75 @@ class SesionDeActa:
 _NO_VALE_EN_UNA_CARPETA = re.compile(r'[<>:"/\\|?*]+')
 
 
+def nombre_de_la_frase_del_acta(textos: Sequence[str]) -> str | None:
+    """El alumno que nombra la frase del acta -- «…del alumno N.», «…al Señor N.» -- en lo que se leyó de la hoja.
+
+    Lo más repetido entre las lecturas, y si empatan, el más largo. Sólo un
+    nombre de persona: nada del papel ni del formulario.
+    """
+    conocidas = nombres_conocidos()
+    votos: Counter[str] = Counter()
+    como: dict[str, str] = {}
+    for texto in textos:
+        if not texto:
+            continue
+        _arriba, del_texto = lecturas_del_nombre(texto, conocidas)
+        zona = zona_del_nombre(texto, conocidas=conocidas)
+        for candidato in (del_texto, " ".join(p for p in (zona or "").split() if len(p) >= 2) or None):
+            if candidato and es_nombre_de_persona(candidato, conocidas):
+                votos[clave(candidato)] += 1
+                como.setdefault(clave(candidato), candidato)
+                break
+    if not votos:
+        return None
+    # Si empatan, el que tiene más palabras de nombre conocidas: «JUAN PEREZ
+    # ROA» y no «ASNIE QA ISLAM CACA» (UPD3859700 pág. 2, 2026-12-02).
+    mejor = max(votos, key=lambda c: (votos[c], sum(p in conocidas for p in c.split()), len(c)))
+    return como[mejor]
+
+
+def es_nombre_con_iniciales(nombre: str | None) -> bool:
+    """Si es un nombre de persona contando sin sus iniciales sueltas: «JUAN B PEREZ ROA» lo es."""
+    return es_nombre_de_persona(" ".join(p for p in (nombre or "").split() if len(p.strip(".")) >= 2))
+
+
+def primer_alumno_del_pdf(fila: FilaDeActa) -> str | None:
+    """El primer alumno de un documento de varios, tal como lo escribe el papel; ``None`` si no se leyó ninguno.
+
+    Basta su apellido -- «por los alumnos Lara, Pino, Vega…» -- si es
+    una palabra de nombre y no del papel: es lo que el acta escribe.
+    """
+    from ..domain.acta_grado import es_palabra_del_papel
+    from ..domain.nombres import clave, parece_palabra_de_nombre
+
+    # Las filas que no son la primera dicen en ``folios_en`` quién es el primero:
+    # todas dan el mismo PDF.
+    nombre = _leido(fila.folios_en) or _leido(fila.nombre)
+    if not nombre or nombre == SIN_NOMBRARLOS:
+        return None
+    palabras = [p for p in re.sub(r"[^A-ZÑ ]", " ", clave(nombre)).split() if p]
+    propias = [p for p in palabras if len(p) >= 2]
+    if not propias or any(es_palabra_del_papel(p) for p in propias) or not all(parece_palabra_de_nombre(p) for p in propias):
+        return None
+    return " ".join(palabras)
+
+
+def tipo_del_documento_de_varios(fila: FilaDeActa) -> str:
+    """El tipo estandarizado del documento de varios alumnos: el examen que dice el acta, el del libro, o «ACTA DE GRADO».
+
+    El acta de calificación que no dice cuál preparatorio, en el libro de
+    exámenes preparatorios, es un «EXAMEN PREPARATORIO», como la de un solo
+    alumno (``examen_del_libro``, 2026-11-30).
+    """
+    from ..domain.acta_grado import examen_del_libro
+
+    titulo = _leido(fila.titulo)
+    if titulo and re.search(r"PREPARATORI|\bEXAMEN\b|SUPLETORI|HABILITACION|REVALIDACION", titulo):
+        return titulo
+    libro = re.split(r"[\\/]", str(fila.archivo or ""))[-1]
+    return examen_del_libro(libro) or ROTULO_DE_GRADO
+
+
 def nombre_de_la_sesion(fila: FilaDeActa) -> str:
     """«ACTA DE CONSEJO DE FACULTAD - EXTRAORDINARIA - 017 - 16-08-2012»: lo que dice su fila del FUID.
 
@@ -709,9 +782,15 @@ def nombre_de_la_sesion(fila: FilaDeActa) -> str:
     lo que se busca.
     """
     if fila.acta_colectiva:
-        # El acta colectiva lleva a todos sus graduados: su PDF se llama por el
-        # acta y su fecha, «ACTA DE GRADO 05408120 A 05408124 - 26-09-2008»
-        # (el operador, 2026-11-12).
+        # El documento de varios alumnos lleva su tipo y el PRIMER alumno: el
+        # operador, 2026-12-02, «le colocarás al nombre del PDF el consecutivo,
+        # tipo de archivo estandarizado y el nombre del primer estudiante»:
+        # «CUARTO PREPARATORIO - TOMAS R LARA», «ACTA DE GRADO - NOMBRE».
+        if primero := primer_alumno_del_pdf(fila):
+            anulada = f" {ANULADA}" if fila.acta_colectiva.rstrip().endswith(ANULADA) else ""
+            return _NO_VALE_EN_UNA_CARPETA.sub("-", f"{tipo_del_documento_de_varios(fila)} - {primero}{anulada}").strip(" .")
+        # Sin ningún alumno legible, el acta y su fecha, «ACTA DE GRADO
+        # 05408120 A 05408124 - 26-09-2008» (el operador, 2026-11-12).
         partes = [fila.acta_colectiva, *([fila.fecha] if fila.fecha != NO_APLICA else [])]
         if not re.search(r"\d", " ".join(str(parte) for parte in partes)):
             # Sin número ni fecha, «ACTA DE GRADO» a secas no la distingue: sus
@@ -1450,6 +1529,7 @@ class InventariarActa:
             self._nombres_manuscritos(source, lecturas)
             self._releer_los_nombres_dudosos(source, lecturas)
             _las_de_varios_alumnos(lecturas)
+            self._el_nombre_junto_a_alumno(lecturas)
             self._revisar_los_nombres(source, lecturas, paginas)
             self._el_nombre_obligatorio(source, lecturas)
             self._fechas_manuscritas(source, lecturas)
@@ -3150,6 +3230,53 @@ class InventariarActa:
             "motivo": f"la IA leyó «{en_el_renglon}» en el renglón del alumno; las lecturas de la hoja decían «{acta.nombre}»",
         }
 
+    def _el_nombre_junto_a_alumno(self, lecturas: list[_Lectura]) -> None:
+        """En el acta de un solo alumno, el nombre que va al lado de la palabra «alumno» manda sobre uno que no se le parece.
+
+        El operador, 2026-12-02: «al lado de la palabra alumno en las actas, la
+        mayoría de las veces siempre está el nombre del estudiante». La hoja 42
+        de UPD3859700 dice «…del Alumno Andres B. Lopez A.» y el voto se
+        quedaba con «FACUIFACI CIE MECLLCINA», el membrete leído arriba. Si el
+        nombre elegido no comparte ni una palabra con el de al lado de «alumno»,
+        se toma el de «alumno», y la fila va a la Revisión de nombres. Lo que la
+        IA o el operador ya confirmaron mirando el papel no se toca.
+        """
+        conocidas = nombres_conocidos()
+        for lectura in lecturas:
+            if (
+                lectura.acta.rotulo != ROTULO_DE_GRADO
+                or lectura.tramo.ceremonia
+                or lectura.colectiva
+                or lectura.varios_alumnos
+                or lectura.acta.constancia
+                or lectura.nombre_mirado
+                or not _es_de_un_solo_alumno(lectura)
+            ):
+                continue
+            # Sólo en la hoja donde empieza el acta: en el «ACTA DE GRADO
+            # COLECTIVO» de 1963 cada hoja nombra a otro alumno (UPD3859700 págs. 46-48).
+            junto = nombre_de_la_frase_del_acta(
+                [texto for texto, _peso in lectura.textos] + [self._textos_de_la_ia.get(lectura.tramo.desde, "")]
+            )
+            elegido = lectura.acta.nombre
+            if not junto or not elegido or palabras_en_comun(junto, elegido) > 0:
+                continue
+            # Sólo se cambia lo que no tiene ni un nombre ni un apellido conocido
+            # -- «FACUIFACI CIE MECLLCINA» --, por uno de «alumno» que sí lo tiene:
+            # «PEDRO RUIZ VELA», que eligió la IA, se queda; «ANTES
+            # MENCIONADO» nunca entra.
+            if any(palabra in conocidas for palabra in clave(elegido).split()) or not any(
+                palabra in conocidas for palabra in clave(junto).split()
+            ):
+                continue
+            lectura.razonado.append(
+                f"el nombre: al lado de «alumno» el acta dice «{junto}» y se había leído «{elegido}», que no se le "
+                "parece; se tomó el de «alumno»: revíselo en el papel"
+            )
+            lectura.acta = replace(lectura.acta, nombre=junto)
+            lectura.nombre_dudoso = True
+            lectura.lecturas_del_manuscrito = tuple(dict.fromkeys((*lectura.lecturas_del_manuscrito, junto, elegido)))
+
     def _el_nombre_obligatorio(self, source: PageSource, lecturas: list[_Lectura]) -> None:
         """El acta de un solo alumno lleva su nombre: si ninguna lectura lo trajo, se busca a propósito.
 
@@ -3184,7 +3311,7 @@ class InventariarActa:
             and not lectura.colectiva
             and not lectura.acta.constancia
             and not lectura.varios_alumnos
-            and not es_nombre_de_persona(lectura.acta.nombre)
+            and not es_nombre_con_iniciales(lectura.acta.nombre)
             and _es_de_un_solo_alumno(lectura)
         ]
         for lectura in sin_nombre:
@@ -3192,6 +3319,28 @@ class InventariarActa:
             acta = lectura.acta
             pagina = lectura.tramo.desde + (acta.pagina or 1) - 1
             nombre, respuesta = None, None
+            # Primero, gratis: la frase del acta en todo lo que ya se leyó de la
+            # hoja -- «…del Alumno Andres F. Lopez Mora. Presidió el
+            # acto…» -- aunque el voto se quedara con otra cosa (el operador,
+            # 2026-12-02: «no tomas el nombre del acta aun así existiendo»).
+            de_la_frase = nombre_de_la_frase_del_acta(
+                [texto for texto, _peso in lectura.textos] + [self._textos_de_la_ia.get(lectura.tramo.desde, "")]
+            )
+            if de_la_frase:
+                lectura.acta = replace(acta, nombre=de_la_frase)
+                lectura.nombre_obligatorio = de_la_frase
+                lectura.razonado.append(
+                    f"acta de un solo alumno: el nombre «{de_la_frase}» se tomó de la frase del acta («del alumno …»); "
+                    "revíselo en el papel"
+                )
+                lectura.revision_del_nombre = {
+                    "estado": ESTADO_DE_LA_FILA[A_REVISION],
+                    "pagina_de_la_ficha": pagina,
+                    "leido": acta.nombre or "",
+                    "lecturas": [de_la_frase],
+                    "motivo": "acta de un solo alumno: el nombre se tomó de la frase del acta",
+                }
+                continue
             if self._juez_del_nombre is not None:
                 franja = FRANJA_DEL_EXAMEN if acta.examen is not None else FRANJA_DEL_GRADUADO
                 imagen = self._franja_para_mirar(source, pagina, franja)
@@ -4559,6 +4708,19 @@ def _las_de_varios_alumnos(lecturas: list[_Lectura]) -> None:
         if lectura.acta.rotulo != ROTULO_DE_GRADO or lectura.tramo.ceremonia or lectura.colectiva:
             continue
         alumnos = next((hallados for texto, _peso in lectura.textos if (hallados := alumnos_de_varios(texto))), [])
+        # Sólo lo que puede ser un alumno -- ni «DECLARO» ni «LAS MATERIAS DE
+        # EXAMEN FUERON» --, y el apellido suelto con su nombre entero si la
+        # tabla de calificaciones lo trae: «LARA» es «TOMAS R LARA» (2026-12-02).
+        alumnos = [
+            next(
+                (entero for texto, _peso in lectura.textos if (entero := nombre_completo_en_la_tabla(alumno, texto))),
+                alumno,
+            )
+            for alumno in alumnos
+            if es_alumno_de_la_lista(alumno)
+        ]
+        if len(alumnos) < 2:
+            alumnos = []
         if not alumnos:
             if not any(habla_de_varios_alumnos(texto) for texto, _peso in lectura.textos):
                 continue
@@ -5586,11 +5748,19 @@ def _filas_de_la_colectiva(
     # número o su folio y el examen, «ACTA No. 2 - PRIMER PREPARATORIO - fecha»,
     # «ACTA FOLIO 12 - …», o «PRIMER PREPARATORIO - fecha» sin ninguno; nunca
     # «ACTA DE GRADO». Y cada fila, «NOMBRE DEL ALUMNO - PRIMER PREPARATORIO».
-    de_examen = acta.examen is not None and bool(lectura.varios_alumnos)
+    # El examen que dice la frase del acta de calificación -- «en el 4º
+    # preparatorio de grado» -- aunque el acta no se leyera como examen: es su
+    # tipo en el nombre del PDF (2026-12-02, UPD3859683 págs. 36 y 39).
+    de_la_frase = (
+        next((hallado for texto, _peso in lectura.textos if (hallado := examen_de_la_frase(texto))), None)
+        if lectura.varios_alumnos and not dice_cual_preparatorio(acta.titulo)
+        else None
+    )
+    de_examen = (acta.examen is not None or de_la_frase is not None) and bool(lectura.varios_alumnos)
     if de_examen:
         folio = lectura.folios.inicial if lectura.folios.inicial not in (None, 0) else None
         cabeza = f"ACTA No. {acta.numero}" if acta.numero else f"ACTA FOLIO {folio}" if folio else None
-        del_examen = especialidad_del_examen(acta.titulo)
+        del_examen = especialidad_del_examen(de_la_frase or acta.titulo)
         rotulo = " - ".join(parte for parte in (cabeza, del_examen) if parte) or (acta.encabezado or NO_APLICA)
     comunes: list[str] = []
     anulada = lectura.anulada and not lectura.sin_terminar

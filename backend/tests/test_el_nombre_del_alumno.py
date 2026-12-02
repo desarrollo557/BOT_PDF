@@ -180,7 +180,7 @@ class TestElActaDeVariosAlumnos:
         )
         assert [fila.nombre for fila in outcome.filas] == ["TOMAS LARA", "COSME VILLAR", "ABEL PINO", "DARIO VEGA"]
         assert {fila.titulo for fila in outcome.filas} == {"PRIMER PREPARATORIO"}
-        assert {nombre_de_la_sesion(fila) for fila in outcome.filas} == {"PRIMER PREPARATORIO - 20-06-1913"}
+        assert {nombre_de_la_sesion(fila) for fila in outcome.filas} == {"PRIMER PREPARATORIO - TOMAS LARA"}
         # Los folios del acta, en la fila del primero.
         assert [fila.folios_en for fila in outcome.filas] == ["", "TOMAS LARA", "TOMAS LARA", "TOMAS LARA"]
 
@@ -215,7 +215,8 @@ class TestElPdfDeUnSoloAlumnoLlevaSuNombre:
         assert fila.revision_del_nombre["estado"] == "duda"
         assert "acta de un solo alumno" in fila.revision_del_nombre["motivo"]
 
-    def test_el_de_varios_sigue_sin_nombre(self):
+    def test_el_de_varios_lleva_su_tipo_y_el_primer_alumno(self):
+        """El operador, 2026-12-02: «el consecutivo, tipo de archivo estandarizado y el nombre del primer estudiante»."""
         from test_acta_consejo import Fuente
 
         from resolutions.application.acta_consejo import (
@@ -227,8 +228,9 @@ class TestElPdfDeUnSoloAlumnoLlevaSuNombre:
         outcome = InventariarActa(perfil=GRADO).execute(
             Fuente([_DE_VARIOS]), document_name="UPD0000002 ACTAS DE EXAMENES PREPARATORIOS DE GRADO 1913-1928.pdf"
         )
-        # El PDF del acta de varios no lleva el nombre de ninguno: el examen y la fecha.
-        assert "TOMAS" not in nombre_de_la_sesion(outcome.filas[0])
+        assert nombre_de_la_sesion(outcome.filas[0]) == "PRIMER PREPARATORIO - TOMAS LARA"
+        # Y una fila del FUID por alumno, cada uno con su nombre.
+        assert [fila.nombre for fila in outcome.filas][:2] == ["TOMAS LARA", "COSME VILLAR"]
 
 
 class TestElNombreArribaYEnLaFrase:

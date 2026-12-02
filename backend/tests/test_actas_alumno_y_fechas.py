@@ -1,0 +1,170 @@
+"""El alumno al lado de la palabra «alumno», el documento de varios con su primer alumno y la fecha por su letra (2026-12-02).
+
+El operador revisó la carpeta 13 de Medicina:
+
+* UPD3859700 (Forma F3-19): «a los veintisiete (24) días del mes de Enero de
+  1961» -- el 7 a mano leído como 4 -- salía 24-01-1961; y un acta se llamaba
+  «ESTUVIERON PRESENTES», lo impreso del formulario.
+* UPD3859683 (1914-1915): «no tomas el nombre del acta aun así existiendo».
+  Las actas de calificación de varios alumnos salían «ACTA DE GRADO SIN NUMERO»;
+  el documento de varios lleva su tipo y el primer alumno.
+* «Al lado de la palabra alumno en las actas, la mayoría de las veces siempre
+  está el nombre del estudiante.»
+
+Los nombres son inventados.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+
+from resolutions.domain import fechas
+from resolutions.domain.acta_grado import (
+    POR_LA_FORMA,
+    POR_LAS_LETRAS,
+    _alumno_del_texto,
+    _encabezado_de_lo_cosido,
+    es_alumno_de_la_lista,
+    es_nombre_de_persona,
+    examen_antiguo,
+    examen_de_la_frase,
+    fecha_de_grado_y_como,
+    nombre_completo_en_la_tabla,
+)
+
+_F319 = (
+    "UNIVERSIDAD DE CARTAGENA\nFacultad de Medicina y Ciencias Naturales\n(Forma F3 - 19)\n"
+    "En la ciudad de Cartagena, a los veintisiete (24) días del mes de Enero de 1961 se constituyó en el Paraninfo "
+    "de la Universidad de Cartagena, el Jurado Examinador integrado por los Profesores Dres. Pedro Mora, Decano de "
+    "la Facultad quien la preside, Luis Rivas y el Dr. Ana Gil, Secretario de la Facultad y del Jurado, con el fin "
+    "de practicar el examen final de Grado del Alumno Andres F. Lopez Mora. Presidió el acto el señor Decano y "
+    "estuvieron presentes, el señor Presidente de Tesis Dr. Luis Rivas. Declarada abierta la Sesión por la "
+    "Presidencia, y estando presente el postulante, el Secretario dió lectura al informe. Concluido el examen el "
+    "Consejo Examinador se declaró en sesión secreta con el fin de acordar la calificación la cual fue de Cinco (5)."
+)
+
+_DE_1915 = (
+    "1.915\nEn la Ciudad de Cartagena a los cuatro\ndías del mes de Junio de 1.915, se cons-\ntituyó en el local "
+    "de la Policlínica el Jurado de examen, compues-\nto de los tres Dres Pedro Mora, Luis Rivas y Ana Gil, con el\n"
+    "fin de practicar el primer preparatorio\nde grado del alumno Tomas Lara R.\nEl Jurado fue presidido por el "
+    "Sr. Dr. Luis Rivas.\nDeclarado abierto el examen fueron distribuidas entre los alumnos, para su resolución "
+    "las siguientes cuestiones."
+)
+
+_DE_VARIOS_CON_TABLA = (
+    "Acta de Calificacion.\nEn la Ciudad de Cartagena a los cuatro dias del mes de Septiembre de 1914 se constituyo "
+    "el Jurado de examen compuesto de los Profesores Pedro Mora y Luis Rivas, con el fin de calificar los trabajos "
+    "presentados por los\nalumnos Lara, Pino, Vega y\nSolis en el 4º preparatorio de grado.\nEl resultado fue el "
+    "siguiente:\nAlumnos Calificaciones\nTomas R. Lara 5 cinco\nAbel Pino 5 cinco\nDario Vega 5 cinco\n"
+    "Ramon Solis 5 cinco\nHecho lo que antecede se dio lectura a las Calificaciones en presencia de los alumnos.\n"
+    "Para constancia firman."
+)
+
+
+class TestLaFechaPorSuLetra:
+    def test_la_letra_manda_sobre_la_cifra_que_no_coincide(self):
+        assert fecha_de_grado_y_como(_F319) == (date(1961, 1, 27), POR_LAS_LETRAS)
+        assert fecha_de_grado_y_como("a los veinte y siete (24) días del mes de Enero de 1961")[0] == date(1961, 1, 27)
+
+    def test_si_coinciden_o_no_hay_letra_es_la_de_siempre(self):
+        assert fecha_de_grado_y_como("a los trece (13) días del mes de Abril de 1961") == (date(1961, 4, 13), POR_LA_FORMA)
+        assert fecha_de_grado_y_como("a los (13) días del mes de Abril de 1961") == (date(1961, 4, 13), POR_LA_FORMA)
+
+    def test_las_demas_rutas_tambien(self):
+        assert "27 días del mes de Enero" in fechas._todas_las_formas("a los veintisiete (24) días del mes de Enero de 1961")
+        assert "7 de octubre" in fechas._todas_las_formas("el día siete (7) de octubre de 1950")
+
+    def test_el_anio_con_el_punto_de_los_miles_y_el_dia_en_letras(self):
+        assert fecha_de_grado_y_como(_DE_1915)[0] == date(1915, 6, 4)
+
+
+class TestElAlumnoAlLadoDeAlumno:
+    def test_el_examen_de_1915_es_un_examen_de_un_alumno(self):
+        nombre, titulo = examen_antiguo(_DE_1915)
+        assert nombre == "TOMAS LARA" and titulo == "PRIMER EXAMEN PREPARATORIO DE GRADO"
+
+    def test_lo_impreso_del_formulario_no_es_un_nombre(self):
+        for leido in ("ESTUVIERON PRESENTES", "YA ESTUVIERON PRESENTES", "NOS CONTINUACION ENUMERAN",
+                      "ELA CAFIFICACION LA CUAL FUE", "ANTES MENCIONADO"):
+            assert not es_nombre_de_persona(leido), leido
+        assert es_nombre_de_persona("ANDRES LOPEZ MORA")
+
+    def test_el_nombre_tras_el_alumno_y_no_lo_que_sigue(self):
+        assert _alumno_del_texto(_F319) == "ANDRES LOPEZ MORA"
+        assert _alumno_del_texto("… presentados por el alumno Tomas Lara, en el primer preparatorio") == "TOMAS LARA"
+        assert _alumno_del_texto("… fue examinado el alumno antes mencionado en las materias") is None
+
+    def test_el_f3_19_lleva_su_alumno_y_su_fecha(self):
+        from test_acta_consejo import Fuente
+
+        from resolutions.application.acta_consejo import GRADO, InventariarActa
+
+        outcome = InventariarActa(perfil=GRADO).execute(
+            Fuente([_F319]), document_name="UPD0000004 ACTAS DE GRADO 1961-1975.pdf"
+        )
+        (fila,) = outcome.filas
+        assert "LOPEZ" in fila.nombre and "ESTUVIERON" not in fila.nombre
+        assert fila.fecha == "27-01-1961"
+
+    def test_la_frase_del_acta_y_el_desempate_por_los_nombres_conocidos(self):
+        from resolutions.application.acta_consejo import nombre_de_la_frase_del_acta
+
+        assert nombre_de_la_frase_del_acta(["… examen final de Grado del Alumno Miguel B. Lopez A. Presidió el acto"]) == (
+            "MIGUEL LOPEZ"
+        )
+        empate = ["del Alumno Juan Lopez Mora Presidió el acto", "del Alumno Asnie Qa Islam Cacu Presidió el acto"]
+        assert nombre_de_la_frase_del_acta(empate) == "JUAN LOPEZ MORA"
+
+
+class TestElDocumentoDeVarios:
+    def test_el_preparatorio_de_la_frase(self):
+        assert examen_de_la_frase("…en el 4º preparatorio de grado.") == "CUARTO EXAMEN PREPARATORIO DE GRADO"
+        assert examen_de_la_frase("…en el 3er se amen preparatorio de grado") == "TERCER EXAMEN PREPARATORIO DE GRADO"
+        assert examen_de_la_frase("…el Jurado de examen compuesto de los Profesores") is None
+
+    def test_lo_que_no_es_un_alumno_de_la_lista(self):
+        for basura in ("DECLARO", "LAS MATERIAS DE EXAMEN FUERON", "DISTRIBUYERONSE ENTRE LOS ALUMNOS",
+                       "PRESIDIO EL DR PEDRO MORA"):
+            assert not es_alumno_de_la_lista(basura), basura
+        assert es_alumno_de_la_lista("LARA") and es_alumno_de_la_lista("ELEUTERIO DE LA CRUZ")
+
+    def test_el_apellido_suelto_con_su_nombre_de_la_tabla(self):
+        assert nombre_completo_en_la_tabla("LARA", _DE_VARIOS_CON_TABLA) == "TOMAS R LARA"
+        # El renglón de la frase, con sus comas, no es de la tabla.
+        assert nombre_completo_en_la_tabla("SOLIS", "alumnos Lara, Pino, Vega y\nPerez Diaz, Mora y Solis en el") is None
+
+    def test_su_pdf_lleva_el_tipo_y_el_primer_alumno(self):
+        from test_acta_consejo import Fuente
+
+        from resolutions.application.acta_consejo import (
+            GRADO,
+            InventariarActa,
+            nombre_de_la_sesion,
+        )
+
+        outcome = InventariarActa(perfil=GRADO).execute(
+            Fuente([_DE_VARIOS_CON_TABLA]), document_name="UPD0000005 ACTAS DE EXAMENES PREPARATORIOS DE GRADO 1913-1928.pdf"
+        )
+        assert [fila.nombre for fila in outcome.filas] == ["TOMAS LARA", "ABEL PINO", "DARIO VEGA", "RAMON SOLIS"]
+        assert {nombre_de_la_sesion(fila) for fila in outcome.filas} == {"CUARTO PREPARATORIO - TOMAS LARA"}
+
+    def test_el_tipo_sin_examen_es_el_del_libro(self):
+        from resolutions.application.acta_consejo import (
+            FilaDeActa,
+            tipo_del_documento_de_varios,
+        )
+
+        base = {"folio_inicial": 1, "folio_final": 1, "folios": 1, "resumen": "N/A", "tipo": "ACTA DE GRADO",
+                "pagina_inicial": 1, "pagina_final": 1, "acta": "N/A", "fecha": "N/A"}
+        del_libro = FilaDeActa(archivo="UPD0000005 ACTAS DE EXAMENES PREPARATORIOS DE GRADO 1913-1928.pdf", **base)
+        assert tipo_del_documento_de_varios(del_libro) == "EXAMEN PREPARATORIO"
+        assert tipo_del_documento_de_varios(FilaDeActa(archivo="UPD0000006 ACTAS DE GRADO 1961-1975.pdf", **base)) == (
+            "ACTA DE GRADO"
+        )
+
+    def test_la_lista_de_alumnos_lleva_al_primero(self):
+        lista = (
+            "LISTA DE ALUMNOS QUE TERMINARON ESTUDIOS EN 1962\n1. Andres Lopez Mora\n2. Pedro Ruiz Vela\n3. Ana Gil Soto\n"
+            "4. Luis Rivas Paz\n5. Abel Pino Rua\n6. Dario Vega Sol\n7. Tomas Lara Rey\n8. Ines Mora Cano\n9. Rosa Diaz Leal\n"
+        )
+        assert _encabezado_de_lo_cosido([lista]).endswith(" - ANDRES LOPEZ MORA")

@@ -302,7 +302,19 @@ def _anio_en_letra(hallazgo: re.Match[str]) -> str:
 
 
 #: «siete (7) de octubre», «veintiuno (21) días»: el día en letra con la cifra al lado.
-_DIA_CON_CIFRA = re.compile(rf"\b{_PALABRA_DE_NUMERO}(?:\s+y\s+\w+)?\s*\(\s*(\d{{1,2}})\s*\)", re.IGNORECASE)
+_DIA_CON_CIFRA = re.compile(
+    rf"\b(?P<letra>{_PALABRA_DE_NUMERO}(?:\s+y\s+\w+)?)\s*\(\s*(?P<cifra>\d{{1,2}})\s*\)", re.IGNORECASE
+)
+
+
+def _dia_con_cifra(hallazgo: re.Match[str]) -> str:
+    """El día de «veintisiete (24)»: el de la letra si se lee entera, porque la cifra a mano se lee mal más a menudo.
+
+    «a los veintisiete (24) días del mes de Enero de 1961» (UPD3859700,
+    2026-12-02): el 7 a mano leído como 4. La palabra entera casi nunca.
+    """
+    numero = _numero(hallazgo.group("letra"))
+    return str(numero) if numero is not None and 1 <= numero <= 31 else hallazgo.group("cifra")
 #: «siete de octubre», «primero de mayo», «treinta y uno de diciembre»: sólo letra.
 _DIA_EN_LETRA = re.compile(
     rf"\b({_PALABRA_DE_NUMERO}(?:\s+y\s+{_PALABRA_DE_NUMERO})?)(\s+(?:d[ií]as?\s+del\s+mes\s+)?de\s+(?:{_MES})\b)",
@@ -353,7 +365,7 @@ def _todas_las_formas(plano: str) -> str:
     plano = _O_POR_CERO.sub("0", plano)
     plano = _DIA_BARRA_MES.sub(r"\1 de \2 de \3", plano)
     plano = _ANIO_EN_LETRA.sub(_anio_en_letra, plano)
-    plano = _DIA_CON_CIFRA.sub(r"\1", plano)
+    plano = _DIA_CON_CIFRA.sub(_dia_con_cifra, plano)
     plano = _DIA_EN_LETRA.sub(_dia_en_letra, plano)
     plano = _ISO_CON_ROTULO.sub(r"\1\4/\3/\2", plano)
     plano = _CON_PUNTOS.sub(r"\1/\2/\3", plano)

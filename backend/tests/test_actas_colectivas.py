@@ -395,10 +395,11 @@ class TestElInventario:
         assert len(lector.leidas) == 3
         # Cada acta acaba en la hoja donde empieza la siguiente: esas van en las dos.
         assert [(s.desde, s.hasta) for s in outcome.sesiones] == [(1, 2), (2, 3), (3, 4), (5, 6)]
+        # El PDF del acta de varios: su tipo y el primer graduado (el operador, 2026-12-02).
         assert [s.nombre for s in outcome.sesiones[:3]] == [
-            "ACTA DE GRADO No. 01 - 14-07-2006",
-            "ACTA DE GRADO No. 02 - 14-07-2006",
-            "ACTA DE GRADO 05408120 A 05408124 - 26-09-2008",
+            "ACTA DE GRADO - KAROLAY ACEVEDO JIMENEZ",
+            "ACTA DE GRADO - JUAN CARLOS BECERRA SALINAS",
+            "ACTA DE GRADO - CASTILLO CASTILLA FREDDY",
         ]
         assert all(s.literal for s in outcome.sesiones)
         del_rango = [f for f in outcome.filas if f.sesion == 3]
@@ -452,7 +453,7 @@ class TestElInventario:
         assert not any(f.asunto.startswith("ACTA DE GRADO") for f in del_rango)
         assert del_rango[0].folios >= 1 and del_rango[0].folios_siar == 2
         assert all(f.folios == 0 and f.folios_siar == 0 for f in del_rango[1:])
-        assert all("03_ACTA DE GRADO 05408120 A 05408124 - 26-09-2008.pdf" in f.notas for f in del_rango)
+        assert all("03_ACTA DE GRADO - CASTILLO CASTILLA FREDDY.pdf" in f.notas for f in del_rango)
 
     def test_el_individual_del_libro_ya_se_llama_como_su_asunto(self):
         outcome, _ia = _inventariar(lector=LectorDeColectivas())
@@ -510,10 +511,13 @@ class TestElInventario:
         assert fila.asunto == "ACTA DE GRADO NO. 05 ANULADA - 12-12-2003 - ENFERMERA (O)"
         assert fila.consecutivo_inicial == "05"
 
-    def test_el_nombre_del_pdf_lleva_la_fecha_revisada(self):
+    def test_el_nombre_del_pdf_lleva_su_tipo_y_el_primer_graduado(self):
+        """El operador, 2026-12-02: el documento de varios, «tipo de archivo estandarizado y el primer estudiante»."""
         outcome, _ia = _inventariar(lector=LectorDeColectivas())
         primera = next(f for f in outcome.filas if f.sesion == 3)
-        assert nombre_de_la_sesion(primera) == "ACTA DE GRADO 05408120 A 05408124 - 26-09-2008"
+        assert nombre_de_la_sesion(primera) == "ACTA DE GRADO - CASTILLO CASTILLA FREDDY"
+        # Todas sus filas dan el mismo PDF.
+        assert {nombre_de_la_sesion(f) for f in outcome.filas if f.sesion == 3} == {nombre_de_la_sesion(primera)}
 
 
 class TestLaRevision:
