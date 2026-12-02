@@ -174,6 +174,12 @@ class TestElCtc:
         assert codificar("Áb", CLASES) == [1, 2]
         assert codificar("AZ", CLASES) is None
 
+    def test_codificar_descompone_la_tilde_si_el_modelo_la_tiene_aparte(self):
+        # El modelo de PP-OCRv6 escribe los acentos descompuestos (NFD): la letra y la tilde aparte.
+        con_tilde = {**CLASES, "́": 5}
+        assert codificar("Á", con_tilde) == [1, 5]
+        assert codificar("Á", CLASES) == [1]
+
 
 # -- el canal ruidoso ---------------------------------------------------------------------------------
 

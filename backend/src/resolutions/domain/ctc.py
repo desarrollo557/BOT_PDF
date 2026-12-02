@@ -135,12 +135,21 @@ def _sin_tilde(letra: str) -> str:
 
 
 def codificar(texto: str, alfabeto: Mapping[str, int]) -> list[int] | None:
-    """El texto en las clases del modelo; una letra que el modelo no tiene se prueba sin tilde y en la otra caja.
+    """El texto en las clases del modelo; una letra que el modelo no tiene se prueba descompuesta, sin tilde y en la otra caja.
+
+    PP-OCRv6 escribe los acentos descompuestos (NFD): la letra y la tilde
+    aparte (U+0301, U+0303). «José» se codifica J-o-s-e-´, como lo ve el
+    modelo; antes se puntuaba «Jose» y la imagen, que sí tiene la tilde, la
+    castigaba (medido el 2026-12-02).
 
     ``None`` si alguna no se puede escribir: esa candidata no se puede verificar.
     """
     etiquetas: list[int] = []
     for letra in texto:
+        descompuesta = unicodedata.normalize("NFD", letra)
+        if letra not in alfabeto and len(descompuesta) > 1 and all(c in alfabeto for c in descompuesta):
+            etiquetas += [alfabeto[c] for c in descompuesta]
+            continue
         for variante in (
             letra,
             _sin_tilde(letra),
