@@ -820,10 +820,16 @@ class Taller:
         """
         if self.modo_certeza() == "apagada" or not self._con_ia():
             return None
+        from ...application import modelos_en_uso
         from ...application.motor_de_lectura import MotorDeLectura
         from ...domain.indice_probabilistico import PesosDelIndice
         from ...domain.modelos_base import RegresionLogistica
 
+        # El que el bot reentrenó solo y adoptó porque midió mejor (2026-12-02);
+        # si no, el que viene con el bot.
+        adoptado = modelos_en_uso.activo("palabra")
+        if adoptado is not None and isinstance(adoptado.modelo, RegresionLogistica):
+            return MotorDeLectura(pesos=PesosDelIndice(modelo=adoptado.modelo))
         datos = _modelo_de_palabra(self.settings.get("modelos_dir"))
         pesos = PesosDelIndice(modelo=RegresionLogistica.de_dict(datos["modelo"])) if datos else None
         return MotorDeLectura(pesos=pesos)

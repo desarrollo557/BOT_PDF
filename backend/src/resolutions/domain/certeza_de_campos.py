@@ -156,6 +156,10 @@ class DecisionDeCampo:
     cita: str
     renglon: int | None
     motivo: str
+    #: Los sitios de la hoja del dato, cada uno con sus formas y los rasgos con
+    #: que se pesaron: lo que vuelve como ejemplo para reentrenar el modelo de
+    #: palabra cuando se sabe el valor bueno (2026-12-02).
+    palabras: tuple[tuple[tuple[str, Mapping[str, float]], ...], ...] = ()
 
     def como_dict(self) -> dict:
         return {
@@ -171,6 +175,15 @@ class DecisionDeCampo:
             "cita": self.cita,
             "renglon": self.renglon,
             "motivo": self.motivo,
+            **(
+                {
+                    "palabras": [
+                        [{"forma": forma, "rasgos": dict(rasgos)} for forma, rasgos in sitio] for sitio in self.palabras
+                    ]
+                }
+                if self.palabras
+                else {}
+            ),
         }
 
 
@@ -183,6 +196,10 @@ class CalibracionDeCampos:
     )
     platt: Mapping[str, Platt] = field(default_factory=dict)
     umbral: Mapping[str, float] = field(default_factory=dict)
+    #: Los datos en que el bot ya decide solo: su error medido sobre lo que
+    #: confirmó el operador quedó, por su cota de Wilson, bajo el objetivo
+    #: (``aprendizaje_automatico``, 2026-12-02). Fuera de aquí, sólo sombra.
+    autonomos: tuple[str, ...] = ()
 
     def fiable(self, familia: str, campo: Campo) -> float:
         return (self.fiabilidad.get(familia) or {}).get(str(campo), FIABILIDAD_DE_OTRA)
@@ -195,6 +212,7 @@ class CalibracionDeCampos:
             "fiabilidad": {f: dict(v) for f, v in self.fiabilidad.items()},
             "platt": {c: p.como_dict() for c, p in self.platt.items()},
             "umbral": dict(self.umbral),
+            "autonomos": list(self.autonomos),
         }
 
     @classmethod
@@ -210,6 +228,7 @@ class CalibracionDeCampos:
                 str(c): Platt.de_dict(p) for c, p in (datos.get("platt") or {}).items()
             },
             umbral={str(c): float(v) for c, v in (datos.get("umbral") or {}).items()},
+            autonomos=tuple(str(c) for c in datos.get("autonomos") or ()),
         )
 
 

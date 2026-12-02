@@ -27,11 +27,12 @@ from resolutions.application.entrenador import ADOPTADO, Entrenador  # noqa: E40
 
 
 class TestLaPantalla:
-    def test_ensena_los_cuatro_modelos_y_lo_que_se_dice(self, client):
+    def test_ensena_los_modelos_y_lo_que_se_dice(self, client):
         salud = client.get("/api/health").json()
         assert salud["api_revision"] >= 30 and "aprendizaje" in salud["features"]
         cuerpo = client.get("/api/aprendizaje").json()
-        assert [m["nombre"] for m in cuerpo["modelos"]] == ["formato", "nombres", "series", "costuras"]
+        # Los cuatro de 2026-11-28 y los dos de la lectura probabilística (2026-12-02).
+        assert [m["nombre"] for m in cuerpo["modelos"]] == ["formato", "nombres", "series", "costuras", "palabra", "certeza"]
         assert all(m["activo"] is None and m["historial"] == [] for m in cuerpo["modelos"])
         assert "pocas etiquetas de oro" in cuerpo["aviso"]
         assert cuerpo["reglas"]["minimo_de_casos"] == 30

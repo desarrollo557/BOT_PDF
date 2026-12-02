@@ -23,6 +23,10 @@ sobre lo confirmado cuando lo hay. La pantalla «Aprendizaje» lo dice tal cual:
 el margen mejora a medida que hay datos.
 
 Quién entrena, con qué tope y qué se adopta es de ``application/entrenador.py``.
+
+Desde el 2026-12-02 son seis: la lectura probabilística suma **«palabra»** (la
+probabilidad de cada palabra del manuscrito) y **«certeza»** (la de cada dato,
+y en cuáles el bot ya decide solo). Ver más abajo.
 """
 
 from __future__ import annotations
@@ -660,6 +664,193 @@ def medir_series(modelo: object | None, casos: list) -> Medicion:
     )
 
 
+# -- la lectura probabilística: el modelo de palabra y la certeza de cada dato (2026-12-02) -------------------
+#
+# El operador: «necesito que el bot tenga la autonomía y la habilidad de
+# entrenarse, en lo que decide, con seguridad dentro de todas las
+# probabilidades». Los dos aprenden de lo que el bot decide y de lo que el
+# operador confirma, y los frenos son los de siempre y uno más:
+#
+# * lo que el bot confirmó con muchísima seguridad entra a practicar, débil, y
+#   **nunca a medir**: la prueba es sólo de oro (la semilla y la Revisión);
+# * un modelo nuevo se adopta sólo si mejora con margen sobre libros apartados
+#   (``decidir_la_adopcion``) y retrocede solo si cae en vivo;
+# * la métrica es la **cobertura segura**: cuánto se confirma *si* el error
+#   entre lo confirmado queda, por su cota de Wilson, bajo el objetivo; si no,
+#   vale 0. Confirmar mucho y equivocarse no puede ganar nunca.
+
+#: La palabra: desde qué probabilidad se da por segura y con qué error máximo.
+UMBRAL_DE_LA_PALABRA = 0.8
+OBJETIVO_DE_LA_PALABRA = 0.02
+#: Con cuántos datos confirmados y medidos de un campo, como mínimo, se le
+#: puede dar la autonomía (además de que su cota de Wilson quede bajo el objetivo).
+MINIMO_PARA_LA_AUTONOMIA = 30
+
+
+def armar_palabra(fuentes: FuentesParaAprender, comprobar: Comprobar) -> Datos:
+    """La semilla de oro, lo que el operador miró (oro) y lo que el bot confirmó seguro (débil), por libro."""
+    from .motor_de_lectura import semilla_de_palabra
+
+    propios = getattr(fuentes, "ejemplos_de_palabra", lambda: [])()
+    casos: list[Ejemplo] = []
+    for dato in [*semilla_de_palabra(), *propios]:
+        if not isinstance(dato, Mapping) or not isinstance(dato.get("rasgos"), Mapping):
+            continue
+        sitio = str(dato.get("sitio") or "")
+        casos.append(
+            Ejemplo(
+                rasgos={str(k): float(v) for k, v in dato["rasgos"].items()},
+                etiqueta="1" if dato.get("etiqueta") else "0",
+                peso=float(dato.get("peso") if dato.get("peso") is not None else 1.0),
+                libro=str(dato.get("libro") or sitio.split("-", 1)[0] or "") or None,
+                oro=bool(dato.get("oro", True)),
+                extra={"sitio": sitio, "fecha": str(dato.get("fecha") or "")},
+            )
+        )
+        if len(casos) % 5000 == 0:
+            comprobar()
+    practica, prueba = partir_por_libro(casos, lambda caso: caso.libro)
+    oro = sum(1 for caso in casos if caso.oro)
+    return Datos(
+        practica=practica,
+        prueba=[caso for caso in prueba if caso.oro],
+        oro=oro,
+        debiles=len(casos) - oro,
+        resumen={"ejemplos": len(casos), "de_la_revision": sum(1 for d in propios if d.get("oro"))},
+    )
+
+
+def entrenar_palabra(practica: list, comprobar: Comprobar):
+    from ..domain.modelos_base import RegresionLogistica
+
+    return RegresionLogistica.entrenar(practica, epocas=30, tasa=0.3, comprobar=comprobar)
+
+
+def _cobertura_segura(seguros: list[bool], total: int, objetivo: float) -> tuple[float, int, float]:
+    from ..domain.calibracion import wilson_superior
+
+    errores = sum(1 for ok in seguros if not ok)
+    cota = wilson_superior(errores, len(seguros)) if seguros else 1.0
+    cobertura = len(seguros) / total if total else 0.0
+    return (cobertura if seguros and cota <= objetivo else 0.0), errores, cota
+
+
+def medir_palabra(modelo: object | None, casos: list) -> Medicion:
+    """La cobertura segura por sitio: la parte de sitios cuya mejor forma pasa de 0,8 sin pasarse del error."""
+    from ..domain.indice_probabilistico import PesosDelIndice
+    from ..domain.modelos_base import RegresionLogistica
+    from .motor_de_lectura import modelo_de_partida
+
+    pesos = PesosDelIndice(modelo=modelo if isinstance(modelo, RegresionLogistica) else modelo_de_partida())
+    por_sitio: dict[str, list[tuple[float, bool]]] = {}
+    for caso in casos:
+        por_sitio.setdefault(str(caso.extra.get("sitio")), []).append(
+            (pesos.probabilidad(caso.rasgos), caso.etiqueta == "1")
+        )
+    mejores: list[tuple[float, bool]] = []
+    for lista in por_sitio.values():
+        razones = [p / max(1e-9, 1.0 - p) for p, _ in lista]
+        k = max(range(len(lista)), key=razones.__getitem__)
+        mejores.append((razones[k] / (1.0 + sum(razones)), lista[k][1]))
+    seguros = [ok for p, ok in mejores if p >= UMBRAL_DE_LA_PALABRA]
+    metrica, errores, cota = _cobertura_segura(seguros, len(mejores), OBJETIVO_DE_LA_PALABRA)
+    acierto, _ = exactitud(ok for _, ok in mejores)
+    return Medicion(
+        metrica,
+        len(mejores),
+        {
+            "acierto_de_la_mejor": round(acierto, 4),
+            "seguros": len(seguros),
+            "errores_entre_los_seguros": errores,
+            "cota_de_wilson": round(cota, 4),
+        },
+    )
+
+
+def armar_certeza(fuentes: FuentesParaAprender, comprobar: Comprobar) -> Datos:
+    """La probabilidad que el bot dio a cada dato que el operador miró, y si acertó: todo de oro."""
+    certezas = getattr(fuentes, "certezas", lambda: [])()
+    casos = [
+        Ejemplo(
+            rasgos={"probabilidad": float(c.get("probabilidad") or 0.0)},
+            etiqueta="1" if c.get("acierto") else "0",
+            libro=str(c.get("libro") or "") or None,
+            oro=True,
+            extra={
+                "campo": str(c.get("campo") or ""),
+                "estado": str(c.get("estado") or ""),
+                "control": bool(c.get("control")),
+                "fecha": str(c.get("fecha") or ""),
+            },
+        )
+        for c in certezas
+        if isinstance(c, Mapping) and c.get("campo") and c.get("probabilidad") is not None
+    ]
+    practica, prueba = partir_por_libro(casos, lambda caso: caso.libro)
+    return Datos(
+        practica=practica,
+        prueba=prueba,
+        oro=len(casos),
+        debiles=0,
+        resumen={"datos_medidos": len(casos), "de_control": sum(1 for c in casos if c.extra.get("control"))},
+    )
+
+
+def entrenar_certeza(practica: list, comprobar: Comprobar):
+    """El Platt y el umbral de cada dato, y los datos que ganan la autonomía."""
+    from ..domain.calibracion import Platt, logit, umbral_para
+    from ..domain.certeza_de_campos import CalibracionDeCampos
+    from .certeza import OBJETIVO_DE_ERROR
+
+    por_campo: dict[str, list] = {}
+    for caso in practica:
+        por_campo.setdefault(str(caso.extra.get("campo")), []).append(caso)
+    platt, umbral, autonomos = {}, {}, []
+    for campo, lista in por_campo.items():
+        comprobar()
+        aciertos = [caso.etiqueta == "1" for caso in lista]
+        if len(lista) < MINIMO_PARA_LA_AUTONOMIA:
+            continue
+        ajuste = Platt.ajustar([logit(caso.rasgos["probabilidad"]) for caso in lista], aciertos)
+        platt[campo] = ajuste
+        calibradas = [ajuste.probabilidad(logit(caso.rasgos["probabilidad"])) for caso in lista]
+        tau = umbral_para(calibradas, aciertos, OBJETIVO_DE_ERROR, minimo_de_casos=MINIMO_PARA_LA_AUTONOMIA)
+        if tau is not None:
+            umbral[campo] = tau
+            autonomos.append(campo)
+    return CalibracionDeCampos(platt=platt, umbral=umbral, autonomos=tuple(sorted(autonomos)))
+
+
+def medir_certeza(modelo: object | None, casos: list) -> Medicion:
+    """La cobertura segura de los datos: cuántos se confirman sin que su error pase del objetivo.
+
+    La línea base es lo que el bot confirma hoy (su estado al decidir).
+    """
+    from ..domain.calibracion import logit
+    from ..domain.certeza_de_campos import CalibracionDeCampos
+    from .certeza import OBJETIVO_DE_ERROR
+
+    confirmados: list[bool] = []
+    for caso in casos:
+        campo = str(caso.extra.get("campo"))
+        if isinstance(modelo, CalibracionDeCampos):
+            ajuste = modelo.platt.get(campo)
+            if ajuste is None or campo not in modelo.umbral:
+                continue
+            p = ajuste.probabilidad(logit(caso.rasgos["probabilidad"]))
+            confirmado = p >= modelo.umbral[campo]
+        else:
+            confirmado = caso.extra.get("estado") == "confirmado"
+        if confirmado:
+            confirmados.append(caso.etiqueta == "1")
+    metrica, errores, cota = _cobertura_segura(confirmados, len(casos), OBJETIVO_DE_ERROR)
+    return Medicion(
+        metrica,
+        len(casos),
+        {"confirmados": len(confirmados), "errores": errores, "cota_de_wilson": round(cota, 4)},
+    )
+
+
 # -- los cuatro ---------------------------------------------------------------------------------------------
 
 
@@ -715,7 +906,41 @@ ESPECIFICACIONES: tuple[Especificacion, ...] = (
         de_dict=ModeloDeCosturas.de_dict,
         fecha_de=_fecha_del_caso,
     ),
+    Especificacion(
+        nombre="palabra",
+        titulo="La probabilidad de cada palabra del manuscrito",
+        metrica="cobertura segura: sitios con P ≥ 0,8 sin pasar del 2 % de error (cota de Wilson)",
+        armar=armar_palabra,
+        entrenar=entrenar_palabra,
+        medir=medir_palabra,
+        como_dict=lambda m: m.como_dict(),
+        de_dict=lambda d: _de_dict_palabra(d),
+        fecha_de=_fecha_del_caso,
+    ),
+    Especificacion(
+        nombre="certeza",
+        titulo="La certeza de cada dato y su autonomía",
+        metrica="cobertura segura: datos confirmados sin pasar del 1 % de error (cota de Wilson)",
+        armar=armar_certeza,
+        entrenar=entrenar_certeza,
+        medir=medir_certeza,
+        como_dict=lambda m: m.como_dict(),
+        de_dict=lambda d: _de_dict_certeza(d),
+        fecha_de=_fecha_del_caso,
+    ),
 )
+
+
+def _de_dict_palabra(datos: Mapping):
+    from ..domain.modelos_base import RegresionLogistica
+
+    return RegresionLogistica.de_dict(datos)
+
+
+def _de_dict_certeza(datos: Mapping):
+    from ..domain.certeza_de_campos import CalibracionDeCampos
+
+    return CalibracionDeCampos.de_dict(datos)
 
 POR_NOMBRE = {especificacion.nombre: especificacion for especificacion in ESPECIFICACIONES}
 

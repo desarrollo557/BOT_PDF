@@ -22,9 +22,11 @@ haya: nunca se inventa una familia que no leyó.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Protocol
 
 from ..domain.consenso_de_lectores import (
@@ -36,12 +38,47 @@ from ..domain.consenso_de_lectores import (
 )
 from ..domain.indice_probabilistico import IndiceDeHoja, PesosDelIndice, indexar
 from ..domain.marcas_de_duda import leer_marcas
+from ..domain.modelos_base import RegresionLogistica
 from .ports import OcrResult
 
 logger = logging.getLogger(__name__)
 
 #: El nombre con que el HTR entra en el índice.
 LECTOR_HTR = "kraken-ppocr"
+
+#: Lo que viene con el bot (2026-12-02): el modelo de palabra de partida y la
+#: semilla de oro con que se entrenó -- los rasgos y la etiqueta de cada forma
+#: de las 32 hojas con verdad de la carpeta 13, sin texto ni nombres --.
+ASSETS = Path(__file__).resolve().parents[1] / "assets"
+MODELO_DE_PARTIDA = ASSETS / "modelo_de_palabra.json"
+SEMILLA_DE_PALABRA = ASSETS / "ejemplos_de_palabra.jsonl"
+
+
+def modelo_de_partida() -> RegresionLogistica | None:
+    """El modelo de palabra que viene con el bot, o ``None`` si no está."""
+    try:
+        datos = json.loads(MODELO_DE_PARTIDA.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    modelo = datos.get("modelo") if isinstance(datos, dict) else None
+    return RegresionLogistica.de_dict(modelo) if isinstance(modelo, dict) else None
+
+
+def semilla_de_palabra() -> list[dict]:
+    """Los ejemplos de oro con que se entrenó el modelo de partida."""
+    salida: list[dict] = []
+    try:
+        renglones = SEMILLA_DE_PALABRA.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return salida
+    for renglon in renglones:
+        try:
+            dato = json.loads(renglon)
+        except ValueError:
+            continue
+        if isinstance(dato, dict) and isinstance(dato.get("rasgos"), dict):
+            salida.append({**dato, "oro": True, "peso": 1.0})
+    return salida
 
 
 class HojaDelHtr(Protocol):

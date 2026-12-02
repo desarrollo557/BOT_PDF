@@ -94,6 +94,9 @@ class Hipotesis:
     alternativa: bool = False
     #: Lo que la imagen apoya esta forma frente a las otras del sitio (CTC), si se midió.
     ctc: float | None = None
+    #: Los rasgos con que se pesó: con ellos vuelve como ejemplo para reentrenar
+    #: el modelo de palabra cuando se sabe si estaba bien (2026-12-02).
+    rasgos: Mapping[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,6 +141,8 @@ class Ubicacion:
     familias: tuple[str, ...]
     renglon: int
     cita: str
+    #: Los sitios de la hoja donde está cada palabra del dato, en su orden.
+    sitios: tuple[Posicion, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,6 +244,7 @@ class IndiceDeHoja:
             familias=tuple(sorted(familias or ())),
             renglon=primero.renglon,
             cita=renglon.strip() if ultimo.renglon == primero.renglon else self.base[primero.inicio : ultimo.fin],
+            sitios=tuple(sitios),
         )
 
     def como_dict(self) -> dict:
@@ -453,6 +459,7 @@ def indexar(
 
         del_ctc = (ctc or {}).get(i, {})
         crudas = []
+        rasgos_de: dict[str, dict[str, float]] = {}
         for forma_plana, (
             forma,
             confianzas,
@@ -461,18 +468,18 @@ def indexar(
             alternativa,
         ) in votos.items():
             familias = tuple(sorted(confianzas))
-            p = pesos.probabilidad(
-                rasgos(
-                    familias=familias,
-                    clase=clase,
-                    familias_de_la_hoja=familias_de_la_hoja,
-                    confianzas={f: c for f, c in confianzas.items() if c is not None},
-                    marcada=marcada,
-                    en_el_lexico=forma_plana in lexico,
-                    alternativa=alternativa,
-                    ctc=del_ctc.get(forma_plana),
-                )
+            suyos = rasgos(
+                familias=familias,
+                clase=clase,
+                familias_de_la_hoja=familias_de_la_hoja,
+                confianzas={f: c for f, c in confianzas.items() if c is not None},
+                marcada=marcada,
+                en_el_lexico=forma_plana in lexico,
+                alternativa=alternativa,
+                ctc=del_ctc.get(forma_plana),
             )
+            rasgos_de[forma] = suyos
+            p = pesos.probabilidad(suyos)
             crudas.append(
                 (
                     forma,
@@ -487,7 +494,7 @@ def indexar(
         hipotesis = sorted(
             (
                 Hipotesis(
-                    forma=f, p=p, familias=fam, lectores=lec, alternativa=alt, ctc=c
+                    forma=f, p=p, familias=fam, lectores=lec, alternativa=alt, ctc=c, rasgos=rasgos_de.get(f, {})
                 )
                 for (f, _, fam, lec, alt, c), p in zip(crudas, repartidas, strict=True)
             ),

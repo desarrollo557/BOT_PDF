@@ -154,6 +154,8 @@ from ..domain.acta_grado import (
     SIN_DECIR as EXAMEN_SIN_DECIR,
 )
 from ..domain.aprendizaje import libro_de
+from ..domain.certeza_de_campos import Campo
+from ..domain.certeza_de_campos import mismo_valor as mismo_valor_del_dato
 from ..domain.doble_lectura import decidir_con_la_ia
 from ..domain.fechas import fechas_de
 from ..domain.formulario import recuadro_tras, texto_del_formulario
@@ -207,7 +209,13 @@ from ..domain.razonamiento import (
 )
 from ..domain.resolution_code import ResolutionCode
 from ..domain.serie_del_legajo import rango_de_anios_del_nombre
-from .certeza import certeza_del_acta
+from .certeza import (
+    CONTROL_POR_DOCUMENTO,
+    certeza_del_acta,
+    es_de_control,
+    modo_del_campo,
+    muestras_seguras,
+)
 from .certeza import como_dict as certeza_como_dict
 from .control import (
     ESPERA_ENTRE_CONSULTAS,
@@ -1439,7 +1447,7 @@ class InventariarActa:
             # con el orden del libro se relee ampliado (2026-11-28).
             self._fechas_fuera_del_orden(source, lecturas, document_name)
             # La lectura probabilística (2026-12-02): el porcentaje de cada dato.
-            self._certeza_de_los_datos(lecturas)
+            self._certeza_de_los_datos(lecturas, document_name)
             self._report(
                 ProgressEvent(
                     stage=Stage.IDENTIFYING,
@@ -3418,14 +3426,29 @@ class InventariarActa:
                 logger.warning("no se pudo armar el índice de la hoja %s", numero, exc_info=True)
         return resultado
 
-    def _certeza_de_los_datos(self, lecturas: list[_Lectura]) -> None:
+    def _certeza_de_los_datos(self, lecturas: list[_Lectura], document_name: str = "") -> None:
         """Cada dato del acta manuscrita con su porcentaje, su estado y sus alternativas (2026-12-02).
 
         En sombra sólo se calcula y se escribe en la fila: ningún nombre,
-        fecha ni PDF cambia. El acta de varios alumnos queda para después.
+        fecha ni PDF cambia. Un dato cuya autonomía certificó el entrenador
+        (``modo_del_campo``) decide solo (``_con_la_certeza``). Además:
+
+        * la **muestra de control** -- una parte pequeña de lo confirmado, fija
+          para cada dato -- va igual a la Revisión: lo que el operador diga de
+          ella mide el error real del bot sin sesgo;
+        * lo confirmado con muchísima seguridad queda como ejemplo débil para
+          que el modelo de palabra aprenda (``muestras_seguras``).
+
+        El acta de varios alumnos queda para después.
         """
         if not self._indices or self._modo_certeza == "apagada":
             return
+        from . import modelos_en_uso
+
+        adoptada = modelos_en_uso.activo("certeza")
+        calibracion = getattr(adoptada, "modelo", None)
+        libro = libro_de(document_name) or document_name or None
+        de_control = 0
         for lectura in lecturas:
             if lectura.colectiva or lectura.anulada:
                 continue
@@ -3442,12 +3465,27 @@ class InventariarActa:
                     fecha_casa_con_el_libro=False
                     if any(FECHA_FUERA_DEL_ORDEN in nota for nota in lectura.razonado)
                     else None,
+                    calibracion=calibracion,
                 )
             except Exception:  # noqa: BLE001 - la certeza es un extra: sin ella el acta sigue igual
                 logger.warning("no se pudo calcular la certeza del acta %s", acta.numero, exc_info=True)
                 continue
-            if decisiones:
-                lectura.certeza = certeza_como_dict(decisiones, modo=self._modo_certeza)
+            if not decisiones:
+                continue
+            sitio = f"{document_name}:{lectura.tramo.desde}"
+            certeza = certeza_como_dict(decisiones, modo=self._modo_certeza)
+            for campo, dato in certeza["campos"].items():
+                dato["modo"] = modo_del_campo(self._modo_certeza, campo, calibracion)
+                if (
+                    dato.get("estado") == "confirmado"
+                    and de_control < CONTROL_POR_DOCUMENTO
+                    and es_de_control(f"{sitio}:{campo}")
+                ):
+                    dato["control"] = True
+                    de_control += 1
+            lectura.certeza = certeza
+            for muestra in muestras_seguras(decisiones, libro=libro, fecha=date.today().isoformat(), sitio=sitio):
+                modelos_en_uso.anotar("palabra", muestra)
 
     def _releer_los_bucles(self, source: PageSource, leidas: dict[int, str]) -> None:
         """La hoja que la IA leyó en bucle, releída en dos mitades con más zoom.
@@ -5199,8 +5237,30 @@ def _fila_de_calificaciones(lectura: _Lectura, *, archivo: str, carpeta: str, il
 
 
 def _con_la_certeza(fila: FilaDeActa, lectura: _Lectura) -> FilaDeActa:
-    """La fila con la certeza de los datos de su acta, si se calculó (2026-12-02)."""
-    return replace(fila, certeza=lectura.certeza) if lectura.certeza else fila
+    """La fila con la certeza de los datos de su acta, si se calculó (2026-12-02).
+
+    Si el nombre ya decide solo -- el operador puso la certeza «activa» o el
+    entrenador certificó su autonomía --: confirmado, nombra su PDF y no espera
+    a la Revisión; sin confirmar, va a la Revisión con su porcentaje. El de la
+    muestra de control queda como estaba: lo mira el operador igual.
+    """
+    if not lectura.certeza:
+        return fila
+    fila = replace(fila, certeza=lectura.certeza)
+    nombre = (lectura.certeza.get("campos") or {}).get("nombre")
+    if not isinstance(nombre, dict) or nombre.get("modo") != "activa" or nombre.get("control") or not fila.nombre:
+        return fila
+    revision = dict(fila.revision_del_nombre or {})
+    if nombre.get("estado") == "confirmado" and mismo_valor_del_dato(Campo.NOMBRE, nombre.get("valor"), fila.nombre):
+        revision.update(estado="confirmado", motivo=f"lo decidió el bot: {nombre.get('motivo')}")
+        return replace(fila, nombre_seguro=True, revision_del_nombre=revision)
+    if nombre.get("estado") in ("revision", "segunda mirada"):
+        revision.update(
+            estado="duda",
+            motivo=f"seguridad {round(100 * float(nombre.get('probabilidad') or 0))} %: {nombre.get('motivo')}",
+        )
+        return replace(fila, revision_del_nombre=revision)
+    return fila
 
 
 def _fila_de_grado(

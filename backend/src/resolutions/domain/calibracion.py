@@ -84,6 +84,11 @@ class Platt:
         alto = (positivos + 1.0) / (positivos + 2.0)
         bajo = 1.0 / (negativos + 2.0)
         objetivo = [alto if ok else bajo for ok in aciertos]
+        if max(puntuaciones) - min(puntuaciones) < 1e-9:
+            # Todas con la misma puntuación: la pendiente no se puede saber; sólo
+            # se ajusta el desplazamiento, para que dé la tasa de acierto suavizada.
+            media = sum(t * wi for t, wi in zip(objetivo, w, strict=True)) / (sum(w) or 1.0)
+            return cls(a=1.0, b=logit(media) - puntuaciones[0], casos=n)
         a, b = 1.0, logit((positivos + 1.0) / (positivos + negativos + 2.0))
         for _ in range(vueltas):
             ga = gb = haa = hab = hbb = 0.0

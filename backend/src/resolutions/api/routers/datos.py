@@ -326,7 +326,26 @@ def datos_por_revisar(report: dict, padron: IndiceDelPadron | None = None) -> li
             # Una fila del FUID ya hecho (diplomas, matrículas): sólo su nombre.
             continue
         compartida = por_pagina.get(fila.get("pagina_inicial"), 0) > 1
-        for campo, motivos in _dudas_de_la_fila(fila, compartida, cola, hallazgos).items():
+        dudas = _dudas_de_la_fila(fila, compartida, cola, hallazgos)
+        for campo, motivos in _dudas_de_la_certeza(fila, ya=bool(por_mirar(fila))).items():
+            if campo == NOMBRE:
+                datos.append({
+                    "n": n,
+                    "campo": NOMBRE,
+                    "pagina": fila.get("pagina_inicial"),
+                    "leido": fila.get("nombre"),
+                    "lecturas": [],
+                    "ia": None,
+                    "candidatos": [],
+                    "motivo": "; ".join(motivos),
+                    "archivo": archivo,
+                    **_seguridad(fila, NOMBRE),
+                })
+            else:
+                dudas[campo] = [*dudas.get(campo, []), *motivos]
+        for campo in _confirmados_por_el_bot(fila):
+            dudas.pop(campo, None)
+        for campo, motivos in dudas.items():
             revisada = (fila.get("revision_de_los_datos") or {}).get(campo) or {}
             leido = valor_en_la_fila(fila, campo)
             candidatos: list[str] = []
@@ -350,6 +369,49 @@ def datos_por_revisar(report: dict, padron: IndiceDelPadron | None = None) -> li
             })
     datos += _res_por_revisar(report)
     return datos
+
+
+def _campos_de_la_certeza(fila: dict) -> dict:
+    campos = (fila.get("certeza") or {}).get("campos") if isinstance(fila.get("certeza"), dict) else None
+    return campos if isinstance(campos, dict) else {}
+
+
+def _dudas_de_la_certeza(fila: dict, *, ya: bool) -> dict[str, list[str]]:
+    """Lo que la lectura probabilística manda a la Revisión (2026-12-02).
+
+    * **La muestra de control**: un dato que el bot dio por seguro va igual a
+      la Revisión; lo que diga el operador mide su error real.
+    * **Lo que decide solo y no confirmó**: el dato cuya autonomía certificó el
+      entrenador (o con la certeza «activa») y que quedó en duda.
+
+    ``ya``: el nombre ya está en la Revisión por su propia regla.
+    """
+    salida: dict[str, list[str]] = {}
+    for campo, dato in _campos_de_la_certeza(fila).items():
+        if not isinstance(dato, dict) or (campo == NOMBRE and ya):
+            continue
+        porcentaje = round(100 * float(dato.get("probabilidad") or 0))
+        if dato.get("control"):
+            salida.setdefault(campo, []).append(
+                f"Muestra de control: el bot lo dio por seguro ({porcentaje} %). "
+                "Confírmelo o corríjalo: así mide su propio error"
+            )
+        elif dato.get("modo") == "activa" and dato.get("estado") in ("revision", "segunda mirada") and campo != NOMBRE:
+            salida.setdefault(campo, []).append(f"Seguridad {porcentaje} %: {dato.get('motivo') or 'sin confirmar'}")
+    return salida
+
+
+def _confirmados_por_el_bot(fila: dict) -> list[str]:
+    """Los datos que el bot decide solo y confirmó: ya no esperan a la Revisión (salvo la muestra de control)."""
+    return [
+        campo
+        for campo, dato in _campos_de_la_certeza(fila).items()
+        if isinstance(dato, dict)
+        and dato.get("modo") == "activa"
+        and dato.get("estado") == "confirmado"
+        and not dato.get("control")
+        and campo != NOMBRE
+    ]
 
 
 def _seguridad(fila: dict, campo: str) -> dict:
@@ -632,8 +694,12 @@ async def aplicar_el_dato(
     # Lo que se leyó, antes de cambiarlo: es lo que enseña.
     antes = _lo_leido(fila, campo)
     imagen = await asyncio.to_thread(_recorte_o_nada, ctx, job, n, campo)
+    # La certeza que el bot dio a este dato, antes de cambiar la fila: lo que
+    # el operador diga ahora la mide y enseña (2026-12-02).
+    certeza_antes = dict(fila.get("certeza") or {}) if isinstance(fila.get("certeza"), dict) else None
 
     hecho = await _aplicar_en_la_fila(ctx, job, fila, del_fuid, n, campo, viejo, nuevo, estado, confirmacion)
+    await asyncio.to_thread(_aprender_de_la_revision, ctx, job, certeza_antes, n, campo, nuevo)
 
     await _anotar_la_verdad(
         ctx,
@@ -702,6 +768,34 @@ def _habilidad_de(report: dict) -> str | None:
 
     tipo = str(report.get("tipo") or "")
     return HABILIDAD_DEL_INFORME.get(tipo) or tipo_del_informe(report) or tipo or None
+
+
+def _aprender_de_la_revision(ctx, job, certeza: dict | None, n: int, campo: str, nuevo: str) -> None:
+    """Lo que el operador dijo de un dato, como ejemplo para el bot (2026-12-02). Nunca tumba la corrección.
+
+    * La probabilidad que el bot le había dado y si acertó: así se mide si su
+      porcentaje se cumple y se decide en qué datos decide solo.
+    * Sus palabras, con el valor bueno: ejemplos de oro para el modelo de palabra.
+    """
+    almacen = getattr(ctx, "muestras", None)
+    decision = ((certeza or {}).get("campos") or {}).get(campo)
+    if almacen is None or not isinstance(decision, dict):
+        return
+    try:
+        from ...application.certeza import ejemplo_de_certeza, ejemplos_de_palabra
+
+        fecha = datetime.now(UTC).isoformat(timespec="seconds")
+        libro = libro_de(job.filename) or job.filename
+        ejemplo = ejemplo_de_certeza(campo, decision, nuevo, libro=libro, fecha=fecha)
+        if ejemplo is not None and hasattr(almacen, "anotar_certezas"):
+            almacen.anotar_certezas([{**ejemplo, "trabajo": job.id}])
+        palabras = ejemplos_de_palabra(
+            decision, nuevo, oro=True, peso=1.0, libro=libro, fecha=fecha, sitio=f"{job.id}:{n}:{campo}"
+        )
+        if palabras and hasattr(almacen, "anotar_palabras"):
+            almacen.anotar_palabras([{**palabra, "trabajo": job.id} for palabra in palabras])
+    except Exception:  # noqa: BLE001 - la corrección del operador ya se hizo
+        logger.warning("no se pudo anotar lo que enseña el dato %s de %s", campo, job.filename, exc_info=True)
 
 
 async def _anotar_la_verdad(ctx, verdad: Verdad, recorte: bytes | None) -> None:

@@ -77,6 +77,14 @@ class FuentesEnDisco:
     def muestras_de_costuras(self) -> list[dict]:
         return self._muestras.costuras() if self._muestras is not None else []
 
+    def ejemplos_de_palabra(self) -> list[dict]:
+        """Los ejemplos del modelo de palabra: los de oro de la Revisión y los débiles de lo seguro (2026-12-02)."""
+        return self._muestras.palabras() if self._muestras is not None else []
+
+    def certezas(self) -> list[dict]:
+        """La probabilidad que el bot dio a cada dato que el operador miró, y si acertó (2026-12-02)."""
+        return self._muestras.certezas() if self._muestras is not None else []
+
     def filas_del_inventario(self) -> list[dict]:
         if self._inventario is None or not self._inventario.exists():
             return []

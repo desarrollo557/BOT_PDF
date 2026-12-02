@@ -11,6 +11,13 @@ aprendizaje automático, cada trabajo terminado sin fallo deja aquí:
   principio y lo que quedó al final;
 * **corridas**: si la auditoría de cierre de cada corrida quedó dentro del
   margen. Las costuras de una corrida así son etiquetas débiles buenas.
+* **palabras** (2026-12-02, la lectura probabilística): cada forma de un sitio
+  de la hoja con los rasgos con que se pesó y si era la buena. De oro, lo que
+  el operador confirmó o corrigió en la Revisión; débiles, lo que el bot
+  confirmó con muchísima seguridad.
+* **certezas**: la probabilidad que el bot dio a un dato y si acertó, según el
+  operador -- con la muestra de control --. Con esto se mide si su porcentaje
+  se cumple y se decide qué datos decide solo.
 
 Un SQLite, ``<data>/muestras_para_aprender.sqlite3``. Como el padrón y la
 memoria de lecturas, **sólo se añade** y **nunca tumba a quien anota**: lo que
@@ -65,6 +72,29 @@ CREATE TABLE IF NOT EXISTS costuras (
     rasgos TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS costuras_por_corrida ON costuras (corrida);
+CREATE TABLE IF NOT EXISTS palabras (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    fecha TEXT NOT NULL DEFAULT '',
+    corrida TEXT,
+    trabajo TEXT,
+    libro TEXT,
+    sitio TEXT,
+    rasgos TEXT NOT NULL DEFAULT '{}',
+    etiqueta INTEGER NOT NULL,
+    oro INTEGER NOT NULL DEFAULT 0,
+    peso REAL NOT NULL DEFAULT 1.0
+);
+CREATE TABLE IF NOT EXISTS certezas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    fecha TEXT NOT NULL DEFAULT '',
+    trabajo TEXT,
+    libro TEXT,
+    campo TEXT NOT NULL,
+    probabilidad REAL NOT NULL,
+    estado TEXT,
+    acierto INTEGER NOT NULL,
+    control INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS corridas (
     corrida TEXT PRIMARY KEY,
     buena INTEGER NOT NULL,
@@ -78,6 +108,10 @@ _COSTURAS = (
     "fecha", "corrida", "trabajo", "libro", "habilidad", "izquierda", "derecha", "inicial", "final",
     "fuera_del_margen", "decidido_por", "del_operador", "rasgos",
 )
+
+
+_PALABRAS = ("fecha", "corrida", "trabajo", "libro", "sitio", "rasgos", "etiqueta", "oro", "peso")
+_CERTEZAS = ("fecha", "trabajo", "libro", "campo", "probabilidad", "estado", "acierto", "control")
 
 
 class MuestrasParaAprender:
@@ -144,6 +178,50 @@ class MuestrasParaAprender:
             ),
         )
 
+    def anotar_palabras(self, filas: Iterable[dict]) -> int:
+        return self._insertar(
+            "palabras",
+            _PALABRAS,
+            (
+                {
+                    **f,
+                    "fecha": f.get("fecha") or "",
+                    "rasgos": json.dumps(f.get("rasgos") or {}, ensure_ascii=False, sort_keys=True),
+                    "etiqueta": int(bool(f.get("etiqueta"))),
+                    "oro": int(bool(f.get("oro"))),
+                    "peso": float(f.get("peso") if f.get("peso") is not None else 1.0),
+                }
+                for f in filas
+            ),
+        )
+
+    def anotar_certezas(self, filas: Iterable[dict]) -> int:
+        return self._insertar(
+            "certezas",
+            _CERTEZAS,
+            (
+                {**f, "fecha": f.get("fecha") or "", "acierto": int(bool(f.get("acierto"))), "control": int(bool(f.get("control")))}
+                for f in filas
+            ),
+        )
+
+    def palabras(self) -> list[dict]:
+        filas = self._filas(f"SELECT {', '.join(_PALABRAS)} FROM palabras ORDER BY id", _PALABRAS)
+        for fila in filas:
+            try:
+                fila["rasgos"] = json.loads(fila.get("rasgos") or "{}")
+            except ValueError:
+                fila["rasgos"] = {}
+            fila["oro"] = bool(fila["oro"])
+        return filas
+
+    def certezas(self) -> list[dict]:
+        filas = self._filas(f"SELECT {', '.join(_CERTEZAS)} FROM certezas ORDER BY id", _CERTEZAS)
+        for fila in filas:
+            fila["acierto"] = bool(fila["acierto"])
+            fila["control"] = bool(fila["control"])
+        return filas
+
     def marcar_corrida(self, corrida: str, *, buena: bool, etapa: str | None = None, fecha: str = "") -> None:
         """Si la auditoría de cierre de la corrida quedó dentro del margen."""
         try:
@@ -198,7 +276,7 @@ class MuestrasParaAprender:
 
     def cuantas(self) -> dict[str, int]:
         salida = {}
-        for tabla in ("formato", "costuras", "corridas"):
+        for tabla in ("formato", "costuras", "corridas", "palabras", "certezas"):
             filas = self._filas(f"SELECT COUNT(*) FROM {tabla}", ("n",))
             salida[tabla] = int(filas[0]["n"]) if filas else 0
         return salida

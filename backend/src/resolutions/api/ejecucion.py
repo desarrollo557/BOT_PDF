@@ -143,6 +143,12 @@ def _guardar_lo_que_aprende(ctx: Contexto, job: Job, muestras: object) -> None:
         almacen.anotar_costuras(
             {**comun, **costura} for costura in muestras.get("costura") or [] if isinstance(costura, dict)
         )
+        # Lo que el bot confirmó con muchísima seguridad: ejemplos débiles para
+        # su modelo de palabra (la lectura probabilística, 2026-12-02).
+        if hasattr(almacen, "anotar_palabras"):
+            almacen.anotar_palabras(
+                {**comun, **palabra} for palabra in muestras.get("palabra") or [] if isinstance(palabra, dict)
+            )
     except Exception:  # noqa: BLE001 - el trabajo ya terminó bien
         logger.warning("no se pudieron guardar las muestras para aprender de %s", job.filename, exc_info=True)
 
