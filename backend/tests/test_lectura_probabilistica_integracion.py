@@ -236,6 +236,17 @@ class TestLaHabilidadEnSombra:
         assert [nombre_de_la_sesion(f) for f in sin.filas] == [nombre_de_la_sesion(f) for f in con.filas]
         assert all(f.certeza is None for f in sin.filas)
 
+    def test_el_informe_lleva_los_parametros_de_cada_hoja(self):
+        informe = InventariarActa(
+            perfil=GRADO,
+            relector_de_pago=_IaConFamilias(self.TEXTOS, self.PALEOGRAFO),
+            motor_de_lectura=MotorDeLectura(pesos=_pesos()),
+            modo_certeza="sombra",
+        ).execute(_Libro(4), document_name="LIBRO 1953.pdf").as_dict()
+        primera = informe["parametros_de_las_hojas"]["1"]
+        assert any(p["parametro"] == "nombre" and "Teodoro Quintana" in p["valor"] for p in primera)
+        assert all({"probabilidad", "cita", "familias"} <= set(p) for p in primera)
+
     def test_cada_dato_lleva_su_porcentaje(self):
         primera, segunda = self._inventariar(True).filas
         assert primera.certeza["modo"] == "sombra"

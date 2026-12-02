@@ -569,6 +569,9 @@ class ActaOutcome:
     #: Lo que la pantalla tiene que avisar del libro entero: el manuscrito que
     #: necesita «OCR + IA» (2026-11-27).
     avisos: list[str] = field(default_factory=list)
+    #: Los parámetros que anuncia cada hoja manuscrita con sus rótulos, con su
+    #: probabilidad y su cita, por página (la lectura probabilística, 2026-12-02).
+    parametros_de_las_hojas: dict[int, list[dict]] = field(default_factory=dict)
 
     @property
     def fila(self) -> FilaDeActa:
@@ -638,6 +641,11 @@ class ActaOutcome:
             # auditoría de cierre y para retomar (2026-11-13).
             "paginas_compartidas": list(self.paginas_compartidas),
             "cruces_por_el_folio": list(self.cruces_por_el_folio),
+            **(
+                {"parametros_de_las_hojas": {str(k): v for k, v in sorted(self.parametros_de_las_hojas.items())}}
+                if self.parametros_de_las_hojas
+                else {}
+            ),
         }
 
 
@@ -1256,6 +1264,7 @@ class InventariarActa:
         self._modo_certeza = modo_certeza
         self._indices: dict = {}
         self._lecturas_por_familia: dict = {}
+        self._parametros: dict = {}
         self._juez_del_nombre = juez_del_nombre
         self._padron = padron
         self._nombres_revisados: dict = {}
@@ -1292,6 +1301,7 @@ class InventariarActa:
         self._textos_de_la_ia: dict[int, str] = {}
         self._indices = {}
         self._lecturas_por_familia = {}
+        self._parametros = {}
         if self._relector_de_pago is not None and self._es_manuscrito(source):
             # Un libro escrito a mano -- los exámenes de grado de 1924-1946 (20.
             # ACTAS DE GRADO 3362) --: ni la capa ni Tesseract leen la letra, y
@@ -1585,6 +1595,7 @@ class InventariarActa:
             paginas_compartidas=compartidas,
             cruces_por_el_folio=_cruces_por_el_folio(lecturas),
             nombres_revisados=dict(self._nombres_revisados),
+            parametros_de_las_hojas=dict(self._parametros),
         )
 
     def _libro_entero(
@@ -3422,6 +3433,8 @@ class InventariarActa:
                 leida = self._motor_de_lectura.leer(imagen, resultado)
                 self._indices[numero] = leida.indice
                 self._lecturas_por_familia[numero] = leida.lecturas
+                if leida.parametros:
+                    self._parametros[numero] = [hallado.como_dict() for hallado in leida.parametros]
             except Exception:  # noqa: BLE001 - el índice es un extra: sin él la hoja sigue igual
                 logger.warning("no se pudo armar el índice de la hoja %s", numero, exc_info=True)
         return resultado

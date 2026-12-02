@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from ..domain.buscador_de_parametros import ParametroHallado, buscar_parametros
 from ..domain.consenso_de_lectores import (
     FAMILIA_HTR,
     Lectura,
@@ -108,6 +109,10 @@ class LecturaProbabilistica:
     #: Por sitio, lo que la imagen apoya cada forma (CTC), si se verificó.
     ctc: Mapping[int, Mapping[str, float]] = field(default_factory=dict)
     htr: HojaDelHtr | None = None
+    #: Los parámetros que la hoja anuncia con sus rótulos -- nombre, cédula,
+    #: fecha, número, folio, radicado… --, sin importar el tipo de documento
+    #: (``domain.buscador_de_parametros``, 2026-12-02).
+    parametros: tuple[ParametroHallado, ...] = ()
 
 
 def verificar_contra_la_imagen(
@@ -174,6 +179,11 @@ class MotorDeLectura:
                 logger.warning("no se pudo verificar la hoja contra la imagen", exc_info=True)
             if ctc:
                 indice = indexar(lecturas, pesos=self._pesos, lexico=self._lexico, alternativas=alternativas, ctc=ctc)
+        try:
+            parametros = tuple(buscar_parametros(indice))
+        except Exception:  # noqa: BLE001 - buscar parámetros es un extra: sin ellos queda el índice
+            logger.warning("no se pudieron buscar los parámetros de la hoja", exc_info=True)
+            parametros = ()
         return LecturaProbabilistica(
             indice=indice,
             texto=indice.texto_mas_probable(),
@@ -181,4 +191,5 @@ class MotorDeLectura:
             hoja=resultado.hoja,
             ctc=ctc,
             htr=htr,
+            parametros=parametros,
         )

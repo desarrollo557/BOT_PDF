@@ -552,3 +552,46 @@ class TestElLectorDeLaHoja:
             nombres=["Teodoro Quintana"],
         )
         assert "1913 a 1928" in contexto and "SOLO si lo ves" in contexto
+
+
+# -- el buscador de parámetros, sin importar el tipo de documento -------------------------------------------
+
+
+def _buscar(texto: str, otro: str | None = None):
+    from resolutions.domain.buscador_de_parametros import buscar_parametros
+
+    return {(str(h.parametro), h.valor): h for h in buscar_parametros(indexar([_ocr(texto), _vision(otro or texto)]))}
+
+
+class TestElBuscadorDeParametros:
+    def test_el_nombre_tras_su_rotulo(self):
+        hallados = _buscar("se practicó el examen del alumno Teodoro Quintana Berrío ante el jurado")
+        assert ("nombre", "Teodoro Quintana Berrío") in hallados
+
+    def test_el_nombre_para_en_la_coma_y_en_el_cargo(self):
+        hallados = _buscar("Nómbrase al Dr. Anselmo Berrocal, Catedrático Externo, y al Señor Rufino Pájaro Practicante")
+        assert ("nombre", "Anselmo Berrocal") in hallados
+        assert ("nombre", "Rufino Pájaro") in hallados
+
+    def test_el_rotulo_mal_leido_se_encuentra_igual(self):
+        assert ("nombre", "Teodoro Quintana") in _buscar("el examen del alunno Teodoro Quintana fue aprobado")
+
+    def test_las_cifras_la_fecha_en_letras_y_el_numero(self):
+        hallados = _buscar(
+            "Resolución Número 12\nDada en Cartagena a los veinte días del mes de marzo de mil novecientos veinte y seis\n"
+            "portador de la cédula No 45 466 499 de Cartagena"
+        )
+        assert ("numero", "12") in hallados
+        assert ("cedula", "45466499") in hallados
+        assert ("fecha", "20-03-1926") in hallados
+
+    def test_lo_que_los_lectores_leen_distinto_baja_y_trae_su_alternativa(self):
+        igual = _buscar("del alumno Teodoro Quintana")[("nombre", "Teodoro Quintana")]
+        hallados = _buscar("del alumno Teodoro Quintana", "del alumno Teodoro Quintano")
+        distinto = next(h for (parametro, _), h in hallados.items() if parametro == "nombre")
+        assert distinto.probabilidad < igual.probabilidad
+        assert distinto.alternativas and {distinto.valor, distinto.alternativas[0][0]} == {
+            "Teodoro Quintana",
+            "Teodoro Quintano",
+        }
+        assert set(igual.familias) == {FAMILIA_OCR, FAMILIA_VISION}
