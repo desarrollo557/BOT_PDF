@@ -193,7 +193,7 @@ class TestElDocumentoDeVarios:
         )
         # El examen de varios en un libro de grado no es «ACTA DE GRADO» (la revisión del 2026-12-02).
         examen = FilaDeActa(archivo="UPD0000006 ACTAS DE GRADO 1961-1975.pdf", **{**base, "acta": "ACTA DE EXAMEN FINAL DE GRADO"})
-        assert tipo_del_documento_de_varios(examen) != "ACTA DE GRADO"
+        assert tipo_del_documento_de_varios(examen) == "EXAMEN DE GRADO"
 
     def test_la_lista_de_alumnos_lleva_al_primero(self):
         lista = (
@@ -201,3 +201,99 @@ class TestElDocumentoDeVarios:
             "4. Luis Rivas Paz\n5. Abel Pino Rua\n6. Dario Vega Sol\n7. Tomas Lara Rey\n8. Ines Mora Cano\n9. Rosa Diaz Leal\n"
         )
         assert _encabezado_de_lo_cosido([lista]).endswith(" - ANDRES LOPEZ MORA")
+
+
+_ESPECIAL_1967 = (
+    "UNIVERSIDAD DE CARTAGENA\nACTA DE GRADO ESPECIAL:\n"
+    "En la ciudad de Cartagena, a los 27 días del mes de Junio de 1.967, se instaló en el Decanato de la Facultad "
+    "de Medicina, las Directivas de esta Facultad, integradas por los doctores: PEDRO MORA RUIZ, Decano, con el fin "
+    "de conferir el grado de doctor en MEDICINA-CIRUGIA, a los alumnos de esta Facultad, señores:\n\n"
+    "TOMAS F. LARA REY y ABEL JOSE PIN-\nTO VEGA.-\n\ndebidamente autorizada por el Decanato de la Facultad."
+)
+_PROMOCION_1973 = (
+    "UNIVERSIDAD DE CARTAGENA\nACTA DE GRADO - Promoción - 1.972.-\nGraduación - Junio 29/73.-\n"
+    "En la ciudad de Cartagena, a los 28 días del mes de Junio de 1.973, se instaló en el Decanato de la Facultad "
+    "de Medicina, el Honorable Consejo Directivo de esta Facultad, integrado por los doctores: PEDRO MORA RUIZ, "
+    "Decano, con el fin de acordar la nota final de grado del-\nalumno: ANDRES LOPEZ MORA, quien finalizó su "
+    "Internado.-\nEl suscrito SECRETARIO dió lectura a las calificaciones.\nLOPEZ MORA ANDRES ---- Tres cincuenta y "
+    "cinco (3.55).-\nEn consideración de lo anterior el Consejo Directivo resuelve conceder el título de doctor en "
+    "Medicina y Cirugía, sin trabajo de Tesis, y le otorgará el Diploma que lo acreditará como DOCTOR EN MEDICINA Y CIRUGIA."
+)
+_DOS_DE_1962 = (
+    "En la ciudad de Cartagena a los diez y seis (16) días del mes de Febrero de mil novecientos sesenta y dos "
+    "(1.962) se instaló en el Decanato de la Facultad de Medicina el Honorable Consejo Directivo, con el fin de "
+    "acordar la nota final de grado de los alumnos que finalizaron su Internado 1.961/1.962 señores:\n"
+    "TOMAS FRANCISCO LARA REY 3.82\nABEL PINTO VEGA 4.30\nEn consideración a lo anterior el Consejo Directivo acuerda:"
+)
+
+
+class TestUnoOVariosEstudiantes:
+    """El operador, 2026-12-02: el documento de un estudiante lleva su nombre, sí o sí; el de varios, «ACTA DE GRADO - primer estudiante»."""
+
+    def test_reconoce_a_sus_alumnos(self):
+        from resolutions.domain.nombres import alumnos_de_varios
+
+        assert alumnos_de_varios(_ESPECIAL_1967) == ["TOMAS F LARA REY", "ABEL JOSE PINTO VEGA"]
+        assert alumnos_de_varios(_DOS_DE_1962) == ["TOMAS FRANCISCO LARA REY", "ABEL PINTO VEGA"]
+        assert alumnos_de_varios("…de los alumnos: LUIS PAZ REY y ANA GIL SOTO, quienes finalizaron su Internado") == [
+            "LUIS PAZ REY",
+            "ANA GIL SOTO",
+        ]
+
+    def test_la_cabeza_colectiva_y_su_tabla_de_notas(self):
+        from resolutions.domain.acta_grado import (
+            alumnos_de_la_tabla_de_notas,
+            es_de_ceremonia_colectiva,
+        )
+
+        assert es_de_ceremonia_colectiva(_PROMOCION_1973)
+        assert es_de_ceremonia_colectiva("rA DE GRADO COLECTIVO:\nEn la ciudad de Cartagena a los nueve (9) días")
+        assert not es_de_ceremonia_colectiva("ACTA DE GRADO No. 054 … en ceremonia de graduación colectiva")
+        tabla = "Alumnos Notas\n1.-Lara Rey Tomas 4,25   2)-Pinto Vega Abel 4,30\n3.-Paz Rey Luis 4,00"
+        assert alumnos_de_la_tabla_de_notas(tabla) == ["LARA REY TOMAS", "PINTO VEGA ABEL", "PAZ REY LUIS"]
+
+    def test_el_alumno_tras_el_guion_del_renglon_y_tras_la_clausula(self):
+        assert _alumno_del_texto(_PROMOCION_1973) == "ANDRES LOPEZ MORA"
+        assert _alumno_del_texto(
+            "acordar la nota final de grado del alumno que finalizó su Internado 1.961/1.962:\nencargado\nt\n"
+            "ANDRES LOPEZ MORA—\nTres ochenta y dos (3.82)"
+        ) == "ANDRES LOPEZ MORA"
+
+    def test_el_acta_a_maquina_de_capa_sucia_abre_su_acta(self):
+        from resolutions.domain.acta_grado import GRADUADO, SIGUE, clase_de_hoja
+
+        sucia = (
+            "UNIVERSIDAD DE CARTAGENA\nACTA I)ij¡ ÜRADÜ\nHn la ciudad d© Ga.vtagena .a I0G di®a y seis (I6) d^as d«l _\n"
+            "mes de Pob.rero d© mil nevcoicntes sesenta y des - -\ninstalé ®n ®1 Becanate de la Facultad de Medioina"
+        )
+        assert clase_de_hoja(sucia) == GRADUADO
+        # La fórmula de cierre de abajo no abre ninguna: «Dada en la ciudad …».
+        cierre = "x " * 400 + "Dada en la ciudad de Cartagena a los 3 días del mes de Mayo, se instaló la sesión"
+        assert clase_de_hoja(cierre) == SIGUE
+
+    def test_el_pdf_de_varios_y_el_de_uno_en_su_ceremonia(self):
+        from test_acta_consejo import Fuente
+
+        from resolutions.application.acta_consejo import (
+            GRADO,
+            InventariarActa,
+            nombre_de_la_sesion,
+        )
+
+        outcome = InventariarActa(perfil=GRADO).execute(Fuente([_ESPECIAL_1967]), document_name="UPD0000008 ACTAS DE GRADO 1961-1975.pdf")
+        assert [fila.nombre for fila in outcome.filas] == ["TOMAS LARA REY", "ABEL JOSE PINTO VEGA"]
+        # Con el tipo que imprime su título (el operador, 2026-12-03): «debe
+        # colocar el tipo de documento, acta de grado especial, y el nombre del
+        # primer estudiante».
+        assert {nombre_de_la_sesion(fila) for fila in outcome.filas} == {"ACTA DE GRADO ESPECIAL - TOMAS LARA REY"}
+        # El acta de la ceremonia colectiva que nombra a uno es de uno: lleva su nombre.
+        outcome = InventariarActa(perfil=GRADO).execute(Fuente([_PROMOCION_1973]), document_name="UPD0000008 ACTAS DE GRADO 1961-1975.pdf")
+        (fila,) = outcome.filas
+        assert nombre_de_la_sesion(fila) == "ANDRES LOPEZ MORA - DOCTOR EN MEDICINA Y CIRUGIA"
+
+    def test_la_capa_sucia(self):
+        from resolutions.application.acta_consejo import capa_sucia
+
+        assert capa_sucia("Hn la ciudad d© Ga.vtagena .a I0G di®a y seis (I6) d^as d«l mes ■ • » " * 10)
+        assert not capa_sucia("En la ciudad de Cartagena, a los diez y seis (16) días del mes de Febrero de 1962. " * 5)
+

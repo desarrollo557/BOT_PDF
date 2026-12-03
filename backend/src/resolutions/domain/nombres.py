@@ -123,6 +123,9 @@ def _palabra_limpia(token: str) -> str:
 #: y de ella no sale el nombre de nadie (el operador, 2026-12-01: «cuando sean
 #: actas colectivas, no»).
 _PARECIDO_EXIGIDO = {"PROFESIONAL": 0.9, "ALUMNO": 0.95, "ALUMNA": 0.95}
+#: Lo que se parece a un rótulo y no lo es: «Delegado Estudiantil» firma el acta; su
+#: nombre no es el del alumno (UPD3859700 págs. 34 y 46-48, 2026-12-02).
+_NO_SON_ROTULOS = frozenset({"ESTUDIANTIL", "ESTUDIANTILES", "ESTUDIANTADO"})
 #: Lo que sigue al nombre del alumno en la frase del acta: «del alumno: JUAN
 #: PEREZ, quien finalizó…», «del alumno ANTONIO RIVAS B. Las materias…».
 _TRAS_EL_ALUMNO = frozenset(
@@ -138,7 +141,7 @@ _TRAS_EL_ALUMNO = frozenset(
 
 
 def _es_rotulo(palabra: str, rotulos: Sequence[str]) -> bool:
-    if len(palabra) < 6:
+    if len(palabra) < 6 or palabra in _NO_SON_ROTULOS:
         return False
     for rotulo in rotulos:
         exigido = _PARECIDO_EXIGIDO.get(rotulo, PARECIDO_DEL_ROTULO)
@@ -348,11 +351,21 @@ _DE_UN_PROFESOR = frozenset({"DR", "DOCTOR", "DRES", "DRA", "PROFESOR", "PROF"})
 #: preparatorio» (UPD3859683, 1913), «… de los Tres alumnos A, B y C»: el
 #: acta de varios. En el texto tal cual, con sus mayúsculas.
 _LOS_ALUMNOS = re.compile(
-    r"\b(?:por|de|a)\s+l[oa]s\s+(?:(?:dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|\d{1,2})\s+)?"
+    # «de -\nlos alumnos»: el guion del renglón entre las dos palabras (UPD3859700 pág. 112).
+    r"\b(?:por|de|a)[\s\-–]+l[oa]s\s+(?:(?:dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|\d{1,2})\s+)?"
     # «de los alumnos: Agapito N., Emiliano N., …», con los dos puntos (UPD3859689 pág. 163).
-    r"(?:alumn[oa]s|estudiantes)\s*:?\s+(?P<lista>[^;:]{3,300})",
+    r"(?:alumn[oa]s|estudiantes)"
+    # «a los alumnos de esta Facultad, señores: A y B» (1967), «de los alumnos
+    # que finalizaron su Internado 1.961/1.962 señores: A 3,82 B 4,30» (1962);
+    # UPD3859700, 2026-12-02.
+    r"(?:\s+de\s+(?:esta|la)\s+Facultad(?:\s+de\s+[a-záéíóúñ]+(?:\s+y\s+[a-záéíóúñ]+)*)?(?=\s*(?:,|:|se[ñn]or|sres)))?"
+    r"(?:\s+que\s+[^:;]{0,80}?(?=\s+(?:se[ñn]or|sres)))?"
+    r"\W{0,3}(?:se[ñn]or(?:es|itas)|sres\.?|srtas\.?)?"
+    r"\s*:?\s+(?P<lista>(?:(?!\b(?:por|de|a)[\s\-–]+l[oa]s\s+(?:alumn|estudiant))[^;:]){3,300})",
     re.IGNORECASE,
 )
+#: La nota que va tras cada alumno en la lista del acta: «… PEREZ 3,82 GUTIERREZ …».
+_NOTA_EN_LA_LISTA = re.compile(r"\s*[-_.]*\s*\b[0-5][.,]\s?\d{1,2}\b\s*")
 #: Donde acaba la lista de los alumnos en la frase: «… en el 1er examen», «…
 #: A la 1 p.m. se declaró abierto el examen», «… Declarado abierto el Jurado».
 _TRAS_LA_LISTA = re.compile(
@@ -389,10 +402,26 @@ def alumnos_de_varios(texto: str | None) -> list[str]:
     seguido = " ".join((texto or "").split())
     # El nombre partido por el guion del renglón: «Ma- nuel».
     seguido = re.sub(r"(?<=[A-Za-zÁÉÍÓÚÑáéíóúñ])-\s+(?=[a-záéíóúñ])", "", seguido)
-    hallada = _LOS_ALUMNOS.search(seguido)
-    if not hallada or hallada.group("lista").lstrip().startswith((".", ",")):
-        return []
-    lista = _TRAS_LA_LISTA.split(_ANTES_DE_LA_LISTA.sub("", hallada.group("lista"), count=1) + " ", maxsplit=1)[0]
+    # Y en mayúsculas: «PAN- TOJA» es PANTOJA, pero «QUINERO- MORALES» son dos
+    # apellidos (UPD3859700, 2026-12-02).
+    seguido = _APELLIDO_PARTIDO.sub(_juntar_el_apellido, seguido)
+    for hallada in _LOS_ALUMNOS.finditer(seguido):
+        if hallada.group("lista").lstrip().startswith((".", ",")):
+            continue
+        if _CARGO_ANTES_DE_LOS_ALUMNOS.search(seguido[max(0, hallada.start() - 30) : hallada.start()]):
+            # «…Representante de los estudiantes de Post-Grado y N. N.»: el cargo
+            # de quien firma, no la lista de los alumnos (UPD3859700 pág. 112).
+            continue
+        if len(nombres := _los_de_la_lista(hallada)) >= 2:
+            return nombres
+    return []
+
+
+def _los_de_la_lista(hallada: re.Match[str]) -> list[str]:
+    """Los alumnos de la lista que sigue a «los alumnos», hasta lo primero que no es un alumno."""
+    # La nota tras cada alumno, como una coma: «EFRAIM … PEREZ 3,82 GUTIERREZ …».
+    lista = _NOTA_EN_LA_LISTA.sub(", ", hallada.group("lista"))
+    lista = _TRAS_LA_LISTA.split(_ANTES_DE_LA_LISTA.sub("", lista, count=1) + " ", maxsplit=1)[0]
     nombres: list[str] = []
     # La lista empieza justo tras «alumnos» y acaba en lo primero que no es un
     # alumno: «el examen supletorio de los alumnos de Biología. El Consejo fue
@@ -402,14 +431,48 @@ def alumnos_de_varios(texto: str | None) -> list[str]:
         palabras = [palabra for palabra in re.sub(r"[^\wÑñ ]", " ", parte).split() if palabra]
         if not palabras:
             continue
+        # El último alumno sin coma detrás: «… PINTO VEGA.- debidamente
+        # autorizada…». El nombre acaba en la primera palabra en minúscula.
+        corte = next(
+            (i for i, palabra in enumerate(palabras) if i and palabra[:1].islower() and palabra.upper() not in CONECTORES),
+            len(palabras),
+        )
         if (
             not palabras[0][:1].isupper()
-            or len(palabras) > PALABRAS_DEL_ALUMNO
-            or not any(len(palabra) >= 3 and palabra[:1].isupper() for palabra in palabras)
+            or palabras[0].upper() in _NO_EMPIEZA_UN_ALUMNO
+            or (corte < len(palabras) and corte < 2)
+            or corte > PALABRAS_DEL_ALUMNO
+            or not any(len(palabra) >= 3 and palabra[:1].isupper() for palabra in palabras[:corte])
         ):
             break
-        nombres.append(" ".join(clave(palabra) for palabra in palabras))
-    return nombres if len(nombres) >= 2 else []
+        nombres.append(" ".join(clave(palabra) for palabra in palabras[:corte]))
+        if corte < len(palabras):
+            break
+    return nombres
+
+
+#: El cargo delante de «los estudiantes»: «Representante de los estudiantes», «Delegado de los alumnos».
+_CARGO_ANTES_DE_LOS_ALUMNOS = re.compile(r"\b(?:represent\w*|delegad\w*|vocer\w*|consejer\w*)\W*$", re.IGNORECASE)
+#: Lo que nunca abre el nombre de un alumno de la lista: «El Jurado…», «Con el fin…».
+_NO_EMPIEZA_UN_ALUMNO = frozenset({
+    "EL", "LA", "LOS", "LAS", "UN", "UNA", "EN", "CON", "POR", "PARA", "SE", "QUE", "AL", "DEL", "A", "Y", "LE", "LES",
+})  # fmt: skip
+#: Las palabras cortas que son enteras: no se pegan a la de al lado aunque las parta el
+#: renglón: «PAZ- REY», «DE- LA» (la revisión del 2026-12-02).
+_ENTERAS_CORTAS = frozenset({
+    "DE", "DEL", "LA", "LAS", "LOS", "Y", "SAN", "PAZ", "REY", "GIL", "RUA", "LUZ", "SOL", "MAR", "RIO", "ORO", "MAS",
+    "LEY", "LEON", "VEGA", "MORA", "ROA", "DIAZ", "RUIZ", "SOSA", "MESA", "LARA", "CRUZ", "PAEZ", "BAEZ", "PENA", "PEÑA",
+})  # fmt: skip
+#: Un apellido en mayúsculas partido por el guion del renglón: «PAN- TOJA», «QUINERO- MORALES».
+_APELLIDO_PARTIDO = re.compile(r"\b([A-ZÁÉÍÓÚÑ]{2,})-\s+([A-ZÁÉÍÓÚÑ]{2,})\b")
+
+
+def _juntar_el_apellido(hallado: re.Match[str]) -> str:
+    """El trozo corto va junto -- «PAN-TOJA» es PANTOJA --; dos trozos largos son dos apellidos."""
+    uno, otro = hallado.group(1), hallado.group(2)
+    if uno in _ENTERAS_CORTAS or otro in _ENTERAS_CORTAS:
+        return f"{uno} {otro}"
+    return uno + otro if min(len(uno), len(otro)) <= 3 else f"{uno} {otro}"
 
 
 #: El examen de un grupo de alumnos, sin nombrarlos: «…el examen supletorio de
@@ -457,6 +520,22 @@ def _examen_del_senor(plano: str) -> bool:
     return any(hallado.group("siguiente") not in _CARGOS for hallado in _EXAMEN_DEL_SENOR.finditer(plano))
 
 
+#: El cargo que va tras el nombre de quien firma: «Sr. N. N., Delegado estudiantil», «…, Jefe del Depto.».
+_CARGO_DETRAS = re.compile(
+    r"^\W*(?:DELEGAD|JEFE|DECAN|VICE|SECRETARI|PRESIDENT|DIRECTOR|REPRESENTANT|RECTOR|PROFESOR|COORDINADOR|SUB-?JEFE|MIEMBRO)"
+)
+#: Cuántas palabras del nombre se miran buscando la coma tras la que va el cargo.
+PALABRAS_HASTA_EL_CARGO = 6
+
+
+def _lleva_su_cargo_detras(tokens: Sequence[str], inicio: int, fin: int) -> bool:
+    """Si tras el nombre que sigue al tratamiento va un cargo: «Sr. N. N., Delegado …» es quien firma."""
+    for indice in range(inicio + 1, min(len(tokens), inicio + 2 + PALABRAS_HASTA_EL_CARGO)):
+        if tokens[indice].rstrip().endswith((",", ";")) and indice + 1 < len(tokens):
+            return bool(_CARGO_DETRAS.match(clave(tokens[indice + 1])))
+    return fin < len(tokens) and bool(_CARGO_DETRAS.match(clave(tokens[fin])))
+
+
 def zona_del_nombre(
     texto: str, *, titulo: str | None = None, conocidas: Collection[str] = ()
 ) -> str | None:
@@ -496,6 +575,10 @@ def zona_del_nombre(
         if fin is None and 0 < len(claves) - inicio - 1 <= PALABRAS_DE_UN_RENGLON:
             fin = len(claves)
         if fin is None:
+            continue
+        # «…; Sr. SEBASTIAN N. N., Delegado estudiantil»: el nombre con su cargo
+        # detrás es de quien firma el acta, no del alumno (UPD3859700 pág. 34).
+        if limpia in _TRATAMIENTOS and _lleva_su_cargo_detras(tokens, inicio, fin):
             continue
         palabras = _sin_conectores_sueltos(
             palabras_de(" ".join(tokens[inicio + 1 : fin]), titulo=titulo, conocidas=conocidas)

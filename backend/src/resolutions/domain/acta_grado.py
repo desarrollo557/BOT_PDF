@@ -516,10 +516,70 @@ def anulada_por_su_nota(paginas: Sequence[str]) -> str | None:
     return None
 
 
+#: La cabeza del acta de una ceremonia colectiva: «ACTA DE GRADO COLECTIVO» (1962,
+#: 1963) y «ACTA DE GRADO - Promoción 1.972 - Graduación Junio 29/73»
+#: (UPD3859700, 2026-12-02). La capa sucia se come la «ACTA»: «rA DE GRADO
+#: COLECTIVO». No «graduación colectiva», que dicen también las actas de uno.
+_CABEZA_COLECTIVA = re.compile(
+    r"\bGRAD\w?\W{1,4}COLECT\w{2,4}\b"
+    r"|\bACTA\W{1,4}DE\W{1,4}GRADO\b.{0,40}?\bPROMOCI\w{1,3}\b.{0,60}?\bGRADUACI\w{1,3}\b"
+)
+#: Hasta dónde va la cabeza del acta, donde se busca si es colectiva.
+LETRAS_DE_LA_CABEZA_COLECTIVA = 600
+#: Lo que hace el consejo al abrir el acta: «se instaló en el Decanato», «se constituyó», «se reunió».
+_SE_INSTALO = re.compile(r"\b(?:INSTAL|CONSTITU|REUNI)\w*")
+
+
+def es_de_ceremonia_colectiva(texto: str | None) -> bool:
+    """Si la cabeza del acta dice que es de una ceremonia colectiva: «ACTA DE GRADO COLECTIVO», «Promoción … Graduación»."""
+    return bool(_CABEZA_COLECTIVA.search(_plano(texto or "")[:LETRAS_DE_LA_CABEZA_COLECTIVA]))
+
+
+#: El párrafo con que abre el acta a máquina de 1961-1975, aunque la capa del
+#: escáner lo deje sucio: «Hn la ciudad d© Ga.vtagena .a I0G di®a y seis (I6) d^as
+#: d«l mes de Pob.rero … se instalé en el Decanato» (UPD3859700 págs. 30 y 34,
+#: 2026-12-02). Arriba en la hoja, y nunca tras «Dada en» o la firma.
+_ABRE_EL_ACTA_A_MAQUINA = re.compile(r"\bLA\s+CIUDAD\b.{0,160}?\bMES\b.{0,400}?\b(?:INSTAL|CONSTITU|REUNI)\w*")
+#: Hasta qué parte de la hoja puede abrir el acta.
+PARTE_DE_ARRIBA_DE_LA_HOJA = 0.45
+
+
+def abre_el_acta_a_maquina(plano: str) -> bool:
+    """Si la hoja abre un acta a máquina: «En la ciudad … del mes de … se instaló», en su parte de arriba.
+
+    ``plano`` va ya sin tildes y en mayúsculas (``_plano``).
+    """
+    hallado = _ABRE_EL_ACTA_A_MAQUINA.search(plano)
+    if hallado is None or hallado.start() > len(plano) * PARTE_DE_ARRIBA_DE_LA_HOJA:
+        return False
+    antes = plano[max(0, hallado.start() - 40) : hallado.start()]
+    return not re.search(r"\bDAD[AO]\b|\bFIRM|EXPEDID|HECHO\s+EN", antes) and not _CONSTANCIA_QUE_COPIA.search(plano)
+
+
+#: La cabeza de la hoja que sigue a la primera de su acta: «Acta de Grado.- Promoción
+#: 1.972.- Graduación Feb.9/73.- Pág. Nº 3» (UPD3859700 pág. 107), «Acta de Grado- Dr.
+#: N. N. - Abril 16 de 1.962 - Pág. #2» (pág. 32), 2026-12-02.
+_PAGINA_QUE_SIGUE = re.compile(
+    r"\bACTA\W{1,4}DE\W{1,4}GRADO\b.{0,160}?\bP\W?A?\W?G\w{0,4}"
+    r"(?:\W{0,3}(?:N\W{0,2}[O0]?\W{0,3})?#?\s*|.{0,16}?(?<![\w/.,]))([2-9])(?![\d/.,]|\s*[/.\-]\s*\d)"
+)
+#: Hasta dónde va la cabeza de la hoja donde se lee su número de página.
+LETRAS_DE_LA_CABEZA_DE_LA_HOJA = 500
+
+
+def es_pagina_que_sigue(texto: str | None) -> bool:
+    """Si la cabeza de la hoja dice que es la página 2, 3… de un acta: «Acta de Grado … Pág. Nº 3»."""
+    return bool(_PAGINA_QUE_SIGUE.search(_plano(texto or "")[:LETRAS_DE_LA_CABEZA_DE_LA_HOJA]))
+
+
 def clase_de_hoja(texto: str) -> str:
     """Qué es una hoja de un libro de grados: el acta de un graduado, una hoja de
     la ceremonia, o la continuación de lo anterior (su reverso, una nota)."""
     plano = _plano(texto)
+    if es_pagina_que_sigue(texto):
+        # La página 2 o 3 de un acta, con su cabeza «Acta de Grado … Pág. Nº 3»:
+        # sigue a su acta, no abre otra ni es «de varios» por su lista de firmas.
+        return SIGUE
     if _CARTA_QUE_AUTORIZA.search(plano) and sum(1 for marca in _CUERPO_DEL_ACTA if marca in plano) < CUERPO_MINIMO:
         # La carta: la reparte ``tipo_de_hoja`` con el acta de su graduado.
         return SIGUE
@@ -550,6 +610,11 @@ def clase_de_hoja(texto: str) -> str:
     # reglas de arriba (2026-12-01). Van al final: sólo vuelven acta lo que iba
     # a «seguir» a la anterior, nunca una hoja de la ceremonia.
     if abre_el_formulario(plano) or abre_con_la_ciudad(plano):
+        return GRADUADO
+    # El acta a máquina de capa sucia, y la de la ceremonia colectiva con su
+    # tabla de notas, que si no pasaba por «LISTA DE ALUMNOS» (UPD3859700 págs.
+    # 29-34, 2026-12-02).
+    if abre_el_acta_a_maquina(plano) or (es_de_ceremonia_colectiva(texto) and _SE_INSTALO.search(plano)):
         return GRADUADO
     return SIGUE
 
@@ -1353,7 +1418,13 @@ def leer_acta_de_grado(paginas: Sequence[str]) -> ActaDeConsejo:
             cedula=documento.cedula if documento else None,
             # La lista, con la de su título: la de un periodo es su año
             # (2026-11-27); un listado de nombres no tiene otra.
-            fecha=fecha_de_la_lista(encabezado) if es_encabezado_de_lista(encabezado) else _fecha_de_la_ceremonia(paginas),
+            # El acta de la promoción, con el día de su graduación: «COPIA DE ACTA
+            # DE GRADO - GRADUACION 25-01-1974 - N. N.» (UPD3859700 pág. 113).
+            fecha=(
+                fecha_de_la_lista(encabezado)
+                if es_encabezado_de_lista(encabezado)
+                else _fecha_de_la_graduacion(encabezado) or _fecha_de_la_ceremonia(paginas)
+            ),
             # Lo que dice ser la hoja: la resolución de los grados o la
             # ceremonia con sus actas (2026-11-12). La hoja de la ceremonia no
             # tiene sesión; el campo lo lleva.
@@ -1385,6 +1456,17 @@ def es_encabezado_con_fila(encabezado: object) -> bool:
     """
     texto = str(encabezado or "")
     return es_encabezado_de_lista(texto) or texto.startswith(_ENCABEZADOS_DE_DOCUMENTO)
+
+
+def _fecha_de_la_graduacion(encabezado: object) -> date | None:
+    """El día de la graduación que dice la cabeza del acta de la promoción: «… - GRADUACION 25-01-1974 - …»."""
+    hallada = re.search(r"\bGRADUACION (\d{2})-(\d{2})-(\d{4})\b", str(encabezado or ""))
+    if hallada is None:
+        return None
+    try:
+        return date(int(hallada.group(3)), int(hallada.group(2)), int(hallada.group(1)))
+    except ValueError:
+        return None
 
 
 def fecha_de_la_lista(encabezado: object) -> date | None:
@@ -1429,9 +1511,16 @@ def _encabezado_de_lo_cosido(paginas: Sequence[str]) -> str | None:
         titulos = [titulo_de_la_lista(texto or "") for texto in paginas if tipo_de_hoja(texto or "") == LISTA]
         titulo = titulo_de_las_hojas(titulos) or LISTA_DE_ALUMNOS
         # El documento de varios alumnos lleva al primero (el operador,
-        # 2026-12-02): «LISTA DE ALUMNOS - NOMBRE DEL PRIMERO».
+        # 2026-12-02): «LISTA DE ALUMNOS - NOMBRE DEL PRIMERO». El primero es
+        # el número 1 de la lista aunque su apellido no sea de los conocidos: con
+        # ``es_nombre_de_persona`` se saltaba al segundo (UPD3859700 pág. 113).
         primero = next(
-            (g.nombre for texto in paginas for g in graduados_de_la_lista(texto or "") if g.nombre and es_nombre_de_persona(g.nombre)),
+            (
+                limpio
+                for texto in paginas
+                for g in graduados_de_la_lista(texto or "")
+                if (limpio := sin_la_nota_en_letras(g.nombre)) and es_alumno_de_la_lista(limpio)
+            ),
             None,
         )
         return f"{titulo} - {primero}" if primero else titulo
@@ -2089,13 +2178,52 @@ def es_alumno_de_la_lista(nombre: str | None, conocidas: Collection[str] = ()) -
     def es_verbo(palabra: str) -> bool:
         return bool(_FORMA_DE_VERBO.search(palabra)) and palabra not in _NOMBRES_CON_FORMA_DE_VERBO and palabra not in conocidas
 
-    return bool(propias) and not any(
-        p in _NO_ES_ALUMNO or es_verbo(p) or es_palabra_del_papel(p) or not parece_palabra_de_nombre(p) for p in propias
-    )
+    if not propias or any(p in _NO_ES_ALUMNO or es_verbo(p) or es_palabra_del_papel(p) for p in propias):
+        return False
+    # Una palabra mal leída en un nombre que tiene otras dos buenas sigue siendo
+    # un alumno: «RUBEN DIAg RAMIREZ» (UPD3859700 pág. 112, 2026-12-02).
+    malas = sum(1 for p in propias if not parece_palabra_de_nombre(p))
+    return malas == 0 or (malas == 1 and len(propias) >= 3)
+
+
+#: La nota en letras que la lista escribe tras el nombre: «RUIZ MACEA CESAR TRES SETENTA».
+_PALABRAS_DE_LA_NOTA = frozenset({
+    "CERO", "UNO", "DOS", "TRES", "CUATRO", "CINCO", "SEIS", "SIETE", "OCHO", "NUEVE", "DIEZ", "VEINTE", "TREINTA",
+    "CUARENTA", "CINCUENTA", "SESENTA", "SETENTA", "OCHENTA", "NOVENTA", "PUNTO", "COMA", "Y",
+})  # fmt: skip
+
+
+def sin_la_nota_en_letras(nombre: str | None) -> str | None:
+    """El nombre sin la nota escrita en letras que la lista pone detrás: «… CESAR TRES SETENTA» es «… CESAR»."""
+    palabras = (nombre or "").split()
+    while palabras and _plano(palabras[-1]) in _PALABRAS_DE_LA_NOTA:
+        palabras.pop()
+    return " ".join(palabras) or None
 
 
 #: Un renglón de la tabla de calificaciones: «Tomas R. Lara 5 cinco», «- Abel E. Pino».
 _RENGLON_DE_LA_TABLA = re.compile(r"^\W{0,3}(?P<nombre>[A-ZÁÉÍÓÚÑ][^\d\n]{3,60}?)\s*(?:\d|$)", re.MULTILINE)
+
+
+#: Un renglón de la tabla de notas del acta colectiva: «1.-Alvarez López Clara 4,25»,
+#: «EFRAIM FRANCISCO SEBASTIAN PEREZ 3.82», también dos por renglón.
+_RENGLON_CON_SU_NOTA = re.compile(
+    r"(?:^|(?<=[\s)|]))(?:\d{1,3}\s*[.)\-]*\s*-?\s*)?"
+    r"(?P<nombre>[A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñü]+(?:[ \t\-]+[A-Za-zÁÉÍÓÚÑáéíóúñü.]{1,15}){1,5}?)"
+    # La IA escribe la tabla con sus columnas: «| 1.- Lara Rey Tomas | 4,25 |».
+    r"[ \t\-_.|]*(?P<nota>[0-5][.,]\s?\d{1,2})\b",
+    re.MULTILINE,
+)
+
+
+def alumnos_de_la_tabla_de_notas(texto: str | None) -> list[str]:
+    """Los alumnos de la tabla de notas de un acta colectiva, en su orden: el nombre de cada renglón con su nota."""
+    nombres: list[str] = []
+    for hallado in _RENGLON_CON_SU_NOTA.finditer(texto or ""):
+        nombre = " ".join(re.sub(r"[^A-Za-zÁÉÍÓÚÑáéíóúñü ]", " ", hallado.group("nombre")).split()).upper()
+        if len(nombre.split()) >= 2 and es_alumno_de_la_lista(nombre) and nombre not in nombres:
+            nombres.append(nombre)
+    return nombres
 
 
 def nombre_completo_en_la_tabla(apellido: str, texto: str | None) -> str | None:
@@ -2477,7 +2605,23 @@ def _alumno_del_texto(texto: str, conocidas: Collection[str] = ()) -> str | None
     Sin el tratamiento (``sin_tratamiento``) y sólo si es un nombre de persona
     (``es_nombre_de_persona``): «del Sr. Presidente de Tesis» no es el alumno.
     """
-    corrido = re.sub(r"\s+", " ", re.sub(r"(\w)-\s+(\w)", r"\1\2", _sin_tildes(texto)))
+    # «del-\nalumno: N.»: el guion del renglón no pega «del» a «alumno»; y en el
+    # nombre en mayúsculas, «QUINERO-\nMORALES» son dos apellidos (UPD3859700
+    # págs. 108 y 109, 2026-12-02). Lo demás partido por el renglón, junto.
+    corrido = re.sub(r"(?i)\b(del|al|el|de\s+los|de\s+las|los|las)-\s+(alumn)", r"\1 \2", _sin_tildes(texto))
+    corrido = re.sub(
+        r"\b([A-ZÑ]{2,})-\s+([A-ZÑ]{2,})\b",
+        lambda hallado: hallado.group(1)
+        + (
+            ""
+            if min(len(hallado.group(1)), len(hallado.group(2))) <= 3
+            and not {hallado.group(1), hallado.group(2)} & _ENTERAS_CORTAS_DEL_NOMBRE
+            else " "
+        )
+        + hallado.group(2),
+        corrido,
+    )
+    corrido = re.sub(r"\s+", " ", re.sub(r"(\w)-\s+(\w)", r"\1\2", corrido))
     for marca in _EL_EXAMINADO_EN_EL_TEXTO.finditer(corrido):
         detras = sin_tratamiento(corrido[marca.end() : marca.end() + 160], conocidas)
         # Las marcas nuevas -- «el alumno», «por el alumno» -- también van
@@ -2489,7 +2633,25 @@ def _alumno_del_texto(texto: str, conocidas: Collection[str] = ()) -> str | None
         nombre = _nombre_tras(_plano(_ABREVIATURA_DEL_NOMBRE.sub(r"\1 ", detras)))
         if nombre and es_nombre_de_persona(nombre, conocidas):
             return nombre
+        # «… del alumno que finalizó su Internado 1.961/1.962: ALFONSO N. N.»:
+        # tras la cláusula y sus dos puntos, el nombre escrito en mayúsculas,
+        # aunque la capa del escáner meta renglones sueltos por medio
+        # (UPD3859700 pág. 34, 2026-12-02).
+        tras = corrido[marca.end() : marca.end() + 260]
+        if re.match(r"(?i)\s*que\b", tras) and ":" in tras[:160]:
+            en_mayusculas = _NOMBRE_EN_MAYUSCULAS.search(tras[tras.index(":") + 1 :])
+            nombre = _plano(en_mayusculas.group(0)).strip() if en_mayusculas else None
+            if nombre and es_nombre_de_persona(nombre, conocidas):
+                return " ".join(nombre.split())
     return None
+
+
+#: Las palabras cortas que son enteras en un nombre: «PAZ- REY», «DE- LA» no se pegan.
+_ENTERAS_CORTAS_DEL_NOMBRE = frozenset({
+    "DE", "DEL", "LA", "LAS", "LOS", "SAN", "PAZ", "REY", "GIL", "RUA", "LUZ", "SOL", "MAR", "RIO", "ORO", "MAS", "ROA",
+})  # fmt: skip
+#: Un nombre escrito en mayúsculas: dos a seis palabras, con sus iniciales.
+_NOMBRE_EN_MAYUSCULAS = re.compile(r"\b[A-ZÑ]{2,}(?:[ \t]+(?:[A-ZÑ]{2,}|[A-Z]\.)){1,5}\b")
 
 
 #: Cuál examen es un acta manuscrita: lo que abre su fila y su asunto en el FUID
@@ -2959,17 +3121,20 @@ def asunto_del_graduado(
 
     acta = _leido(acta)
     anulada = bool(acta) and str(acta).rstrip().endswith(ANULADA)
-    # Lo que no es un título no va en el nombre: «SOLEMNE», «FECHA LO DE
-    # ABOSTO», la raya del formulario leída como letras (2026-11-28).
-    titulo = titulo if es_un_titulo(titulo) else None
     # Un título revuelto -- «POR MEDICO DE LA UNIVERSIDAD», «FLODNEY
     # ENRIODONTOLOGO» -- dice que esa hoja se leyó mal: el nombre de al lado
     # tampoco se cree -- «CECIUA ERCE», «UONIS ESTSR» -- y el PDF va por su
     # cédula o su número (1980-1984 TOMO I pág. 38, 1985-1987 TOMO I págs. 15 y
-    # 40, medido el 2026-11-28 con la capa de texto).
-    if titulo and titulo_revuelto(titulo):
+    # 40, medido el 2026-11-28 con la capa de texto). Se mira en lo leído, antes
+    # de descartarlo como título: «POR MEDICO DE LA UNIVERSIDAD» ya no lo es.
+    revuelto = bool(titulo) and _DEL_GRADO.search(_plano(titulo or "")) is not None and titulo_revuelto(titulo)
+    # Lo que no es un título no va en el nombre: «SOLEMNE», «FECHA LO DE
+    # ABOSTO», la raya del formulario leída como letras (2026-11-28).
+    leido_como_titulo = titulo
+    titulo = titulo if es_un_titulo(titulo) else None
+    if revuelto:
         nombre_seguro = False
-        titulo = "ODONTOLOGO" if "ODONTOLOG" in _plano(titulo) else None
+        titulo = "ODONTOLOGO" if "ODONTOLOG" in _plano(leido_como_titulo or "") else None
     from .nombre_con_identificador import es_nombre_simple
 
     limpio = " ".join(palabra for palabra in (nombre or "").split() if parece_palabra_de_nombre(clave(palabra)))
@@ -3219,6 +3384,15 @@ def _libro_de(fila: Mapping[str, object]) -> str | None:
     return libro.upper() or None
 
 
+#: El acta de la promoción con su primer alumno (``acta_de_la_promocion`` y
+#: ``_encabezado_de_lo_cosido``): «COPIA DE ACTA DE GRADO - PROMOCION 1973 -
+#: GRADUACION 25-01-1974 - N. N.».
+_ACTA_DE_LA_PROMOCION_CON_SU_ALUMNO = re.compile(
+    r"^(?P<tipo>(?:COPIA DE )?ACTA DE GRADO)(?: - PROMOCION \d{4})?(?: - GRADUACION \d{2}-\d{2}-\d{4})?"
+    r" - (?P<alumno>[A-ZÁÉÍÓÚÑ][^\d\-]*)$"
+)
+
+
 def nombre_de_lo_que_no_es_un_graduado(fila: Mapping[str, object]) -> str:
     """El nombre del PDF de una hoja del libro que no es un graduado, y su asunto si lleva fila: nunca uno genérico.
 
@@ -3238,7 +3412,12 @@ def nombre_de_lo_que_no_es_un_graduado(fila: Mapping[str, object]) -> str:
     acta = _leido(fila.get("acta")) or ROTULO_DE_CEREMONIA
     fecha = _leido(fila.get("fecha"))
     paginas, libro = _paginas_de(fila), _libro_de(fila)
-    if es_encabezado_con_fila(acta):
+    if promocion := _ACTA_DE_LA_PROMOCION_CON_SU_ALUMNO.match(acta):
+        # El acta de la promoción nombra a varios alumnos: «consecutivo - acta
+        # de grado - nombre del primer estudiante» (el operador, 2026-12-02). La
+        # graduación va en la fecha de su fila (``_fecha_de_la_graduacion``).
+        partes = [f"{promocion.group('tipo')} - {promocion.group('alumno')}"]
+    elif es_encabezado_con_fila(acta):
         identifica = bool(re.search(r"\d", acta)) or " - " in acta
         partes = [acta, *([] if identifica or not paginas else [paginas])]
     elif acta == PORTADA_DEL_LIBRO:
@@ -3647,9 +3826,24 @@ _DEL_GRADO = re.compile(
 )
 
 
+#: Lo que nombra a la institución y no un título: «CORTE DE LA FACULTAD DE MEDICINA»
+#: trae «MEDIC» y no es un título (UPD3859700 pág. 108, 2026-12-02).
+_DE_LA_INSTITUCION = re.compile(r"\b(?:FACULTAD|UNIVERSIDAD|DECANATO|CONSEJO|CORTE|SECRETARIA|DEPARTAMENTO|DIVISION)\b")
+
+
 def es_un_titulo(texto: str | None) -> bool:
-    """Si dice un título profesional: lleva al menos una palabra de grado."""
-    return bool(texto) and _DEL_GRADO.search(_plano(texto)) is not None
+    """Si dice un título profesional: lleva al menos una palabra de grado.
+
+    Si además nombra a la institución -- la Facultad, la Universidad, el
+    Decanato --, sólo si el grado va delante: «DOCTOR EN MEDICINA DE LA
+    FACULTAD…» sí, «CORTE DE LA FACULTAD DE MEDICINA» no.
+    """
+    if not texto:
+        return False
+    plano = _plano(texto).strip()
+    if _DEL_GRADO.search(plano) is None:
+        return False
+    return not (_DE_LA_INSTITUCION.search(plano) and not _DEL_GRADO.match(plano))
 
 
 #: Las palabras de grado que, pegadas detrás de otras letras, dicen que el

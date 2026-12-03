@@ -818,15 +818,36 @@ _COLA_DE_LA_FRASE = re.compile(
     r"\s*,?\s*(?:\bY\s+(?:LE|SE)\b|\bLA\s+ES\b|\bSEGUN\b|\bQUE\b|\bCONFORME\b"
     # «ENFERMERA APARECIENDO RELACIONADA ENTRE OTROS EL NOMBRE» y «ENFERMERA EL»
     # de la constancia (Odontología, UPD3859820 págs. 245-246, 2026-11-12).
-    r"|\bAPARECIEND\w*|\bRELACIONAD\w*|\bEL\s*$).*$"
+    r"|\bAPARECIEND\w*|\bRELACIONAD\w*|\bEL\s*$"
+    # «DOCTOR EN MEDICINA Y CIRUGIA, SIN TRABAJO DE TESIS», «…, EN FORMA PRIVADA»,
+    # «… SIN TRABAAPR»: cómo se otorgó, no el título (UPD3859700, 2026-12-02).
+    r"|\bSIN\s*TRAB\w*|\bSIN\s*TESIS\b|\bEN\s+FORMA\b|\bSIN\s*$|\bA\s+L[OA]S\s+(?:ALUMN|ESTUDIANT|SE[NÑ]OR|GRADUAND)\w*).*$"
 )
+
+
+#: El título de médico como lo deja el OCR o el acta de varios: «DOPTOR EN MEDICINA Y
+#: CIRUGIA», «DOCTORES EN MEDICINA CIRUGIA», «DOCTOR EN MEDICINA - CIRUGIA».
+_DOCTOR_EN_MEDICINA_Y_CIRUGIA = re.compile(r"^D\w{2,4}OR(?:ES)?\s+EN\s+MEDICINA\W+(?:Y\W+)?CIRUG\w*$")
+
+
+#: Desde cuánto se parece un título mal leído al de médico: «DOCTOR EN MEDIOINFC Y CIITUGIA».
+PARECIDO_AL_TITULO_DE_MEDICO = 0.85
+
+
+def _parece_el_de_medico(titulo: str) -> bool:
+    """Si el título es «DOCTOR EN MEDICINA Y CIRUGIA» mal leído por el OCR, letra a letra."""
+    plano = " ".join(re.sub(r"[^A-Z ]", " ", titulo).split())
+    if not plano.startswith("D") or "CIR" not in plano.replace("CIIT", "CIR") and "CIRUG" not in plano:
+        return difflib.SequenceMatcher(None, plano, "DOCTOR EN MEDICINA Y CIRUGIA").ratio() >= PARECIDO_AL_TITULO_DE_MEDICO + 0.05
+    return difflib.SequenceMatcher(None, plano, "DOCTOR EN MEDICINA Y CIRUGIA").ratio() >= PARECIDO_AL_TITULO_DE_MEDICO
 
 
 def titulo_limpio(titulo_leido: str | None) -> str | None:
     """El título, sin las colas del formulario ni letras sueltas; ``None`` si es un renglón del formulario."""
     if not titulo_leido:
         return None
-    clave = _AL_Y_UNA_PALABRA.sub("", _COLA_DEL_FORMULARIO.sub("", _clave(titulo_leido)))
+    # «MEDICINA-CIRUGIA» son dos palabras, no una demasiado larga (2026-12-02).
+    clave = _AL_Y_UNA_PALABRA.sub("", _COLA_DEL_FORMULARIO.sub("", re.sub(r"(?<=[A-Z])\s*[-–—]\s*(?=[A-Z])", " ", _clave(titulo_leido))))
     clave = _COLA_DE_LA_FRASE.sub("", clave)
     # Sin letras sueltas ni palabras imposibles por largas («OOOOOOMEANCMCNMM…»).
     palabras = [p for p in clave.split() if (len(p) > 1 or p == "Y") and len(p) < LARGO_IMPOSIBLE]
@@ -837,6 +858,10 @@ def titulo_limpio(titulo_leido: str | None) -> str | None:
     titulo = " ".join(palabras).strip(" ,;:.()¿?¡!*\"'“”-")
     if len(titulo) < 4 or _NO_ES_TITULO.search(titulo):
         return None
+    if _DOCTOR_EN_MEDICINA_Y_CIRUGIA.match(titulo) or _parece_el_de_medico(titulo):
+        # El título oficial, aunque el OCR o el plural del acta de varios lo
+        # digan de otro modo: «DOPTOR EN …», «DOCTORES EN MEDICINA CIRUGIA» (2026-12-02).
+        return "DOCTOR EN MEDICINA Y CIRUGIA"
     # Con sus tildes si el original las traía y no se tocó.
     return titulo_leido if titulo == _clave(titulo_leido) else titulo
 
