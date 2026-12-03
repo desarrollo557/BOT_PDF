@@ -809,6 +809,37 @@ class Taller:
         motor = MistralOcr(api_key=llave, consumo=self.consumo, turnos=self.turnos_de_ia, antes_de_pedir=self.control.check)
         return LectorDeFolios(leer=lambda imagen: motor.read(imagen).text)
 
+    def lector_de_marcas(self):
+        """Quien mira el número de acta escrito a mano en la esquina de cada hoja, si se pidió la IA (2026-12-03).
+
+        El chat mediano con visión, una hoja por consulta: el OCR de pago no lee
+        esa marca, y el modelo pequeño no la vio en ninguna hoja
+        (``adapters/marcas_de_la_esquina.py``). Cobra por token. Con «Solo OCR», o
+        sin llave, nadie: el razonamiento de las hojas sigue con lo que dice el texto.
+        """
+        if not self._con_ia():
+            return None
+        llave = self.settings.get("mistral_api_key")
+        if not llave:
+            return None
+
+        from ...adapters.marcas_de_la_esquina import LectorDeMarcasConVision
+        from ...adapters.mistral_resumen import MistralResumenConfig, MistralResumidor
+        from ...domain.ficha_de_la_hoja import INSTRUCCIONES_PARA_LEER_LA_ESQUINA
+
+        chat = MistralResumidor(
+            api_key=llave,
+            # El JSON de la hoja son unos cincuenta tokens; con margen para que no se corte.
+            config=MistralResumenConfig(model="mistral-medium-latest", max_tokens=200, temperatura=0.0),
+            consumo=self.consumo,
+            turnos=self.turnos_de_ia,
+            instrucciones=INSTRUCCIONES_PARA_LEER_LA_ESQUINA,
+            encabezado="Etiqueta de la hoja",
+            antes_de_pedir=self.control.check,
+            proveedor="mistral-marcas-de-la-esquina",
+        )
+        return LectorDeMarcasConVision(chat)
+
     def lector_de_pago(self):
         """Quien relee con la IA una hoja entera, si se pidió la IA.
 

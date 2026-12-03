@@ -7,6 +7,7 @@ from typing import Protocol, runtime_checkable
 
 from ..domain.consenso_de_lectores import Lectura
 from ..domain.diploma import TextLine
+from ..domain.ficha_de_la_hoja import MarcasDeLaEsquina
 from ..domain.grouping import GroupingResult
 from ..domain.usuario import Usuario
 from .inventory import Inventory
@@ -351,4 +352,22 @@ class LectorDeEsquinas(Protocol):
 
     def leer_esquinas(self, source: PageSource, paginas: Sequence[int]) -> str:
         """El texto leído en esas esquinas, de arriba abajo y en el orden dado."""
+        ...
+
+
+@runtime_checkable
+class LectorDeMarcas(Protocol):
+    """Quien mira lo escrito a mano en las dos esquinas de arriba de una hoja: el número de acta (2026-12-03).
+
+    En dos tiempos, como los mosaicos de folios: ``armar`` recorta las esquinas
+    en el hilo que tiene el PDF abierto -- MuPDF no admite más de uno -- y
+    ``leer`` espera al proveedor, y puede ir en otro hilo.
+    """
+
+    def armar(self, source: PageSource, pagina: int, *, entera: bool = False) -> bytes | None:
+        """Las dos esquinas de arriba de la hoja -- o, con ``entera``, la franja de arriba entera -- en una imagen; ``None`` si no se recortan."""
+        ...
+
+    def leer(self, imagen: bytes, pagina: int) -> MarcasDeLaEsquina:
+        """Lo que se ve escrito a mano en esa imagen de la hoja ``pagina``."""
         ...

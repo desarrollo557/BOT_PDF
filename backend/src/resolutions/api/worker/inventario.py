@@ -213,6 +213,9 @@ def _acta_consejo_job(payload: dict, *, grado: bool = False) -> dict:
             ocr=HeaderAndPageOcr(language=taller.settings["ocr_language"]),
             resumidor=taller.resumidor(),
             lector_de_folios=taller.lector_de_folios(),
+            # El número de acta a mano en la esquina de cada hoja, mirado antes
+            # de cortar el libro de grados (2026-12-03).
+            lector_de_marcas=taller.lector_de_marcas() if grado else None,
             progress=taller.progress,
             control=taller.control,
             workers=int(taller.settings.get("page_workers") or 8),

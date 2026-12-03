@@ -169,8 +169,13 @@ from ..domain.ficha_de_la_hoja import (
     ABRE,
     SIGUE,
     VA_CON_OTRA,
+    FichaDeLaHoja,
+    MarcasDeLaEsquina,
     actas_razonadas,
     ficha_de_la_hoja,
+    hojas_de_muestra,
+    numera_sus_actas,
+    pide_otra_mirada,
     razonar_las_hojas,
     tipo_impreso,
 )
@@ -248,6 +253,7 @@ from .ports import (
     Band,
     DocumentAssembler,
     LectorDeEsquinas,
+    LectorDeMarcas,
     OcrEngine,
     OcrResult,
     PageSource,
@@ -456,12 +462,20 @@ class _HojasRazonadas:
 
     reparto: ActasDelPdf
     anotado: list[dict]
-    #: Las hojas que abren un acta con su «En la ciudad de Cartagena, a los…»:
-    #: se leen como acta aunque las reglas de siempre no las reconozcan.
+    #: Las hojas que abren un acta con su «En la ciudad de Cartagena, a los…» o
+    #: con su número de acta a mano: se leen como acta aunque las reglas de
+    #: siempre no las reconozcan.
     abren: frozenset[int]
 
 
-def _razonado_hoja_por_hoja(reparto: ActasDelPdf, paginas: Sequence[str]) -> _HojasRazonadas:
+def _abre_por_si_sola(ficha: FichaDeLaHoja) -> bool:
+    """Si la hoja trae lo que sólo trae la primera hoja de un acta: su número a mano, o su título y su apertura."""
+    return ficha.marcas.numero_de_acta is not None or (ficha.titulo is not None and ficha.apertura)
+
+
+def _razonado_hoja_por_hoja(
+    reparto: ActasDelPdf, paginas: Sequence[str], marcas: Mapping[int, MarcasDeLaEsquina] | None = None
+) -> _HojasRazonadas:
     """Cada hoja con su ficha y cada corte razonado con todas sus pistas (``ficha_de_la_hoja``, 2026-12-03).
 
     El operador, con UPD3859700: «solo divides por seguir los patrones, pero no
@@ -486,12 +500,14 @@ def _razonado_hoja_por_hoja(reparto: ActasDelPdf, paginas: Sequence[str]) -> _Ho
 
     Sólo se aplica lo seguro, y sólo se lleva la última hoja de su tramo: la
     de en medio no se arranca. Las hojas que el reparto dejó como de la
-    ceremonia sólo se parten por una hoja con su título y su apertura, y no
+    ceremonia sólo se parten por una hoja con su título y su apertura, o con su
+    número de acta a mano en la esquina (``marcas``, si la IA las miró), y no
     reciben hojas de otra acta; el acta del libro colectivo, que tiene sus
     hojas contadas, no se toca. Lo razonado de cada hoja va al resultado para
     poder mirarlo.
     """
-    fichas = [ficha_de_la_hoja(numero, texto) for numero, texto in enumerate(paginas, 1)]
+    marcas = marcas or {}
+    fichas = [ficha_de_la_hoja(numero, texto, marcas.get(numero)) for numero, texto in enumerate(paginas, 1)]
     decisiones = razonar_las_hojas(fichas)
     anotado = [
         {"pagina": ficha.pagina, "rasgos": ficha.rasgos(), **decision.as_dict()}
@@ -499,7 +515,11 @@ def _razonado_hoja_por_hoja(reparto: ActasDelPdf, paginas: Sequence[str]) -> _Ho
     ]
     por_hoja = {decision.pagina: decision for decision in decisiones}
     ficha_de = {ficha.pagina: ficha for ficha in fichas}
-    abren = frozenset(d.pagina for d in decisiones if d.decision == ABRE and ficha_de[d.pagina].apertura)
+    abren = frozenset(
+        d.pagina
+        for d in decisiones
+        if d.decision == ABRE and (ficha_de[d.pagina].apertura or ficha_de[d.pagina].marcas.numero_de_acta is not None)
+    )
     #: El acta del razonamiento en que queda cada hoja.
     acta_de = {pagina: indice for indice, acta in enumerate(actas_razonadas(decisiones)) for pagina in acta}
     contadas = [tramo for tramo in reparto.tramos if tramo.paginas_del_pdf]
@@ -511,8 +531,7 @@ def _razonado_hoja_por_hoja(reparto: ActasDelPdf, paginas: Sequence[str]) -> _Ho
         decision = por_hoja.get(pagina)
         if decision is None or decision.decision != ABRE or not decision.segura:
             return False
-        ficha = ficha_de[pagina]
-        return not tramo.ceremonia or (ficha.titulo is not None and ficha.apertura)
+        return not tramo.ceremonia or _abre_por_si_sola(ficha_de[pagina])
 
     # 1. La hoja que abre con pruebas parte su tramo.
     tramos: list[TramoDeActa] = []
@@ -1564,7 +1583,11 @@ class InventariarActa:
         motor_de_lectura=None,
         #: «apagada», «sombra» o «activa» (``Settings.certeza``).
         modo_certeza: str = "apagada",
+        #: Quien mira con la IA el número de acta escrito a mano en la esquina
+        #: de cada hoja, antes de cortar (2026-12-03). Sólo con «OCR + IA».
+        lector_de_marcas: LectorDeMarcas | None = None,
     ) -> None:
+        self._lector_de_marcas = lector_de_marcas
         self._motor_de_lectura = motor_de_lectura
         self._modo_certeza = modo_certeza
         self._indices: dict = {}
@@ -1683,8 +1706,9 @@ class InventariarActa:
             # abre otra. El libro colectivo no: sus tramos van con su lista.
             reparto = _partido_por_las_puntas(reparto, paginas)
             if self._perfil.razona_hoja_por_hoja:
-                # La ficha de cada hoja y cada corte razonado (2026-12-03).
-                razonado = _razonado_hoja_por_hoja(reparto, paginas)
+                # La ficha de cada hoja y cada corte razonado, con el número de
+                # acta de la esquina si la IA lo miró (2026-12-03).
+                razonado = _razonado_hoja_por_hoja(reparto, paginas, self._leer_las_marcas(source, paginas))
                 reparto, self._razonamiento, abren_un_acta = razonado.reparto, razonado.anotado, razonado.abren
         if foliadas is None:
             # La fuente no sabe medir tinta: se dan por foliadas todas, que es
@@ -2073,6 +2097,66 @@ class InventariarActa:
                 continue
             leidas[numero - 1] = mejor_lectura(capa, formulario)
         return leidas
+
+    def _leer_las_marcas(self, source: PageSource, textos: Sequence[str]) -> dict[int, MarcasDeLaEsquina]:
+        """El número de acta a mano en la esquina de cada hoja, mirado por la IA antes de cortar (2026-12-03).
+
+        Primero las dos esquinas de una muestra repartida por el libro
+        (``hojas_de_muestra``): si no numera sus actas (``numera_sus_actas``), el
+        resto no se paga. Si numera, las de las demás hojas; y a la hoja sin
+        número cuyo número decidiría algo (``pide_otra_mirada``), la franja de
+        arriba entera: el número también va en el centro. La hoja que no se pudo
+        mirar queda como sin mirar -- su silencio no dice nada --, y sin
+        «OCR + IA» no se mira ninguna.
+        """
+        total = len(textos)
+        if self._lector_de_marcas is None or total < 2:
+            return {}
+        muestra = hojas_de_muestra(total)
+        marcas = self._marcas_de(source, muestra, total)
+        if not numera_sus_actas(marcas.values()):
+            logger.info("en %s hojas de muestra no hay número de acta a mano: no se miran las demás", len(muestra))
+            return marcas
+        marcas.update(self._marcas_de(source, [p for p in range(1, total + 1) if p not in marcas], total))
+        otra = [p for p, marca in sorted(marcas.items()) if pide_otra_mirada(ficha_de_la_hoja(p, textos[p - 1], marca))]
+        for pagina, marca in self._marcas_de(source, otra, total, entera=True).items():
+            if marca.numero_de_acta is not None:
+                marcas[pagina] = marca
+        return marcas
+
+    def _marcas_de(
+        self, source: PageSource, paginas: Sequence[int], total: int, *, entera: bool = False
+    ) -> dict[int, MarcasDeLaEsquina]:
+        """Las marcas de esas hojas. Se recortan aquí -- MuPDF no admite más de un hilo -- y se miran a la vez."""
+        lector = self._lector_de_marcas
+        if lector is None or not paginas:
+            return {}
+        marcas: dict[int, MarcasDeLaEsquina] = {}
+        with hilos(LECTURAS_A_LA_VEZ) as proveedor:
+            vuelo: list[tuple[int, Future]] = []
+            for pagina in paginas:
+                self._control.check()
+                imagen = lector.armar(source, pagina, entera=entera)
+                if imagen:
+                    vuelo.append((pagina, proveedor.submit(lector.leer, imagen, pagina)))
+            for hechas, (pagina, futuro) in enumerate(vuelo, start=1):
+                aguardar(futuro, self._control)
+                try:
+                    marca = futuro.result()
+                except Exception:  # noqa: BLE001 - la hoja se queda sin mirar
+                    logger.warning("no se pudo mirar la esquina de la página %s", pagina, exc_info=True)
+                    continue
+                if marca.leida:
+                    marcas[pagina] = marca
+                self._report(
+                    ProgressEvent(
+                        stage=Stage.INVENTORYING,
+                        done=hechas,
+                        total=len(vuelo),
+                        detail=f"mirando el número de acta en la esquina de {len(vuelo)} de {total} hoja(s)",
+                    )
+                )
+        return marcas
 
     def _pedir_folios(
         self, source: PageSource, lecturas: list[_Lectura], foliadas: list[int], proveedor

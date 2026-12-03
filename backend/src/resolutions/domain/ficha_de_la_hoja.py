@@ -27,16 +27,34 @@ Las marcas de la esquina de UPD3859700, medidas en sus 132 hojas: arriba, a
 tinta y con su raya, el **número de acta** del libro («#73»), uno por acta y
 nunca en la hoja que la continúa; a la derecha, a lápiz, el **folio** del
 archivo («55/V»: el folio 55, con su vuelto escrito). El número de acta abre,
-pero no va en el orden del escaneo (la hoja 35 lleva el #29 y la 29 el #30): no
-se le pide que siga al anterior.
+pero no va en el orden del escaneo (la hoja 35 lleva el #29 y la 29 el #30; las
+hojas 86-88 llevan el #42-#44, detrás del #54 de la 66): no se le pide que siga
+al anterior.
+
+**La IA mira la esquina antes de cortar** (fase 2, 2026-12-03), sólo con
+«OCR + IA». El OCR de pago no lee esas marcas: con el membrete al lado devuelve
+la esquina como una imagen (``![img-0.jpeg]``), y sin él no lee el «#». Lo lee
+el chat con visión (``mistral-medium``), una hoja por consulta: primero las dos
+esquinas de arriba y, si ahí no ve nada y el número decidiría algo, la franja
+entera (el #61 de la hoja 74 va en el centro). Medido en UPD3859700 contra 23
+hojas miradas en el papel: vio el número en 15 de las 17 que lo llevan y no
+inventó ninguno en las 6 que no; la cifra exacta, en 9 de las 15 (el 4 y el 7,
+el 5 y el 6 se le confunden). En el libro entero tomó una vez una cifra a
+máquina por el número («1.976/77» de la hoja 130). Por eso del número sólo
+cuenta que **está**: abre. Y su falta en un libro que numera cada acta dice que
+la hoja sigue, pero no lo **prueba**. Se le piden también el folio y el año para
+que no los confunda con el número, pero no se usan: el año se lo inventa en
+hojas que no lo llevan, y el folio ya lo lee la cadena de siempre, con la
+foliación seguida que lo comprueba.
 """
 
 from __future__ import annotations
 
 import difflib
+import json
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -53,16 +71,124 @@ VA_CON_OTRA = "va con otra acta"
 class MarcasDeLaEsquina:
     """Lo escrito a mano en las esquinas de arriba de la hoja: lo lee la IA, el OCR no."""
 
-    #: El número de acta del libro, a tinta con su raya: «#73».
+    #: El número de acta del libro, a tinta con su raya: «#73». Que esté es
+    #: seguro; la cifra, no siempre (el 4 y el 7 se confunden a mano).
     numero_de_acta: int | None = None
-    #: El folio del archivo, a lápiz: «55/V» es el 55.
-    folio: int | None = None
-    #: La «V» del folio: su vuelto también va escrito y es la hoja siguiente.
-    vuelto: bool = False
-    #: El año escrito en grande al margen, en la primera acta de cada año: «1966».
-    anio: int | None = None
     #: Si alguien miró la esquina. Sin «OCR + IA» nadie la mira, y su silencio no dice nada.
     leida: bool = False
+
+
+#: Dónde se mira el número de acta, como fracciones de la hoja (x0, y0, x1, y1).
+#: La primera mirada, las dos esquinas de arriba: a la izquierda bajo «FACULTAD DE
+#: MEDICINA / SECRETARIA» hasta 1966, a la derecha bajo «Apartado Aéreo 1382» en
+#: 1970 (UPD3859700). En una prueba, de 17 hojas numeradas vio 16, y ninguno en
+#: 6 sin número.
+ESQUINA_IZQUIERDA = (0.03, 0.03, 0.32, 0.22)
+ESQUINA_DERECHA = (0.62, 0.03, 0.99, 0.23)
+#: La segunda mirada, la franja de arriba entera: el número que va en el centro,
+#: sobre el membrete, cuando el año ocupa la esquina («1965» y el #61 de la hoja
+#: 74). Sola vio 15 de las 17: se le escapan otros, por eso va detrás.
+FRANJA_DE_ARRIBA = (0.0, 0.0, 1.0, 0.23)
+
+#: Lo que se le pide a la IA que mira la parte de arriba de una hoja. Se le piden
+#: también el folio y el año para que no los tome por el número del acta: con
+#: sólo el número, de diez hojas numeradas vio una (2026-12-03). Sólo cuenta el número.
+INSTRUCCIONES_PARA_LEER_LA_ESQUINA = (
+    "Eres un archivista que revisa un libro de actas de grado. La imagen es la parte de arriba de una hoja, con su "
+    "etiqueta impresa a la izquierda (P62): o sus dos esquinas, una al lado de la otra, o la franja entera de lado "
+    "a lado. Lo impreso a máquina o en imprenta no cuenta: el membrete, «UNIVERSIDAD DE CARTAGENA», «FACULTAD DE "
+    "MEDICINA», «Apartado Postal 195», «Apartado Aéreo 1382», «Forma F3-19», «-2-», «Pág. Nº 2». Di de la etiqueta "
+    "solo lo escrito A MANO:\n"
+    "- numero_de_acta: el número del acta, a tinta: un signo # escrito deprisa (parece una H inclinada o una cruz) "
+    "seguido de una o dos cifras, con una raya larga en diagonal por debajo que lo subraya. La raya no es una cifra. "
+    "«#53» es 53. Puede ir a la izquierda, en el centro sobre el membrete o a la derecha. Mira cada cifra con "
+    "cuidado: el 4 y el 7, el 5 y el 6, el 3 y el 8 se parecen a mano.\n"
+    "- folio: el número a lápiz del archivo, a veces con «/V» detrás: «39/V», «57».\n"
+    "- anio: un año escrito en grande a mano: «1966».\n"
+    "Si una marca no está, o no se ve clara, null. No inventes ni deduzcas números de las hojas vecinas."
+)
+#: La forma de la respuesta: la hoja de la etiqueta con sus tres marcas.
+ESQUEMA_DE_LA_ESQUINA = {
+    "type": "object",
+    "properties": {
+        "hojas": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "etiqueta": {"type": "integer"},
+                    "numero_de_acta": {"type": ["integer", "null"]},
+                    "folio": {"type": ["string", "null"]},
+                    "anio": {"type": ["integer", "null"]},
+                },
+                "required": ["etiqueta", "numero_de_acta", "folio", "anio"],
+            },
+        }
+    },
+    "required": ["hojas"],
+}
+#: El número de acta más alto que se cree: «486» es la raya leída como cifra.
+NUMERO_DE_ACTA_MAXIMO = 999
+
+
+def marcas_de_la_respuesta(texto: str | None, pagina: int | None = None) -> MarcasDeLaEsquina:
+    """Las marcas que la IA dice ver en la hoja ``pagina``, de su respuesta en JSON. Sin respuesta que se entienda, sin mirar.
+
+    ``{"hojas": [{"etiqueta": 62, "numero_de_acta": 53, …}]}`` es la hoja mirada
+    con el #53; ``null``, la hoja mirada sin número. Si la etiqueta no es la de
+    la hoja, la única que haya. También vale «"#53"» como texto.
+    """
+    try:
+        respuesta = json.loads(texto or "")
+    except ValueError:
+        return MarcasDeLaEsquina()
+    hojas = respuesta.get("hojas") if isinstance(respuesta, dict) else None
+    if not isinstance(hojas, list):
+        return MarcasDeLaEsquina()
+    hojas = [hoja for hoja in hojas if isinstance(hoja, dict) and "numero_de_acta" in hoja]
+    suya = [hoja for hoja in hojas if hoja.get("etiqueta") == pagina] or (hojas if len(hojas) == 1 else [])
+    if not suya:
+        return MarcasDeLaEsquina()
+    valor = suya[0]["numero_de_acta"]
+    if isinstance(valor, str):
+        cifras = re.search(r"\d{1,4}", valor)
+        valor = int(cifras.group()) if cifras else None
+    numero = valor if isinstance(valor, int) and not isinstance(valor, bool) and 1 <= valor <= NUMERO_DE_ACTA_MAXIMO else None
+    return MarcasDeLaEsquina(numero_de_acta=numero, leida=True)
+
+
+#: Cuántas hojas se miran primero, repartidas por el libro, para saber si numera
+#: sus actas: si no, el resto no se paga.
+HOJAS_DE_MUESTRA = 10
+#: Cuántas de la muestra tienen que traer número para mirar el libro entero. En
+#: un libro que numera cada acta lo trae más de la mitad de sus hojas.
+NUMERADAS_EN_LA_MUESTRA = 2
+
+
+def hojas_de_muestra(total: int, cuantas: int = HOJAS_DE_MUESTRA) -> list[int]:
+    """Las hojas que se miran primero, repartidas de la primera a la última: las del principio pueden ser portadas."""
+    if total <= cuantas:
+        return list(range(1, total + 1))
+    return sorted({1 + round(indice * (total - 1) / (cuantas - 1)) for indice in range(cuantas)})
+
+
+def numera_sus_actas(marcas: Iterable[MarcasDeLaEsquina]) -> bool:
+    """Si las esquinas miradas dicen que el libro numera sus actas a mano: al menos ``NUMERADAS_EN_LA_MUESTRA`` con número."""
+    return sum(1 for marca in marcas if marca.numero_de_acta is not None) >= NUMERADAS_EN_LA_MUESTRA
+
+
+def pide_otra_mirada(ficha: FichaDeLaHoja) -> bool:
+    """Si a la hoja mirada sin número le vale la pena la franja entera: sólo si su número decidiría algo.
+
+    No la que ya abre por su texto -- título y apertura -- ni la que dice ser la
+    hoja 2 de su acta, que no lo lleva.
+    """
+    return (
+        ficha.marcas.leida
+        and ficha.marcas.numero_de_acta is None
+        and not (ficha.titulo is not None and ficha.apertura)
+        and ficha.pagina_del_acta is None
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,13 +218,9 @@ class FichaDeLaHoja:
         """Cada característica de la hoja, en palabras: lo que el bot anota antes de decidir."""
         rasgos: list[str] = []
         if self.marcas.numero_de_acta is not None:
-            rasgos.append(f"número de acta #{self.marcas.numero_de_acta} a mano en la esquina")
+            rasgos.append(f"número de acta a mano en la esquina (la IA leyó #{self.marcas.numero_de_acta})")
         elif self.marcas.leida:
             rasgos.append("sin número de acta en la esquina")
-        if self.marcas.folio is not None:
-            rasgos.append(f"folio {self.marcas.folio}{'/V' if self.marcas.vuelto else ''} del archivo")
-        if self.marcas.anio is not None:
-            rasgos.append(f"el año {self.marcas.anio} escrito al margen")
         if self.membrete:
             rasgos.append("membrete impreso")
         if self.titulo:
@@ -550,7 +672,7 @@ def _cerca(una: date | None, otra: date | None) -> bool:
 def _por_que_abre(ficha: FichaDeLaHoja) -> list[str]:
     razones = []
     if ficha.marcas.numero_de_acta is not None:
-        razones.append(f"lleva el número de acta #{ficha.marcas.numero_de_acta} a mano en la esquina")
+        razones.append(f"lleva número de acta a mano en la esquina (#{ficha.marcas.numero_de_acta})")
     if ficha.titulo:
         razones.append(f"trae el título «{ficha.titulo}»")
     if ficha.apertura:
@@ -656,7 +778,10 @@ def razonar_las_hojas(fichas: Sequence[FichaDeLaHoja]) -> tuple[DecisionDeLaHoja
             esperan = []
             actas.append(nueva)
             continue
-        continua = _por_que_continua(ficha)
+        # Lo que prueba que continúa -- su «-2-», su lista -- y lo que sólo lo
+        # sugiere: la esquina sin número, que puede ser un número que la IA no vio.
+        pruebas = _por_que_continua(ficha)
+        continua = list(pruebas)
         if libro_numerado and ficha.marcas.leida and ficha.marcas.numero_de_acta is None:
             continua.append("no lleva número de acta en la esquina, y en este libro cada acta lleva el suyo")
         if not continua:
@@ -674,7 +799,10 @@ def razonar_las_hojas(fichas: Sequence[FichaDeLaHoja]) -> tuple[DecisionDeLaHoja
         if not no:
             decisiones.append(
                 DecisionDeLaHoja(
-                    ficha.pagina, SIGUE, (*continua, *si, f"puede ser del acta de la hoja {delante.hojas[0]}"), prueba=True
+                    ficha.pagina,
+                    SIGUE,
+                    (*continua, *si, f"puede ser del acta de la hoja {delante.hojas[0]}"),
+                    prueba=bool(pruebas),
                 )
             )
             delante.con(ficha)

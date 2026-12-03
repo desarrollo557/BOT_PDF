@@ -18,12 +18,17 @@ from datetime import date
 
 from resolutions.domain.ficha_de_la_hoja import (
     ABRE,
+    HOJAS_DE_MUESTRA,
     SIGUE,
     VA_CON_OTRA,
+    MarcasDeLaEsquina,
     actas_razonadas,
     apertura_en,
     es_encabezado_de_la_hoja_2,
     ficha_de_la_hoja,
+    hojas_de_muestra,
+    marcas_de_la_respuesta,
+    numera_sus_actas,
     razonar_las_hojas,
     tipo_impreso,
 )
@@ -211,3 +216,209 @@ class TestElInventario:
         # La de la hoja 2 en el FUID: sus dos hojas, en el orden de su PDF.
         de_la_4 = [fila for fila in outcome.filas if fila.pagina_inicial == 4]
         assert de_la_4 and all(fila.hojas_del_pdf == (4, 3) for fila in de_la_4)
+
+
+# -- Fase 2: el número de acta a mano en la esquina, mirado por la IA ---------
+
+#: Una hoja cuyo texto no dice nada: el OCR no sacó ni el título ni la apertura.
+_SUCIA = _MEMBRETE + "rt -. ,i'l nn. ttq\nmm ,. ii -- ' .:\n"
+
+
+def _numerada(numero: int) -> MarcasDeLaEsquina:
+    return MarcasDeLaEsquina(numero_de_acta=numero, leida=True)
+
+
+_SIN_NUMERO = MarcasDeLaEsquina(leida=True)
+
+
+class TestLasMarcasDeLaEsquina:
+    @staticmethod
+    def _respuesta(numero, etiqueta=62, folio="39/V", anio=None):
+        import json
+
+        return json.dumps({"hojas": [{"etiqueta": etiqueta, "numero_de_acta": numero, "folio": folio, "anio": anio}]})
+
+    def test_la_respuesta_de_la_ia(self):
+        assert marcas_de_la_respuesta(self._respuesta(53), 62) == _numerada(53)
+        assert marcas_de_la_respuesta(self._respuesta(None, anio=1966), 62) == _SIN_NUMERO
+        assert marcas_de_la_respuesta(self._respuesta("#44"), 62) == _numerada(44)
+        # La única hoja de la respuesta, aunque la etiqueta salga mal leída.
+        assert marcas_de_la_respuesta(self._respuesta(53, etiqueta=82), 62) == _numerada(53)
+        # Lo que no es un número de acta: mirada, pero sin número.
+        assert marcas_de_la_respuesta(self._respuesta(0), 62) == _SIN_NUMERO
+        assert marcas_de_la_respuesta(self._respuesta(True), 62) == _SIN_NUMERO
+        assert marcas_de_la_respuesta(self._respuesta(4860), 62) == _SIN_NUMERO
+        # Sin respuesta que se entienda, la hoja queda sin mirar: su silencio no dice nada.
+        assert not marcas_de_la_respuesta("no veo nada", 62).leida
+        assert not marcas_de_la_respuesta('{"numero_de_acta": 53}', 62).leida
+        assert not marcas_de_la_respuesta('{"hojas": []}', 62).leida
+        assert not marcas_de_la_respuesta(None, 62).leida
+
+    def test_la_franja_entera_solo_si_su_numero_decidiria_algo(self):
+        from resolutions.domain.ficha_de_la_hoja import pide_otra_mirada
+
+        assert pide_otra_mirada(ficha_de_la_hoja(2, _SUCIA, _SIN_NUMERO))
+        assert not pide_otra_mirada(ficha_de_la_hoja(2, _SUCIA, _numerada(44)))  # ya lo vio
+        assert not pide_otra_mirada(ficha_de_la_hoja(2, _SUCIA))  # no se miró
+        assert not pide_otra_mirada(ficha_de_la_hoja(1, _COLECTIVA_1966, _SIN_NUMERO))  # abre por su texto
+        assert not pide_otra_mirada(ficha_de_la_hoja(3, _HOJA_2_DE_1966, _SIN_NUMERO))  # es la hoja 2
+
+    def test_la_muestra_va_de_la_primera_a_la_ultima(self):
+        muestra = hojas_de_muestra(132)
+        assert len(muestra) == HOJAS_DE_MUESTRA and muestra[0] == 1 and muestra[-1] == 132
+        assert hojas_de_muestra(4) == [1, 2, 3, 4]
+
+    def test_un_numero_solo_no_hace_un_libro_numerado(self):
+        assert not numera_sus_actas([_numerada(5), _SIN_NUMERO, _SIN_NUMERO])
+        assert numera_sus_actas([_numerada(5), _SIN_NUMERO, _numerada(6)])
+
+    def test_el_numero_de_acta_abre_aunque_el_texto_no_diga_nada(self):
+        sin_mirar = razonar_las_hojas([ficha_de_la_hoja(1, _COLECTIVA_1966), ficha_de_la_hoja(2, _SUCIA)])
+        assert sin_mirar[1].decision == SIGUE
+        mirada = razonar_las_hojas([ficha_de_la_hoja(1, _COLECTIVA_1966), ficha_de_la_hoja(2, _SUCIA, _numerada(44))])
+        assert mirada[1].decision == ABRE
+        assert any("número de acta a mano" in razon for razon in mirada[1].razones)
+        assert "número de acta a mano en la esquina (la IA leyó #44)" in ficha_de_la_hoja(2, _SUCIA, _numerada(44)).rasgos()
+
+    def test_la_esquina_sin_numero_sugiere_que_sigue_pero_no_lo_prueba(self):
+        # Un libro que numera cada acta: la hoja sin número sigue, pero un número
+        # que la IA no vio no basta para soldarla a la de delante.
+        fichas = [
+            ficha_de_la_hoja(1, _COLECTIVA_1966, _numerada(10)),
+            ficha_de_la_hoja(2, _SUCIA, _SIN_NUMERO),
+            ficha_de_la_hoja(3, _ESPECIAL_1967, _numerada(11)),
+            ficha_de_la_hoja(4, _COLECTIVA_1965, _numerada(12)),
+        ]
+        decisiones = razonar_las_hojas(fichas)
+        assert decisiones[1].decision == SIGUE and not decisiones[1].prueba
+        assert any("cada acta lleva el suyo" in razon for razon in decisiones[1].razones)
+
+    def test_el_numero_parte_tambien_lo_que_las_reglas_dejaron_como_ceremonia(self):
+        from resolutions.application.acta_consejo import _razonado_hoja_por_hoja
+        from resolutions.domain.acta_consejo import ActasDelPdf, TramoDeActa
+
+        reparto = ActasDelPdf(tramos=(TramoDeActa(1, 1), TramoDeActa(2, 3, ceremonia=True)))
+        hojas = [_COLECTIVA_1966, _SUCIA, _SUCIA]
+        assert _razonado_hoja_por_hoja(reparto, hojas).reparto is reparto
+        razonado = _razonado_hoja_por_hoja(reparto, hojas, {3: _numerada(45)})
+        assert [(t.en_el_pdf, t.ceremonia) for t in razonado.reparto.tramos] == [((1,), False), ((2,), True), ((3,), True)]
+        assert 3 in razonado.abren
+
+
+class _LectorDeMarcas:
+    """Un lector de la esquina de mentira: las marcas de cada hoja, y qué se le pidió mirar.
+
+    ``en_el_centro``: los números que sólo se ven con la franja entera.
+    """
+
+    def __init__(self, marcas, en_el_centro=None):
+        self._marcas = marcas
+        self._en_el_centro = en_el_centro or {}
+        self.miradas: list[int] = []
+        self.enteras: list[int] = []
+
+    def armar(self, source, pagina, *, entera=False):
+        return f"{'franja' if entera else 'esquinas'} {pagina}".encode()
+
+    def leer(self, imagen, pagina):
+        if imagen.startswith(b"franja"):
+            self.enteras.append(pagina)
+            return self._en_el_centro.get(pagina, _SIN_NUMERO)
+        self.miradas.append(pagina)
+        return self._marcas.get(pagina, _SIN_NUMERO)
+
+
+class TestLaEsquinaEnElInventario:
+    def test_el_numero_de_la_esquina_parte_el_pdf(self):
+        from test_acta_consejo import Fuente
+
+        from resolutions.application.acta_consejo import GRADO, InventariarActa
+
+        lector = _LectorDeMarcas({1: _numerada(10), 2: _numerada(11)})
+        outcome = InventariarActa(perfil=GRADO, lector_de_marcas=lector).execute(
+            Fuente([_COLECTIVA_1966, _SUCIA]), document_name="UPD0000010 ACTAS DE GRADO 1961-1975.pdf"
+        )
+        assert sorted(lector.miradas) == [1, 2]
+        assert [tuple(s.paginas) for s in outcome.sesiones] == [(1,), (2,)]
+        assert outcome.razonamiento_de_las_hojas[1]["decision"] == ABRE
+
+    def test_el_libro_que_no_numera_sus_actas_solo_paga_la_muestra(self):
+        from test_acta_consejo import Fuente
+
+        from resolutions.application.acta_consejo import GRADO, InventariarActa
+
+        hojas = [_COLECTIVA_1965, _DE_UNO_1966, _ESPECIAL_1967] * 5
+        lector = _LectorDeMarcas({})
+        InventariarActa(perfil=GRADO, lector_de_marcas=lector).execute(
+            Fuente(hojas), document_name="UPD0000011 ACTAS DE GRADO 1961-1975.pdf"
+        )
+        assert sorted(lector.miradas) == hojas_de_muestra(len(hojas))
+        assert lector.enteras == []
+
+    def test_el_numero_del_centro_con_la_franja_entera(self):
+        from test_acta_consejo import Fuente
+
+        from resolutions.application.acta_consejo import GRADO, InventariarActa
+
+        # El #61 de la hoja 74 de UPD3859700: el año ocupa la esquina y el
+        # número va en el centro. Las esquinas no lo ven; la franja entera, sí.
+        hojas = [_COLECTIVA_1966, _ESPECIAL_1967, _SUCIA]
+        lector = _LectorDeMarcas({1: _numerada(60), 2: _numerada(61)}, en_el_centro={3: _numerada(62)})
+        outcome = InventariarActa(perfil=GRADO, lector_de_marcas=lector).execute(
+            Fuente(hojas), document_name="UPD0000012 ACTAS DE GRADO 1961-1975.pdf"
+        )
+        # Sólo la hoja sucia: las otras ya traen su número, o abren por su texto.
+        assert lector.enteras == [3]
+        assert [tuple(s.paginas) for s in outcome.sesiones] == [(1,), (2,), (3,)]
+
+
+class TestElLectorDeLaEsquina:
+    """El adaptador: las dos esquinas en una imagen, y la pregunta al chat con visión."""
+
+    class _Fuente:
+        def render(self, pagina, band=None, dpi=200):
+            import io
+
+            from PIL import Image
+
+            salida = io.BytesIO()
+            Image.new("L", (int((band.x1 - band.x0) * 1000), 80), 255).save(salida, "PNG")
+            return salida.getvalue()
+
+    class _Chat:
+        def __init__(self, respuesta):
+            self.respuesta = respuesta
+            self.pedidos: list[dict] = []
+
+        def preguntar(self, texto, **opciones):
+            self.pedidos.append(opciones)
+            return self.respuesta
+
+    def test_las_dos_esquinas_juntas_y_la_respuesta_en_marcas(self):
+        import io
+
+        from PIL import Image
+
+        from resolutions.adapters.marcas_de_la_esquina import LectorDeMarcasConVision
+        from resolutions.domain.ficha_de_la_hoja import ESQUEMA_DE_LA_ESQUINA
+
+        chat = self._Chat(TestLasMarcasDeLaEsquina._respuesta(53, etiqueta=7))
+        lector = LectorDeMarcasConVision(chat)
+        imagen = lector.armar(self._Fuente(), 7)
+        assert imagen is not None and imagen[:2] == b"\xff\xd8"  # JPEG
+        # La etiqueta, la esquina izquierda y la derecha; o la etiqueta y la franja entera.
+        assert Image.open(io.BytesIO(imagen)).width == 200 + 290 + 60 + 370
+        assert Image.open(io.BytesIO(lector.armar(self._Fuente(), 7, entera=True))).width == 200 + 1000
+        assert lector.leer(imagen, 7) == _numerada(53)
+        pedido = chat.pedidos[0]
+        assert pedido["imagenes"] == [imagen] and pedido["esquema"] == ESQUEMA_DE_LA_ESQUINA
+        assert pedido["validar"](TestLasMarcasDeLaEsquina._respuesta(None, etiqueta=7)) and not pedido["validar"]("no sé")
+
+    def test_la_hoja_que_no_se_recorta_queda_sin_mirar(self):
+        from resolutions.adapters.marcas_de_la_esquina import LectorDeMarcasConVision
+
+        class Rota:
+            def render(self, *args, **kwargs):
+                raise RuntimeError("página dañada")
+
+        assert LectorDeMarcasConVision(self._Chat("")).armar(Rota(), 3) is None
