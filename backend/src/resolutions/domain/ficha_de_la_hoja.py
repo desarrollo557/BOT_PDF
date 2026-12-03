@@ -326,13 +326,15 @@ def _partes_del_titulo(renglon: str) -> list[str] | None:
     palabras = re.findall(r"[A-Z]+", renglon.replace("0", "O"))
     mejor: tuple[float, int, int] | None = None
     for delante in range(BASURA_DELANTE + 1):
-        if delante and len(palabras[delante - 1]) > 2:
+        if delante and (delante > len(palabras) or len(palabras[delante - 1]) > 2):
             break
         for cuantas in (2, 3, 4):
             junto = "".join(palabras[delante : delante + cuantas])
             if not junto.startswith("A") or len(junto) < len(_ACTA_DE_GRADO) - 2:
                 continue
-            parecido = difflib.SequenceMatcher(None, junto, _ACTA_DE_GRADO).ratio()
+            # Se compara lo que ocupa el título y no más: la basura que el OCR
+            # pega detrás -- «ACTA TE GR-DAVC» -- no lo hace menos título.
+            parecido = difflib.SequenceMatcher(None, junto[: len(_ACTA_DE_GRADO)], _ACTA_DE_GRADO).ratio()
             if mejor is None or parecido > mejor[0]:
                 mejor = (parecido, delante, cuantas)
     if mejor is None or mejor[0] < PARECIDO_DEL_TITULO:
@@ -376,6 +378,31 @@ def _titulo_de(renglon: str) -> str | None:
     return titulo
 
 
+#: En cuántos renglones del cuerpo se busca el título: debajo del bloque
+#: «Graduación: Mayo 10/77 · Ceremonia privada · Promoción: 1.975/76», que el
+#: OCR lee antes que el título si comparten renglón (UPD3859700 hoja 131).
+RENGLONES_DEL_TITULO = 6
+#: Un renglón de hasta estas palabras puede ser medio título: «ACTA TE» y, en el
+#: siguiente, «GR-DAVC» (hoja 131, «ACTA DE GRADO.- Graduación…» a tinta gastada).
+PALABRAS_DE_MEDIO_TITULO = 3
+
+
+def _titulo_desde(renglones: Sequence[str], indice: int) -> str | None:
+    """El título que empieza en el renglón ``indice``, también partido en dos renglones: «ACTA TE» / «GR-DAVC»."""
+    renglon = renglones[indice]
+    if titulo := _titulo_de(renglon):
+        return titulo
+    if len(re.findall(r"[A-Z]+", renglon)) <= PALABRAS_DE_MEDIO_TITULO and indice + 1 < len(renglones):
+        return _titulo_de(f"{renglon} {renglones[indice + 1]}")
+    return None
+
+
+def _titulo_en(renglones: Sequence[str]) -> str | None:
+    """El título del acta en los primeros renglones del cuerpo."""
+    ventana = renglones[:RENGLONES_DEL_TITULO]
+    return next((titulo for indice in range(len(ventana)) if (titulo := _titulo_desde(ventana, indice))), None)
+
+
 #: El número de la hoja dentro de su acta, solo en su renglón: «-2-», «#2.-».
 _HOJA_SUELTA = re.compile(r"^\W{0,4}(?:[-–—]\s*([2-9])\s*[-–—]|#\s*([2-9])\b)\W{0,4}$")
 #: Y rotulado: «Pág. Nº 3», «Pág. #2», «Hoja 2», y como lo deja el OCR: «PAFG. M
@@ -396,6 +423,19 @@ _EN_LA = re.compile(r"\b[ES][NM]\W+(?:L[AO]\W*|\S{1,2}\W+){0,2}$")
 _EN_CARTAGENA = re.compile(r"\bE[NM]\s+CART?A[GJ]E?N")
 #: Lo que hace el órgano al abrir el acta: «se instaló», «se constituyó», «se reunió».
 _SE_INSTALO = re.compile(r"\b(?:INSTAL|CONSTITU|REUNI)\w*")
+#: Cuánto se tiene que parecer a «INSTALO» la palabra que el OCR estropeó:
+#: «INATALD» (0,71) e «INETALO» (0,86) lo son (UPD3859700 hojas 132 y 46);
+#: «INTEGRADO» (0,62) e «INSTITUTO» (0,62), no.
+PARECIDO_DE_SE_INSTALO = 0.7
+
+
+def _se_instalo(trozo: str) -> bool:
+    """«se instaló», «se constituyó», «se reunió», también con letras cambiadas: «8 INATALD EN D 9CAATC»."""
+    if _SE_INSTALO.search(trozo):
+        return True
+    return any(_parecida(palabra, "INSTALO", PARECIDO_DE_SE_INSTALO) for palabra in re.findall(r"\b[A-Z]{6,8}\b", trozo))
+
+
 #: Hasta dónde del cuerpo puede estar la apertura: al principio, no en la cita del cierre.
 LETRAS_DE_LA_APERTURA = 450
 
@@ -495,6 +535,20 @@ def fecha_de_la_frase(trozo: str) -> date | None:
     return None
 
 
+def dice_dia_y_anio(trozo: str) -> bool:
+    """Si tras «a los» vienen el día y el año, aunque el mes no se lea: «a les veiate y trea (23) dia dl d LAR d 1.978».
+
+    Es la fórmula de la apertura sin el mes, que el OCR pierde en las actas a
+    tinta gastada (UPD3859700 hojas 132 y 46, «del mes de EN RO de 1.963»). No
+    da fecha: sin mes no la hay.
+    """
+    for hallado in _A_LOS.finditer(trozo):
+        resto = trozo[hallado.end() : hallado.end() + LETRAS_DE_LA_FECHA]
+        if _dia_de(resto) is not None and _ANIO.search(resto):
+            return True
+    return False
+
+
 #: Un renglón de una lista numerada: «31-CORREA PUPO NELSON», «. • 28-CAOERES».
 _RENGLON_NUMERADO = re.compile(r"^\W{0,6}(\d{1,3})\s*[-.)]\s*[-\s]*[A-Z]{2,}")
 #: Cuántos renglones seguidos hacen una lista.
@@ -535,7 +589,7 @@ def _cabeza_y_cuerpo(renglones: Sequence[str]) -> tuple[bool, int, int]:
     ultimo_del_membrete = -1
     inicio_del_cuerpo = None
     for indice, renglon in enumerate(renglones[:RENGLONES_DE_LA_CABEZA]):
-        if _titulo_de(renglon) or es_encabezado_de_la_hoja_2(renglon) or apertura_en(renglon) is not None:
+        if _titulo_desde(renglones, indice) or es_encabezado_de_la_hoja_2(renglon) or apertura_en(renglon) is not None:
             inicio_del_cuerpo = indice
             break
         if _es_membrete(renglon):
@@ -559,11 +613,8 @@ def tipo_impreso(texto: str | None) -> str | None:
     """
     renglones = [r for r in (renglon.strip() for renglon in _plano(texto or "").splitlines()) if _CON_PALABRAS.search(r)]
     _membrete, _fin, inicio = _cabeza_y_cuerpo(renglones)
-    for renglon in renglones[inicio : inicio + 3]:
-        titulo = _titulo_de(renglon)
-        if titulo and titulo.split()[-1] in CALIFICATIVOS_DEL_ACTA:
-            return titulo
-    return None
+    titulo = _titulo_en(renglones[inicio:])
+    return titulo if titulo and titulo.split()[-1] in CALIFICATIVOS_DEL_ACTA else None
 
 
 def ficha_de_la_hoja(pagina: int, texto: str | None, marcas: MarcasDeLaEsquina | None = None) -> FichaDeLaHoja:
@@ -573,7 +624,7 @@ def ficha_de_la_hoja(pagina: int, texto: str | None, marcas: MarcasDeLaEsquina |
     membrete, fin_del_membrete, inicio = _cabeza_y_cuerpo([renglon for _, renglon in con_palabras])
     cuerpo = con_palabras[inicio:]
     primeros = [renglon for _, renglon in cuerpo[:3]]
-    titulo = next((t for t in (_titulo_de(renglon) for renglon in primeros) if t), None)
+    titulo = _titulo_en([renglon for _, renglon in cuerpo])
 
     # La hoja de su acta: «-2-» o «#2» entre el membrete y el cuerpo, «Pág. Nº 3»
     # arriba, o la cabecera de la hoja de las firmas, «Acta de Grado - Dr. …».
@@ -589,14 +640,15 @@ def ficha_de_la_hoja(pagina: int, texto: str | None, marcas: MarcasDeLaEsquina |
 
     texto_del_cuerpo = re.sub(r"\s+", " ", " ".join(renglon for _, renglon in cuerpo))
     principio = texto_del_cuerpo[:LETRAS_DE_LA_APERTURA]
-    # La apertura: «En la ciudad…» y, detrás, su fecha o «se instaló».
+    # La apertura: «En la ciudad…» y, detrás, su fecha -- o su día y su año,
+    # si el mes no se lee -- o «se instaló».
     apertura = False
     fecha_de_apertura = None
     donde = apertura_en(principio)
     if donde is not None:
         tras_la_ciudad = principio[donde:]
         fecha_de_apertura = fecha_de_la_frase(tras_la_ciudad)
-        apertura = fecha_de_apertura is not None or bool(_SE_INSTALO.search(tras_la_ciudad))
+        apertura = fecha_de_apertura is not None or dice_dia_y_anio(tras_la_ciudad) or _se_instalo(tras_la_ciudad)
 
     cierre = cierra_su_documento(texto_del_cuerpo)
     fecha_del_cierre = fecha_de_la_frase(texto_del_cuerpo[-LETRAS_DEL_CIERRE:]) if cierre else None

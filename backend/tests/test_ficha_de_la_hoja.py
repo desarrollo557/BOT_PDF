@@ -422,3 +422,76 @@ class TestElLectorDeLaEsquina:
                 raise RuntimeError("página dañada")
 
         assert LectorDeMarcasConVision(self._Chat("")).armar(Rota(), 3) is None
+
+
+# -- Las actas a tinta gastada de 1977-78: el OCR rompe el título y la fecha -----
+
+#: Marzo de 1977: el título se lee y la hoja cierra (UPD3859700 hoja 130).
+_GRADO_MARZO_1977 = _MEMBRETE + (
+    "ACTA DE GRADO,-\nPROFFLOCIAN-L.976/77^.\nCR RA DUG O I 5N: MZO. I4/77\nCEREMONIA: PRIVADA.-\n"
+    "'= =RZO CIO -\nLIS IEAE#PS#\nEXPROSADOS ALUMNOS\n"
+    "Para constancia de todo lo expuesto se firma la presente acta.\n"
+)
+#: Mayo de 1977: el bloque «Graduación · Ceremonia · Promoción» delante del
+#: título, el título partido en dos renglones y la ciudad ilegible (hoja 131).
+_GRADO_MAYO_1977 = _MEMBRETE + (
+    "ISN: ^LAYO 10/77.-\n'^ARSWONI : .X^RIV R\":\nPRO.NOOIIT.: 1.975/76.-\nACTA TE\nGR-DAVC\nRLC A'^ORLICINR.\n"
+    "___ 07 SAO\n\"EN L CIUL:NCL DE OERTEJANR, - LO- CINCO (5) JIOC DSL MEE DE\n1 077 9C IN-T-LA EN LEE DC-ENDENCI\n"
+    "RDER LE NOTA FINAL DE GR-DO DEL CLUMOC TOMAS LARA\n"
+    "Para constancia de todo lo expuesto se firma la presente acta.\n"
+)
+#: Enero de 1978: el título no se parece («ACTA DB OHAIX)»), el mes tampoco
+#: («LAR») y «se instaló» sale «8 INATALD» (hoja 132).
+_GRADO_ENERO_1978 = _MEMBRETE + (
+    "ACTA DB OHAIX).-\nARAAUAOIAI BAARA 27 I* 1.976.-\nDARAAANIAT PRIVAIA.-\nPRII#EI#M L,97I- 1.977.-\n"
+    "LA LA CIUDAD DE CARTAFCAA, A LES VEIATE Y TREA (23) DIA DL D LAR\n"
+    "D 1.978, 8 INATALD EN D 9CAATC DE LA FACULTAD DE MEDICINA DE LA BAI-\n"
+    "RERSIDAD DE CARTACENA, CEA EL FIA DE AEERDAR LA ACTA FIAAL DE GRADE DEL ALUAAEA ABEL PINTO VEGA\n"
+    "Para constancia de todo lo expuesto se firma la presente acta.\n"
+)
+
+
+class TestLasActasATintaGastada:
+    """UPD3859700 hojas 129-132: cuatro actas que salían en dos PDF."""
+
+    def test_el_titulo_partido_en_dos_renglones_debajo_de_la_graduacion(self):
+        ficha = ficha_de_la_hoja(131, _GRADO_MAYO_1977)
+        assert ficha.titulo == "ACTA DE GRADO" and not ficha.apertura and ficha.cierre
+
+    def test_la_basura_detras_del_titulo_no_lo_hace_menos_titulo(self):
+        assert ficha_de_la_hoja(1, _MEMBRETE + "ACTA TE GR-DAVC\nGraduación: Mayo 10/77.-\n").titulo == "ACTA DE GRADO"
+        # Lo que no es el título no se vuelve título por partirse: «ACTA DE» y «CONSEJO».
+        assert ficha_de_la_hoja(1, _MEMBRETE + "ACTA DE\nCONSEJO DIRECTIVO No. 4\n").titulo is None
+
+    def test_la_apertura_sin_el_mes_y_con_se_instalo_mal_leido(self):
+        from resolutions.domain.ficha_de_la_hoja import dice_dia_y_anio
+
+        ficha = ficha_de_la_hoja(132, _GRADO_ENERO_1978)
+        assert ficha.titulo is None and ficha.apertura and ficha.fecha_de_apertura is None
+        assert dice_dia_y_anio("A LES VEIATE Y TREA (23) DIA DL D LAR D 1.978")
+        assert dice_dia_y_anio("A LOS CUATRO (4) DIAS DEL MES DE EN RO DE 1.963")
+        assert not dice_dia_y_anio("A LOS INTEGRADO POR LOS PROFESORES")
+        # Cada pista sola basta: el día y el año, o «se instaló» con letras cambiadas.
+        assert ficha_de_la_hoja(1, _MEMBRETE + "En la ciudad de Cartagena, a los veinte días, se INATALD el Consejo.\n").apertura
+        assert ficha_de_la_hoja(1, _MEMBRETE + "En la ciudad de Cartagena, a los 4 días del mes de En ro de 1.963.\n").apertura
+
+    def test_el_jurado_integrado_no_es_se_instalo(self):
+        # «a los ... integrado por los profesores» (hojas 45 y 52): ni día ni «se instaló».
+        jurado = _MEMBRETE + "En la ciudad de Cartagena, a los integrado por los profesores del Instituto.\n"
+        assert not ficha_de_la_hoja(45, jurado).apertura
+
+    def test_cuatro_actas_en_cuatro_pdf(self):
+        hojas = [_COLECTIVA_1965, _GRADO_MARZO_1977, _GRADO_MAYO_1977, _GRADO_ENERO_1978]
+        decisiones = razonar_las_hojas([ficha_de_la_hoja(n, t) for n, t in enumerate(hojas, 1)])
+        assert [d.decision for d in decisiones] == [ABRE, ABRE, ABRE, ABRE]
+        assert all(d.segura for d in decisiones[2:])
+        assert actas_razonadas(decisiones) == [(1,), (2,), (3,), (4,)]
+
+    def test_el_reparto_las_parte_aunque_las_reglas_las_pegaran(self):
+        from resolutions.application.acta_consejo import _razonado_hoja_por_hoja
+        from resolutions.domain.acta_consejo import ActasDelPdf, TramoDeActa
+
+        reparto = ActasDelPdf(tramos=(TramoDeActa(1, 1), TramoDeActa(2, 4)))
+        hojas = [_COLECTIVA_1965, _GRADO_MARZO_1977, _GRADO_MAYO_1977, _GRADO_ENERO_1978]
+        razonado = _razonado_hoja_por_hoja(reparto, hojas)
+        assert [t.en_el_pdf for t in razonado.reparto.tramos] == [(1,), (2,), (3,), (4,)]
