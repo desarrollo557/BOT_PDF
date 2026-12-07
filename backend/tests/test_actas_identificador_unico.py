@@ -228,6 +228,17 @@ class TestElTituloDeOdontologia:
         titulos = [fila.titulo for fila in _con_el_titulo_del_libro(filas)]
         assert titulos[-2:] == ["ODONTOLOGO CIRUJANO", "ODONTOLOGO"]
 
+    def test_el_del_libro_con_la_frase_pegada_es_el_del_libro(self):
+        """«DOCTOR EN MEDICINA Y CIRUGIA, SEIGIINLO DISPUESTO EN EL ACUERDO NO» (UPD3859700, 2026-12-07): con su nota."""
+        base = {"archivo": "L.pdf", "fecha": "12-12-1965", "folio_inicial": 1, "folio_final": 1, "folios": 1, "resumen": "N/A",
+                "tipo": "ACTA DE GRADO"}
+        medicina = "DOCTOR EN MEDICINA Y CIRUGIA"
+        filas = [FilaDeActa(acta=f"ACTA DE GRADO No. {n}", nombre=f"PEDRO PEREZ {n}", titulo=medicina, **base) for n in range(6)]
+        filas.append(FilaDeActa(acta="ACTA DE GRADO No. 9", nombre="LUIS ROA", titulo=f"{medicina}, SEGUN LO DISPUESTO EN EL", **base))
+        hecha = _con_el_titulo_del_libro(filas)[-1]
+        assert hecha.titulo == medicina
+        assert "es el de las demás actas del libro" in hecha.observaciones
+
 
 class TestElActaColectiva:
     def test_sin_numero_ni_fecha_lleva_sus_paginas(self):

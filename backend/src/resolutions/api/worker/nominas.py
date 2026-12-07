@@ -706,7 +706,9 @@ def nominas_job(payload: dict) -> dict:
             ventana=ventana_del_revisor, derivadas=derivadas,
         )
         if pidio_dividir:
-            por_escribir = _con_el_nombre_asegurado(por_escribir, filas, cola, fechas_revisadas, carpeta_de_salida)
+            por_escribir = _con_el_nombre_asegurado(
+                por_escribir, filas, cola, fechas_revisadas, carpeta_de_salida, tipo_de_hoja=tipo_de_hoja
+            )
 
         _anunciar(payload, Stage.ASSEMBLING, detail=f"escribiendo {len(documentos)} PDF", done=0, total=len(documentos))
         with pymupdf.open(taller.source) as original:
@@ -1259,12 +1261,18 @@ def _recorte_de_las_cabeceras(source, documento, hojas) -> bytes | None:
     return apilar(recortes) if recortes else None
 
 
-def _con_el_nombre_asegurado(por_escribir, filas: list[dict], cola: list[dict], aparte: dict, carpeta: Path):
+def _con_el_nombre_asegurado(
+    por_escribir, filas: list[dict], cola: list[dict], aparte: dict, carpeta: Path, *, tipo_de_hoja: str | None = None
+):
     """Cada documento con el nombre que le da su fecha asegurada; la fila, la cola y lo anotado dicen ése.
 
     Sólo cambia el de un listado cuya fecha inicial corrigió el revisor de
-    fechas: los demás no se llaman por su fecha (2026-11-10).
+    fechas: los demás no se llaman por su fecha (2026-11-10). Con el
+    ``tipo_de_hoja`` del libro, el mismo con que se nombró: sin él, la persona
+    de un libro de hojas manuscritas con la fecha corregida salía «… - NOMINAS»
+    en el PDF y «… - ANOTACIONES DE PAGO» en su fila (2026-12-07).
     """
+    del_libro = {"tipo_de_hoja": tipo_de_hoja} if tipo_de_hoja else {}
     from ...domain import nomina as n
     from ...domain.fechas_extremas import leer_fecha
     from .fechas_aseguradas import renombrar_en_lo_anotado
@@ -1276,13 +1284,13 @@ def _con_el_nombre_asegurado(por_escribir, filas: list[dict], cola: list[dict], 
         asegurada, _precision = leer_fecha(fila.get("fecha_inicial"))
         if asegurada is not None and fila.get("fecha_inicial") != leida:
             nombre = nombre_del_pdf(
-                orden, documento, carpeta=carpeta, inicial=(asegurada.day, asegurada.month, asegurada.year)
+                orden, documento, carpeta=carpeta, inicial=(asegurada.day, asegurada.month, asegurada.year), **del_libro
             )
         if nombre != archivo:
             fila["archivo_generado"] = nombre
             if documento.clase == n.PAQUETE:
                 # Su asunto, con la misma fecha que su PDF (2026-11-28).
-                fila["asunto"] = n.asunto(documento, inicial=(asegurada.day, asegurada.month, asegurada.year))
+                fila["asunto"] = n.asunto(documento, inicial=(asegurada.day, asegurada.month, asegurada.year), **del_libro)
             for entrada in cola:
                 if str(entrada.get("reason") or "").startswith(f"{archivo}: "):
                     entrada["reason"] = nombre + entrada["reason"][len(archivo):]

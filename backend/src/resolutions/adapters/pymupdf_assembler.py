@@ -187,6 +187,26 @@ def presupuesto_en(carpeta: str) -> int:
     return max(MAX_PATH - len(carpeta.rstrip("\\/")) - 1 - PATH_MARGIN, 24)
 
 
+def _sin_repetir(asunto: str, paginas: list[int], usados: set[str], documento: str | None = None) -> str:
+    """El asunto, o con sus páginas si otro PDF de la entrega ya se llama así.
+
+    «05_RESOLUCION 005-1925» y «74_RESOLUCION 005-1925» en el mismo legajo
+    (UPD3859705): el orden delante no los distingue al buscarlos, y el estándar
+    pide un identificador único (el estándar de nombres, 2026-12-07). Las
+    páginas, que nunca se repiten y siempre son verdad; y se dice.
+    """
+    if " ".join(asunto.upper().split()) not in usados:
+        return asunto
+    from ..domain.nombre_con_identificador import paginas_del_pdf
+
+    de_paginas = paginas_del_pdf(min(paginas), max(paginas)) if paginas else None
+    if not de_paginas or de_paginas in asunto:
+        return asunto
+    nuevo = f"{asunto} - {de_paginas}"
+    logger.warning("%s: «%s» ya lo lleva otro PDF de la entrega; se escribe «%s»", documento or "documento", asunto, nuevo)
+    return nuevo
+
+
 def _sin_pisar(nombre: str, pagina: int, usados: set[str]) -> str:
     """El nombre, o uno con su página delante de la extensión si ya se usó.
 
@@ -473,6 +493,9 @@ class PyMuPDFAssembler:
         #: Los nombres ya escritos en esta entrega, sin distinguir mayúsculas:
         #: Windows no las distingue.
         usados: set[str] = set()
+        #: Los asuntos ya escritos en esta entrega, sin el orden: el segundo PDF
+        #: con el mismo asunto no tiene un identificador único (2026-12-07).
+        asuntos_usados: set[str] = set()
 
         total = len(result.groups) + (1 if result.quarantine else 0)
         self._announce(0, total, "preparando el documento de origen")
@@ -498,6 +521,8 @@ class PyMuPDFAssembler:
                 # sus páginas, y se dice en el registro.
                 if asunto:
                     asunto = sin_nombre_simple(asunto, group.page_numbers, self._nombre)
+                    asunto = _sin_repetir(asunto, group.page_numbers, asuntos_usados, self._nombre)
+                    asuntos_usados.add(" ".join(asunto.upper().split()))
                 kind = (
                     sin_nombre_simple(group.kind, group.page_numbers, self._nombre)
                     if group.nombre_literal and group.kind

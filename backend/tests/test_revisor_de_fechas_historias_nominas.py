@@ -274,6 +274,22 @@ class TestElNombreDelListado:
         # Y su asunto, con la misma fecha que su PDF (2026-11-28).
         assert fila["asunto"] == "NOMINA - 13-07-1984 - PAGINAS 5-6"
 
+    def test_la_persona_del_libro_manuscrito_conserva_su_tipo(self):
+        """Con la fecha corregida, el PDF de la persona sigue diciendo el tipo del libro, como su fila (2026-12-07)."""
+        from resolutions.domain import nomina as n
+
+        documento = SimpleNamespace(
+            clase=n.PERSONA, plantilla=None, fechas=[(3, 7, 1974)], anio=None, paginas=[7], nombre="LARA PINO TOMAS", cedula=None,
+            numero=None,
+        )
+        tipo = "ANOTACIONES DE PAGO"
+        archivo = nombre_del_pdf(7, documento, tipo_de_hoja=tipo)
+        assert archivo == "07_LARA PINO TOMAS - ANOTACIONES DE PAGO.pdf"
+        fila = {"fecha_inicial": "13/07/1974", "archivo_generado": archivo, "asunto": n.asunto(documento, tipo_de_hoja=tipo)}
+        (hecho,) = _con_el_nombre_asegurado([(7, documento, archivo, "03/07/1974")], [fila], [], {}, None, tipo_de_hoja=tipo)
+        assert hecho[2] == fila["archivo_generado"] == archivo
+        assert fila["asunto"] == "LARA PINO TOMAS - ANOTACIONES DE PAGO"
+
     def test_sin_correccion_el_nombre_no_cambia(self):
         documento = self._paquete()
         fila = {"fecha_inicial": "03/07/1984", "archivo_generado": "05_NOMINA-03-07-1984.pdf"}

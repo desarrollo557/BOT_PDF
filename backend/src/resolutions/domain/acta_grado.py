@@ -467,7 +467,11 @@ _EXAMEN_ANTIGUO = re.compile(
     r"|CON[CS]EJO\s+EXAMINAD\w*|(?:JURADO|TRIBUNAL)\s+(?:DE\s+)?(?:EXA|E[RS]A)MINAD\w*"
     # Desde 1965, sin examen ni tesis: «… con el fin de conferirse el grado de
     # Doctor en Odontología … al alumno de esta Facultad Sr. …» (2026-11-28).
-    r"|CONFERIR\w*\s+EL\s+GRADO"
+    # Y como lo escribe la máquina del «ACTA DE GRADO ESPECIAL» de 1969-1971,
+    # «con el fin de conferior el grado»: sin la apertura legible y citando
+    # «mediante la Resolución Nº 21», la hoja pasaba por la de la ceremonia y su
+    # alumno se perdía (UPD3859700 hojas 98 y 103, 2026-12-07).
+    r"|CONFERI(?:R\w*|OR)\s+EL\s+GRADO"
     # 1914-1915: «el Jurado de examen … con el fin de practicar el primer
     # preparatorio de grado del alumno N.» (UPD3859683 pág. 57, 2026-12-02).
     r"|JURADO\s+DE\s+EXAMEN|\b(?:PRIMER|SEGUNDO|TERCER|CUARTO|QUINTO|SEXTO)O?\s+(?:EXAMEN\s+)?PREPARATORI)"
@@ -581,6 +585,18 @@ def abre_el_acta_a_maquina(plano: str) -> bool:
 _RESOLUCION_CITADA = re.compile(r"\b(?:MEDIANTE|SEGUN)\s+(?:LA\s+|SUS?\s+)?RESOLUCI\w*")
 
 
+#: El acta que confiere el grado a un alumno: «…con el fin de conferior el grado
+#: de doctor en Medicina y Cirugía, al alumno de esta Facultad, señor N. N.». Es
+#: el acta de un graduado aunque el OCR rompa su apertura -- «En la oiudncl ele
+#: Cartagena, a loe 26 días» -- y aunque cite «mediante la Resolución Nº 21», que
+#: la hacía pasar por la hoja de la ceremonia: su alumno no salía en ningún
+#: nombre (UPD3859700 hojas 98 y 103, 2026-12-07). Un alumno, no «los alumnos»:
+#: la resolución que autoriza la ceremonia habla de todos.
+_CONFIERE_EL_GRADO_A_UN_ALUMNO = re.compile(
+    r"CONFERI(?:R\w*|OR)\s+EL\s+(?:GRADO|TITULO)\b.{0,160}?\bAL?\s+(?:LA\s+)?ALUMN[OA]\b"
+)
+
+
 def _cita_su_resolucion(plano: str) -> bool:
     """Si la hoja es un acta a máquina y lo único que la haría de la ceremonia es la resolución que cita.
 
@@ -634,6 +650,8 @@ def clase_de_hoja(texto: str) -> str:
         # segunda hoja dice «Dado en la ciudad», «graduación» y «juramento»
         # (Secretaría 3292, UPD3859824 pág. 17; 2026-11-29).
         return CEREMONIA
+    if _CONFIERE_EL_GRADO_A_UN_ALUMNO.search(_sin_cortes(plano)):
+        return GRADUADO
     if sum(1 for marca in _CUERPO_DEL_ACTA if marca in plano) >= CUERPO_MINIMO:
         return GRADUADO
     if _NOTA_DE_ANULACION.search(_sin_cortes(plano)):
@@ -2289,12 +2307,42 @@ _NOMBRES_CON_FORMA_DE_VERBO = frozenset({
 #: Las partículas con que empieza un apellido: «De la Hoz», «Del Castillo».
 _PARTICULAS = frozenset({"DE", "DEL"})
 
+#: Las asignaturas que el acta califica renglón por renglón, como a un alumno:
+#: «Química General = cuatro (4)», «Dibujo Anatómico», «Clínica Quirúrgica».
+#: Ninguna es un nombre (UPD3859689, 2026-12-07).
+_ASIGNATURAS = frozenset({
+    "QUIMICA", "FISICA", "ANATOMIA", "ANATOMICO", "ANATOMICA", "BOTANICA", "CLINICA", "TERAPEUTICA", "FARMACIA",
+    "HIGIENE", "OBSTETRICIA", "DIBUJO", "BIOLOGICA", "GENERAL", "ORGANICA", "INORGANICA", "MEDICA", "QUIRURGICA",
+    "DESCRIPTIVA", "TOPOGRAFICA", "OPERATORIA", "INTERNA", "EXTERNA", "PATOLOGICA", "ASIGNATURA", "ASIGNATURAS",
+    "CURSO", "CURSOS", "CALIFICACION", "CALIFICACIONES",
+})  # fmt: skip
+#: Cómo acaban las palabras de las cuestiones del examen y nunca las de un
+#: nombre: «Órganos de la fecundaCIÓN», «neurITIS», «tuberculOSIS», «pneumOCOCO»,
+#: «muscULAR», «farmacéutICAS». El libro de preparatorios de 1913-1928 sacaba
+#: sus cuestiones como alumnos (UPD3859683, 2026-12-07: «13_PRIMER PREPARATORIO
+#: VARIOS ESTUDIANTES - ORGANOS DE LA FECUNDACION»).
+_FINAL_DE_UN_TEMA = re.compile(r"(?:CION|CIONES|SION|SIONES|ITIS|OSIS|OCOCOS?|ULAR|ULARES|ICAS|ICOS)$")
+#: Los nombres que acaban como un tema y son nombres: «María Concepción», «Asunción».
+_NOMBRES_CON_FINAL_DE_TEMA = frozenset({
+    "CONCEPCION", "ASUNCION", "ENCARNACION", "ASCENSION", "ASCENCION", "PURIFICACION", "ANUNCIACION", "CONSOLACION",
+    "VISITACION", "PRESENTACION", "ADORACION",
+})  # fmt: skip
+
+
+def parece_tema_y_no_nombre(palabra: str, conocidas: Collection[str] = ()) -> bool:
+    """Si la palabra es de una cuestión o una asignatura del examen -- «FECUNDACION», «QUIMICA» -- y no de un nombre."""
+    palabra = _plano(palabra).strip()
+    if palabra in conocidas or palabra in _NOMBRES_CON_FINAL_DE_TEMA:
+        return False
+    return palabra in _ASIGNATURAS or bool(_FINAL_DE_UN_TEMA.search(palabra))
+
 
 def es_alumno_de_la_lista(nombre: str | None, conocidas: Collection[str] = ()) -> bool:
     """Si lo que nombra la lista del acta puede ser un alumno: su apellido solo vale, nada del papel ni un verbo.
 
     «De la Hoz» y «Calderón» son alumnos; «DECLARO», «FUERON» y «LAS MATERIAS
-    DE EXAMEN FUERON» no.
+    DE EXAMEN FUERON» no; ni una cuestión o una asignatura del examen,
+    «ORGANOS DE LA FECUNDACION», «QUIMICA GENERAL» (``parece_tema_y_no_nombre``).
     """
     from .nombres import CONECTORES, parece_palabra_de_nombre
 
@@ -2306,7 +2354,10 @@ def es_alumno_de_la_lista(nombre: str | None, conocidas: Collection[str] = ()) -
     def es_verbo(palabra: str) -> bool:
         return bool(_FORMA_DE_VERBO.search(palabra)) and palabra not in _NOMBRES_CON_FORMA_DE_VERBO and palabra not in conocidas
 
-    if not propias or any(p in _NO_ES_ALUMNO or es_verbo(p) or es_palabra_del_papel(p) for p in propias):
+    if not propias or any(
+        p in _NO_ES_ALUMNO or es_verbo(p) or es_palabra_del_papel(p) or parece_tema_y_no_nombre(p, conocidas)
+        for p in propias
+    ):
         return False
     # Una palabra mal leída en un nombre que tiene otras dos buenas sigue siendo
     # un alumno: «RUBEN DIAg RAMIREZ» (UPD3859700 pág. 112, 2026-12-02).
@@ -2415,6 +2466,142 @@ def alumnos_de_la_tabla_de_notas(texto: str | None) -> list[str]:
     return nombres
 
 
+#: Donde el examen empieza a dar sus cuestiones: «se dio a los alumnos
+#: examinandos las siguientes cuestiones», «las siguientes preguntas», «los
+#: siguientes 6 temas», «los siguientes Cuestionarios», «Las materias de examen
+#: fueron», «sobre las materias respectivas». Lo numerado de ahí en adelante --
+#: «1ª Órganos de la fecundación. 2ª Hojas…» -- son las cuestiones, nunca los
+#: alumnos (UPD3859683, 2026-12-07).
+_LAS_CUESTIONES = re.compile(
+    r"\b(?:l[ao]s\s+)?siguientes\s+(?:\d{1,2}\s+)?(?:cuestion\w*|pregunt\w*|temas?|tesis|proposiciones)\b"
+    r"|\bl[ao]s\s+materias\s+(?:del?\s+ex[aá]men|respectivas)\b",
+    re.IGNORECASE,
+)
+
+
+def antes_de_las_cuestiones(texto: str | None) -> str:
+    """El texto del acta hasta donde empiezan las cuestiones del examen: lo numerado que sigue no son alumnos."""
+    texto = texto or ""
+    hallado = _LAS_CUESTIONES.search(texto)
+    return texto[: hallado.start()] if hallado else texto
+
+
+#: El renglón de la calificación de cada alumno, con el igual, la raya o la
+#: nota entre paréntesis, y la nota en letras o lo que pasó: «Efraín G. de
+#: Piñeres = (4) Cuatro», «José Morillo D. = no se presentó», «Rafael Díaz =
+#: cuatro (4)», «Efraín Gutiérrez de Piñeres (Ausente)», «Octavio Morillo 5
+#: cinco» (UPD3859689 hoja 43 y UPD3859683, 2026-12-07).
+_RENGLON_CON_SU_CALIFICACION = re.compile(
+    r"^\W{0,3}(?:de\s*:\s*)?"
+    r"(?P<nombre>[A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñü]+(?:[ \t]+[A-Za-zÁÉÍÓÚÑáéíóúñü.]{1,15}){1,5}?)"
+    r"[ \t.]*(?:=+|[-–—]+)?[ \t]*\(?[ \t]*(?:[A-Z0-9]\.?\)?[ \t]+)?"
+    r"(?i:no\s+se\s+(?:examin|present|presunt|puede)|no\s+aprob|se\s+retir|(?:ausente|cero|uno|dos|tres|cuatro|cinco)\b)",
+    re.MULTILINE,
+)
+#: Lo que abre las calificaciones del acta de examen: «…acordó para los
+#: examinandos las siguientes calificaciones:», «dio el resultado final
+#: siguiente:», «El resultado del examen fue el siguiente», «aprobar los
+#: exámenes siguientes, calificaciones:», «acordó para los examinandos:»
+#: (UPD3859689 y UPD3859683, 2026-12-07).
+_ABRE_LAS_CALIFICACIONES = re.compile(
+    r"\bcalificaci[oó]n(?:es)?\b[^\n.]{0,40}?(?:\bsiguientes?\b)?\s*[:=;]"
+    r"|\bsiguientes?\s+calificaci[oó]n(?:es)?\b"
+    r"|\bresultado\b[^\n.]{0,30}?\bsiguiente\b"
+    r"|\b(?:para|a)\s+los\s+exami(?:nandos|nados)\s*:",
+    re.IGNORECASE,
+)
+#: Y lo que las cierra: «Verificados los cómputos…», «Concluidos los exámenes…»,
+#: «Hecho esto…», «Para constancia», «En testimonio», «El Presidente».
+_CIERRA_LAS_CALIFICACIONES = re.compile(
+    r"\b(?:verificad\w*|concluid\w*|certific[oó]|hecho\s+esto|para\s+constancia|en\s+testimonio|el\s+presidente"
+    r"|se\s+dio\s+por\s+terminad\w*)",
+    re.IGNORECASE,
+)
+#: Hasta dónde se miran las calificaciones si nada las cierra.
+LARGO_DE_LAS_CALIFICACIONES = 1500
+#: La celda de un calificado: su nombre y, tras él, el igual, la raya, el
+#: paréntesis o la cifra de su nota: «Rafael Lara = Tres (3)», «Jorge Pino -
+#: (Farmacología) - 4», «Gabriel B. Vega - Dibujo Anatómico = Optimo (4)»,
+#: «Sebastián E. Mora 5 cinco», «Ana Gil (Ausente)», «Daniel Rey =».
+_CELDA_CALIFICADA = re.compile(r"^\W{0,3}(?:\d{1,2}\s*[.)\-]\s*)?(?P<nombre>[A-ZÁÉÍÓÚÑ][^=\d():\n]{2,60}?)\s*(?:=|[-–—]\s|\(|\d)")
+#: Las palabras en minúscula que caben en un nombre: «Pedro Díaz y Díaz», «Efraín Gutiérrez de Piñeres».
+_PARTICULAS_DEL_NOMBRE = frozenset({"de", "del", "la", "las", "los", "y", "e", "da", "van", "von"})
+
+
+def _calificado_en(celda: str) -> str | None:
+    """El nombre de la celda de una calificación, en mayúsculas, si tiene forma de nombre; ``None`` si no."""
+    hallado = _CELDA_CALIFICADA.match(celda)
+    if hallado is None:
+        return None
+    palabras = re.sub(r"[^A-Za-zÁÉÍÓÚÑáéíóúñü. ]", " ", hallado.group("nombre")).split()
+    # La nota en letras que sigue al nombre: «Ana Vega. tres (3)».
+    while palabras and (
+        palabras[-1].lower() in _PARTICULAS_DEL_NOMBRE or _plano(palabras[-1].strip(".")) in _PALABRAS_DE_LA_NOTA
+    ):
+        palabras.pop()
+    if len(palabras) < 2 or any(p[:1].islower() and p.lower() not in _PARTICULAS_DEL_NOMBRE for p in palabras):
+        return None
+    return _mayusculas_con_enie(" ".join(p.strip(".") for p in palabras))
+
+
+def alumnos_del_bloque_de_calificaciones(texto: str | None, conocidas: Collection[str] = ()) -> list[str]:
+    """Los examinados que el bloque de calificaciones del acta escribe, en su orden.
+
+    «…el Jurado acordó para los examinados las siguientes calificaciones:» y
+    debajo, renglón por renglón -- o en dos columnas --, cada examinado con su
+    nota: el papel dice ahí quiénes son (UPD3859689 hojas 17, 24, 29, 177 y
+    179, 1943-1946; el operador, 2026-12-07: «sé un poco más razonable y
+    recursivo»). El bloque acaba en «Verificados los cómputos…» o en «El
+    Presidente»; el título de una asignatura -- «Jurisprudencia Humana:» --
+    no lleva nota, y una asignatura nunca es un alumno (``es_alumno_de_la_lista``).
+    """
+    texto = texto or ""
+    abre = _ABRE_LAS_CALIFICACIONES.search(texto)
+    if abre is None:
+        return []
+    resto = texto[abre.end() :]
+    cierra = _CIERRA_LAS_CALIFICACIONES.search(resto)
+    bloque = resto[: cierra.start() if cierra else LARGO_DE_LAS_CALIFICACIONES]
+    nombres: list[str] = []
+    for renglon in bloque.splitlines():
+        for celda in re.split(r"\s{3,}|\t+", renglon.strip()):
+            nombre = _calificado_en(celda)
+            if nombre and nombre not in nombres and es_alumno_de_la_lista(nombre, conocidas):
+                nombres.append(nombre)
+    return nombres
+
+
+def alumnos_de_las_calificaciones(texto: str | None, conocidas: Collection[str] = ()) -> list[str]:
+    """Los alumnos que el acta califica: los de su bloque de calificaciones, o los renglones que el papel confirma.
+
+    El bloque que abre «…las siguientes calificaciones:» los ancla
+    (``alumnos_del_bloque_de_calificaciones``). Sin él, el acta de examen de
+    varios que no los nombra en una frase -- «fueron examinados dos
+    alumnos…» -- los escribe arriba, encabezando la hoja, y en sus
+    calificaciones: «Efraín Gutiérrez de Piñeres / José Morillo Díaz» y
+    «Efraín Gutiérrez de Piñeres (Ausente) · José Morillo Díaz = No se
+    presentó» (UPD3859689 hoja 43, 1946; el operador, 2026-12-07: «teniendo el
+    nombre anclado en el papel, ¿no lo viste?»). Entonces el renglón vale si
+    su apellido está también en otro sitio de la hoja -- arriba, en la frase,
+    en la nota de quien no se presentó --: dos sitios del papel que dicen lo
+    mismo, el margen mínimo. Una asignatura, nunca (``es_alumno_de_la_lista``).
+    """
+    from .nombres import escrito_tambien_en
+
+    if len(del_bloque := alumnos_del_bloque_de_calificaciones(texto, conocidas)) >= 2:
+        return del_bloque
+    texto = texto or ""
+    nombres: list[str] = []
+    for hallado in _RENGLON_CON_SU_CALIFICACION.finditer(texto):
+        nombre = " ".join(re.sub(r"[^A-Za-zÁÉÍÓÚÑáéíóúñü ]", " ", hallado.group("nombre")).split())
+        nombre = _mayusculas_con_enie(nombre)
+        if len(nombre.split()) < 2 or nombre in nombres or not es_alumno_de_la_lista(nombre, conocidas):
+            continue
+        if escrito_tambien_en(nombre, texto[: hallado.start()] + "\n" + texto[hallado.end() :]):
+            nombres.append(nombre)
+    return nombres
+
+
 def nombre_completo_en_la_tabla(apellido: str, texto: str | None) -> str | None:
     """El nombre entero del alumno que la frase nombra por su apellido, si la tabla de calificaciones lo trae.
 
@@ -2492,6 +2679,15 @@ def examen_antiguo(texto: str) -> tuple[str | None, str | None]:
 #: Desde cuánto una palabra es «Odontología» mal leída en el membrete o en el
 #: texto: «Antología», «Obniología», «Odor- tología», «Odontolo- gia».
 PARECIDO_A_ODONTOLOGIA = 0.7
+#: Las otras ciencias que el acta nombra y que se parecen a «Odontología» tanto
+#: como su lectura mal hecha: la «Patología» del preparatorio de Medicina de
+#: 1913-1928 está a 0,7, y el libro de preparatorios salía «DOCTOR EN
+#: ODONTOLOGIA» (UPD3859683, 2026-12-07). Por su raíz: «Patológica» también.
+_OTRAS_CIENCIAS = (
+    "PATOLOG", "ETIOLOG", "ZOOLOG", "ONCOLOG", "DEONTOLOG", "PODOLOG", "POMOLOG", "HISTOLOG", "FISIOLOG", "NEUROLOG",
+    "BIOLOG", "EMBRIOLOG", "TERATOLOG", "SINTOMATOLOG", "OFTALMOLOG", "BACTERIOLOG", "GINECOLOG", "TOXICOLOG",
+    "UROLOG", "DERMATOLOG", "CARDIOLOG", "PSICOLOG", "PARASITOLOG", "HEMATOLOG", "OTOLOG", "ANTROPOLOG",
+)  # fmt: skip
 
 
 def facultad_del_papel(texto: str) -> str | None:
@@ -2500,14 +2696,19 @@ def facultad_del_papel(texto: str) -> str | None:
     El membrete de Odontología -- «República de Colombia - Universidad de
     Cartagena - Facultad de Odontología» -- y el título que confiere, «Doctor
     en Odontología», la nombran aunque la IA la lea mal. La 3362 de Medicina no
-    trae membrete: dice «Medicina» en su título.
+    trae membrete: dice «Medicina» en su título. Otra ciencia que se le parece
+    -- «Patología», «Etiología» (``_OTRAS_CIENCIAS``) -- no es Odontología.
     """
     plano = _sin_cortes(_plano(texto or ""))
     if re.search(r"\bMEDICINA\b", plano):
         return "MEDICINA"
     palabras = re.findall(r"[A-Z]{7,}", plano)
     if any(
-        palabra.startswith("ODONTOLOG") or difflib.SequenceMatcher(None, palabra, "ODONTOLOGIA").ratio() >= PARECIDO_A_ODONTOLOGIA
+        palabra.startswith("ODONTOLOG")
+        or (
+            not palabra.startswith(_OTRAS_CIENCIAS)
+            and difflib.SequenceMatcher(None, palabra, "ODONTOLOGIA").ratio() >= PARECIDO_A_ODONTOLOGIA
+        )
         for palabra in palabras
     ):
         return "ODONTOLOGIA"
@@ -2569,6 +2770,17 @@ _PALABRAS_DEL_PAPEL = frozenset({
     # salía como alumno: «AÑO ESCOLAR 1936», «todos los trabajos propuestos»,
     # «el Agente Oficial», «ausente» (UPD3859689, 2026-12-03).
     "ESCOLAR", "TRABAJOS", "PROPUESTOS", "AGENTE", "OFICIAL", "AUSENTE",
+    # Lo que la frase del preparatorio de 1913-1928 dice tras el alumno y salía
+    # pegado a su nombre: «… FERREIRA DECLARADO ABIERTO», «… FERRIN PRACTICADO»,
+    # «BORJA CONTESTO»; y la palabra que la IA escribe donde no pudo leer,
+    # «OCTAVIO [ILEGIBLE]» (UPD3859683, 2026-12-07).
+    "DECLARADO", "SECLARADO", "ABIERTO", "ABIRTO", "OBIERTO", "ABIENTO", "PRACTICADO", "PRACTICADA", "CONTESTO",
+    "CONTESTADO", "RESPONDIO", "EXAMINANDO", "EXAMINANDOS", "PRESIDIDO", "PRESIDIDA", "LLAMADO", "ILEGIBLE",
+    # El tipo del libro de oposiciones, que la regla general leía como una
+    # persona -- «CALIFICACION DE OPOSICION», N de N --: los 109 PDF de
+    # UPD3859695 salieron «ACTA - CALIFICACION DE OPOSICION», sin nada que los
+    # distinguiera (2026-12-07).
+    "CALIFICACION", "CALIFICACIONES", "OPOSICION", "OPOSICIONES", "CONCURSO", "CONCURSOS", "CATEDRA",
 })
 #: JURADO, en cambio, es también un apellido -- «ALVARO JURADO OLIVO» --: el
 #: «Jurado Examinador» lo reconoce la frase del examen, no el nombre.

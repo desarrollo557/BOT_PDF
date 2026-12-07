@@ -495,7 +495,9 @@ class TestLaRelectura:
 
         assert [f.cedula for f in outcome.filas] == ["1049539266", "1049539266"]
         assert (casa.leidas, pago.leidas) == (1, 2)
-        assert all(f.observaciones == "" for f in outcome.filas)
+        # Ninguna observación de la lectura. Sólo la del estándar: la misma
+        # graduada en dos PDF se distingue por sus páginas (2026-12-07).
+        assert all(not f.observaciones or f.observaciones.startswith("estándar:") for f in outcome.filas)
 
     def test_la_cedula_que_la_ia_lee_distinta_se_corrige_y_se_anota(self):
         """Una cifra mal leída pero completa ya no sale sin aviso."""

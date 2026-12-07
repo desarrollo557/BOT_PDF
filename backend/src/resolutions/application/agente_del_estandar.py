@@ -1,0 +1,173 @@
+"""El agente del estándar: antes de entregar, cada nombre cumple el estándar o se arregla o se dice por qué no.
+
+El operador, 2026-12-07: «coloca un agente bajo un estándar para que estos
+casos no se nos pasen de las manos», «necesito tener la seguridad de que todo
+ya esté ok, bajo un margen de errores controlado» y «obliga a que antes de
+entregarme los documentos el bot se asegure de que sí se cumple el estándar».
+
+La regla -- qué cumple y qué no -- es ``domain/estandar_de_nombres.py``. Aquí
+el agente que la aplica a una entrega entera, en tres pasos:
+
+1. **Arregla lo que se puede arreglar con la verdad.** Un nombre que no
+   identifica al PDF -- genérico, prohibido o repetido en otro PDF de la misma
+   entrega -- lleva sus parámetros (``con_identificador``) y, si con ellos
+   todavía no se distingue, sus páginas en el PDF de origen, que siempre son
+   verdad. Nunca se inventa un dato: lo que no se leyó no se pone.
+2. **Mide.** Cuántos nombres cumplen el estándar después de arreglarlos, y por
+   qué no los demás.
+3. **Dice lo que queda.** Cada PDF que no cumple lleva su motivo, para la
+   Revisión y para el informe; nada se entrega en silencio.
+
+Lo que sólo se arregla volviendo al papel -- el alumno que no se ancló, el
+título que no se leyó -- lo hace la habilidad antes de llamar al agente (para
+las actas, ``acta_consejo``); el agente lo comprueba y, si sigue faltando, lo
+dice.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass, field
+
+from ..domain.estandar_de_nombres import (
+    REPETIDO,
+    SIN_IDENTIFICADOR,
+    CumplimientoDelLibro,
+    cumplimiento_de_la_entrega,
+    cumplimiento_del_libro,
+    faltas_del_nombre,
+    repetidos,
+    titulos_del_libro,
+)
+from ..domain.nombre_con_identificador import con_identificador, paginas_del_pdf
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class EntregaAsegurada:
+    """Lo que deja el agente del estándar: los nombres arreglados, lo medido y lo que cambió."""
+
+    nombres: tuple[str, ...]
+    cumplimiento: CumplimientoDelLibro
+    #: Lo que cambió el agente, «antes → después», en el orden de la entrega.
+    cambios: tuple[tuple[str, str], ...] = field(default_factory=tuple)
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            **self.cumplimiento.as_dict(),
+            "arreglados": [{"antes": antes, "despues": despues} for antes, despues in self.cambios],
+        }
+
+
+def _con_sus_paginas(nombre: str, paginas: tuple[int, int] | None) -> str:
+    """El nombre con sus páginas al final si no las lleva: lo último que distingue a un PDF y siempre es verdad."""
+    de_paginas = paginas_del_pdf(*paginas) if paginas else None
+    if not de_paginas or de_paginas in nombre:
+        return nombre
+    return f"{nombre} - {de_paginas}"
+
+
+def unicos_por_sus_paginas(
+    nombres: Sequence[str], paginas: Sequence[tuple[int, int] | None], *, documento: str | None = None
+) -> list[str]:
+    """Los nombres de una entrega sin repetidos: al que se repite, sus páginas, que nunca se repiten y siempre son verdad.
+
+    La pieza que cualquier habilidad llama antes de escribir, con el nombre que
+    va al PDF y a su fila: dos PDF que se llaman igual -- la misma estudiante
+    en dos historias, la misma resolución dos veces -- no tienen un
+    identificador único (el estándar de nombres, 2026-12-07). Los demás no cambian.
+    """
+    arreglados = list(nombres)
+    for orden in sorted(repetidos(dict(enumerate(arreglados)))):
+        arreglados[orden] = _con_sus_paginas(arreglados[orden], paginas[orden])
+    for antes, despues in zip(nombres, arreglados, strict=True):
+        if antes != despues:
+            logger.warning("%s: «%s» se repetía en la entrega; se escribe «%s»", documento or "documento", antes, despues)
+    return arreglados
+
+
+def asegurar_la_entrega(
+    nombres: Sequence[str],
+    *,
+    paginas: Sequence[tuple[int, int] | None],
+    de_grado: Sequence[bool],
+    titulos: Sequence[str | None] = (),
+    conocidas: Collection[str] = (),
+    documento: str | None = None,
+) -> EntregaAsegurada:
+    """Los nombres de los PDF de una entrega, cada uno con un identificador único, y lo que mide el estándar.
+
+    ``nombres`` y ``paginas`` van en el orden de la entrega, sin el «NN_» ni la
+    extensión; ``de_grado`` dice qué PDF son actas de grado o de examen, que
+    llevan alumno y título; ``titulos``, los títulos que confieren las actas
+    del libro, para reconocer un título cortado o con restos.
+    """
+    del_libro = titulos_del_libro(titulos)
+    arreglados = list(nombres)
+    cambios: list[tuple[str, str]] = []
+    for orden, nombre in enumerate(nombres):
+        faltas = faltas_del_nombre(nombre, de_grado=de_grado[orden], del_libro=del_libro, conocidas=conocidas)
+        if any(falta.regla in SIN_IDENTIFICADOR for falta in faltas):
+            arreglado = con_identificador(nombre, paginas=paginas[orden])
+            arreglados[orden] = arreglado if arreglado != nombre else _con_sus_paginas(nombre, paginas[orden])
+    # Lo que todavía se repite -- dos actas leídas igual, con la misma fecha --
+    # se distingue por sus páginas, que nunca se repiten.
+    for orden in sorted(repetidos(dict(enumerate(arreglados)))):
+        arreglados[orden] = _con_sus_paginas(arreglados[orden], paginas[orden])
+    for antes, despues in zip(nombres, arreglados, strict=True):
+        if antes != despues:
+            cambios.append((antes, despues))
+            logger.warning(
+                "%s: el PDF se iba a llamar «%s», fuera del estándar; se escribe «%s»", documento or "documento", antes, despues
+            )
+    cumplimiento = cumplimiento_del_libro(arreglados, de_grado=list(de_grado), conocidas=conocidas, titulos=titulos)
+    return EntregaAsegurada(tuple(arreglados), cumplimiento, tuple(cambios))
+
+
+def motivos_del_nombre(
+    nombre: str, *, de_grado: bool, titulos: Sequence[str | None] = (), conocidas: Collection[str] = (), repetido: bool = False
+) -> list[str]:
+    """Por qué un nombre no cumple el estándar, en palabras del operador; vacío si cumple."""
+    motivos = [
+        falta.motivo
+        for falta in faltas_del_nombre(nombre, de_grado=de_grado, del_libro=titulos_del_libro(titulos), conocidas=conocidas)
+    ]
+    if repetido:
+        motivos.append(f"otro PDF se llama igual ({REPETIDO})")
+    return motivos
+
+
+def revisar_la_entrega(
+    informe: dict, *, habilidad: str, de_la_universidad: bool, conocidas: Collection[str] = ()
+) -> CumplimientoDelLibro | None:
+    """La puerta común: los PDF que entrega cualquier habilidad, medidos contra el estándar antes de entregar.
+
+    Corre sobre ``informe["outputs"]``, después de que la habilidad escribió y
+    antes de que el servicio entregue. No renombra: el nombre ya está en la
+    fila del FUID y en el índice, y cambiarlo aquí los desharía. Lo que hace es
+    que nada salga en silencio: ``estandar_de_la_entrega`` con lo medido, cada
+    PDF que no cumple a la Revisión con su motivo y, si alguno falta, el aviso.
+    Lo que se arregla, se arregla donde cada habilidad decide el nombre.
+    ``None`` si el trabajo no entregó ningún PDF.
+    """
+    archivos = [str(a) for a in informe.get("outputs") or []]
+    cumplimiento = cumplimiento_de_la_entrega(archivos, de_la_universidad=de_la_universidad, conocidas=conocidas)
+    if not cumplimiento.total:
+        return None
+    informe["estandar_de_la_entrega"] = {"habilidad": habilidad, **cumplimiento.as_dict()}
+    if cumplimiento.faltas:
+        cola = informe.setdefault("review_queue", [])
+        cola.extend(
+            {"page": 1, "reason": f"estándar de nombres, «{nombre}»: {'; '.join(motivos)}"}
+            for nombre, motivos in cumplimiento.faltas.items()
+        )
+        informe.setdefault("notices", []).append(
+            f"Estándar de nombres ({habilidad}): {cumplimiento.cumplen} de {cumplimiento.total} PDF lo cumplen "
+            f"({cumplimiento.porcentaje} %); los demás van a Revisión con su motivo."
+        )
+        logger.warning(
+            "estándar de nombres de %s: %s de %s PDF lo cumplen", habilidad, cumplimiento.cumplen, cumplimiento.total
+        )
+    return cumplimiento

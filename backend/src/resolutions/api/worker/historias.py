@@ -454,16 +454,29 @@ def historias_academicas_job(payload: dict) -> dict:
             carpeta_de_salida.mkdir(parents=True, exist_ok=True)
         # La especialidad que va tras el nombre (2026-11-28): el programa de la historia.
         programa = _programa_de(payload, taller, de_medicina=de_medicina or de_hojas)
+        # «NN_NOMBRE - PROGRAMA», o la clase de la hoja suelta: el mismo texto en
+        # el PDF y en el asunto de su fila (2026-11-28). Todos antes de escribir:
+        # la misma estudiante en dos historias lleva sus páginas en las dos, que
+        # las distinguen (el estándar de nombres, 2026-12-07).
+        from ...application.agente_del_estandar import unicos_por_sus_paginas
+
+        especialidades = [(unidad.plantilla if de_hojas else None) or programa for unidad in unidades]
+        asuntos = unicos_por_sus_paginas(
+            [
+                asunto_de_la_historia(
+                    unidad.ficha, especialidad, paginas=(unidad.paginas[0], unidad.paginas[-1]), conocidas=conocidas
+                )
+                for unidad, especialidad in zip(unidades, especialidades, strict=True)
+            ],
+            [(unidad.paginas[0], unidad.paginas[-1]) for unidad in unidades],
+            documento=nombre,
+        )
         _anunciar(payload, Stage.ASSEMBLING, detail=f"escribiendo {len(unidades)} PDF", done=0, total=len(unidades))
         with pymupdf.open(taller.source) as original:
             for orden, unidad in enumerate(unidades, start=1):
                 taller.control.check()
-                # «NN_NOMBRE - PROGRAMA», o la clase de la hoja suelta: el mismo
-                # texto en el PDF y en el asunto de su fila (2026-11-28).
-                especialidad = (unidad.plantilla if de_hojas else None) or programa
-                asunto = asunto_de_la_historia(
-                    unidad.ficha, especialidad, paginas=(unidad.paginas[0], unidad.paginas[-1]), conocidas=conocidas
-                )
+                especialidad = especialidades[orden - 1]
+                asunto = asuntos[orden - 1]
                 archivo = _nombre_del_pdf_estandar(orden, asunto, carpeta=carpeta_de_salida)
                 if pidio_dividir:
                     en_orden = _con_la_ficha_primero(unidad, textos, de_medicina)

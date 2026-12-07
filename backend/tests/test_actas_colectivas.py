@@ -449,10 +449,11 @@ class TestElInventario:
             ("05408123", "1085165668"),
             ("05408124", "1047389211"),
         ]
-        # Cada graduado sólo con su nombre y su especialidad; el número del
-        # acta va en «desde» y el PDF de su acta en las notas (el operador,
-        # 2026-11-28: el acta delante del nombre «así está muy mal»).
-        assert del_rango[0].asunto == "CASTILLO CASTILLA FREDDY - ENFERMERA"
+        # Cada graduado con su nombre y su especialidad, y detrás de qué acta es;
+        # el número del acta va en «desde» y el PDF de su acta en las notas (el
+        # operador, 2026-11-28: el acta delante del nombre «así está muy mal»;
+        # 2026-12-07: «agregar acta de grado colectiva»).
+        assert del_rango[0].asunto == "CASTILLO CASTILLA FREDDY - ENFERMERA - ACTA DE GRADO COLECTIVA"
         assert not any(f.asunto.startswith("ACTA DE GRADO") for f in del_rango)
         assert del_rango[0].folios >= 1 and del_rango[0].folios_siar == 2
         assert all(f.folios == 0 and f.folios_siar == 0 for f in del_rango[1:])
@@ -471,7 +472,8 @@ class TestElInventario:
 
         El operador, 2026-11-28: la fila del graduado de un acta colectiva dice
         sólo «NOMBRE - ESPECIALIDAD»; el número del acta va en «desde». Su PDF
-        sigue siendo el del acta, con toda su promoción.
+        sigue siendo el del acta, con toda su promoción. Y el 2026-12-07, detrás
+        y no delante, de qué acta es: «… - ENFERMERA - ACTA DE GRADO COLECTIVA».
         """
         outcome, _ia = _inventariar(lector=LectorDeColectivas())
         salidas = [f"UPD3859802/{s.orden:02d}_{s.nombre}.pdf" for s in outcome.sesiones]
@@ -493,7 +495,9 @@ class TestElInventario:
         base = {"tipo": "ACTA DE GRADO", "acta": "N/A", "titulo": "ENFERMERA", "fecha": "29-10-2010", "cedula": "",
                 "numero": "", "acta_colectiva": "ACTA DE GRADO 05410249 A 05410253", "pagina_inicial": 40,
                 "pagina_final": 41, "archivo": "LIBRO.pdf"}
-        assert fila_del_fuid({**base, "nombre": "PEREZ GOMEZ ANA LUCIA"}).asunto == "PEREZ GOMEZ ANA LUCIA - ENFERMERA"
+        assert fila_del_fuid({**base, "nombre": "PEREZ GOMEZ ANA LUCIA"}).asunto == (
+            "PEREZ GOMEZ ANA LUCIA - ENFERMERA - ACTA DE GRADO COLECTIVA"
+        )
         # Sin nombre ni cédula, el número del acta, su fecha y sus páginas: el número es de toda la promoción.
         assert fila_del_fuid({**base, "nombre": ""}).asunto == "ACTA NO. 05410249 A 05410253 - ENFERMERA - 29-10-2010 - PAGINAS 40-41"
         con_cedula = fila_del_fuid({**base, "nombre": "", "cedula": "45761728"}).asunto

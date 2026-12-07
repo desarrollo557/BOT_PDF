@@ -225,6 +225,8 @@ def escribir_analisis(
             ["Entrega completa", "Sí" if comparacion.get("completa") else "No"],
             # Error de la entrega: tiene que dar cero (2026-11-28).
             ["PDF con un nombre simple (error)", comparacion.get("pdf_con_nombre_simple", 0)],
+            # Y el estándar común de todas las habilidades (2026-12-07): también cero.
+            ["PDF fuera del estándar de nombres (error)", comparacion.get("pdf_fuera_del_estandar", 0)],
         ]
     if muestra:
         margen = muestra.get("margen") or {}

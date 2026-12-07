@@ -290,6 +290,13 @@ _CARGOS = frozenset(
 #: «Declarado abierto el acto», como lo deforma el OCR de la letra a mano:
 #: «Seclarado», «Oeclarado», «Abirto» (UPD3859683 págs. 194 y 218, 2026-12-02).
 _ABRE_LA_FRASE_DE_DESPUES = re.compile(r"^(?:[DSO]ECLARAD|ABI?E?RT[OA]$)")
+#: El adverbio en -mente: «debidamente», «legalmente». Desde nueve letras,
+#: para que CLEMENTE siga siendo un nombre.
+_ADVERBIO = re.compile(r"^[A-Z]{4,}MENTE$")
+#: Lo que el OCR deja delante del nombre: «íT.», «eL» -- la minúscula y luego
+#: la mayúscula en la misma palabra, que ninguna palabra de un nombre escribe
+#: así -- y los signos sueltos («’», «■■»). UPD3859700 hoja 103, 2026-12-07.
+_BASURA_DELANTE = re.compile(r"^(?:[^A-Za-zÁÉÍÓÚÑáéíóúñ]*|[^A-Za-zÁÉÍÓÚÑáéíóúñ]*[a-záéíóúñ]+[A-ZÁÉÍÓÚÑ]\W*)$")
 
 
 def _sin_signos(palabra: str) -> str:
@@ -327,8 +334,12 @@ def _fin_tras_el_alumno(tokens: Sequence[str], claves: Sequence[str], inicio: in
             break
         if _es_rotulo(limpia, _DESPUES_DEL_NOMBRE):
             break
+        if _ADVERBIO.match(limpia):
+            break  # «… N. N.- debidamente autorizada»: el adverbio es de la frase de después
         fin += 1
-        if tokens[fin - 1].endswith((",", ";")):
+        # «.-»: el punto y guion que cierra la frase de la máquina de escribir
+        # (UPD3859700 hoja 103, 2026-12-07).
+        if tokens[fin - 1].endswith((",", ";", ".-", ".—", ".–")):
             break
     return fin if fin > inicio + 1 else None
 
@@ -357,18 +368,41 @@ _DE_UN_PROFESOR = frozenset({"DR", "DOCTOR", "DRES", "DRA", "PROFESOR", "PROF"})
 _QUIENES_SE_EXAMINAN = (
     r"alumn[oa]s|estudiantes|aspirantes|postulantes|bachilleres|j[óo]venes|candidatos|examinandos"
 )
+#: Y los que el acta nombra sin decir que son alumnos: «…un memorial suscrito
+#: por los señores N. N. y N. N.», «Dígase a los memorialistas N. N. y N. N.»
+#: (UPD3859689 págs. 97-98, 1929; el operador, 2026-12-07: «no estás buscando
+#: muy bien en el papel»). «Los señores» también son los del jurado: valen sólo
+#: si no lo son -- ni «compuesto de los señores», ni «los señores Doctores» --
+#: y si el papel escribe a cada uno también en otro sitio (``alumnos_de_varios``).
+_LOS_SENORES = r"memorialistas|peticionarios|solicitantes|se[ñn]or(?:es|itas)|sres\.?|srtas\.?"
+#: Lo que sigue a «los señores» del jurado: «los Señores Doctores N. N.», «los señores Profesores».
+_SENORES_DEL_JURADO = (
+    r"(?!\W{0,3}(?:d(?:octo)?r(?:es|s|a|as)?|dres|profesor\w*|catedr[aá]tic\w*|miembros|consejer\w*|examinador\w*"
+    r"|jurados?|decanos?|secretari\w*|vocales|rector\w*)\b)"
+)
+#: Lo que dice el acta delante de los del jurado: «el Jurado compuesto de los señores N. N.».
+_COMPUESTO_DE = re.compile(
+    r"\b(?:compuest|integrad|formad|constituid|presidid|conformad)[oa]s?\s+(?:de|por)\s+l[oa]s\s*$", re.IGNORECASE
+)
 #: «… presentados por los alumnos A, B, C y D, en el 1er examen
 #: preparatorio» (UPD3859683, 1913), «… de los Tres alumnos A, B y C»: el
 #: acta de varios. En el texto tal cual, con sus mayúsculas.
 _LOS_ALUMNOS = re.compile(
     # «de -\nlos alumnos»: el guion del renglón entre las dos palabras (UPD3859700 pág. 112).
-    r"\b(?:por|de|a)[\s\-–]+l[oa]s\s+(?:(?:dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|\d{1,2})\s+)?"
+    # Y sin la preposición, tras lo que se hizo con ellos: «Fueron declarados
+    # suficientemente preparados y por consiguiente aprobados los alumnos
+    # siguientes: A, B, C…» (UPD3859689 págs. 66-67, 1926; el operador,
+    # 2026-12-07: «¿no buscas los nombres?»).
+    r"(?:\b(?:por|de|a)[\s\-–]+|\b(?:aprobad|reprobad|aplazad|declarad|examinad|calificad)[oa]s\s+)"
+    r"l[oa]s\s+(?:(?:dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|\d{1,2})\s+)?"
     # «de los siguientes alumnos: A, B y C» (UPD3859689 págs. 164-168, 1944).
     r"(?:siguientes\s+)?"
     # «de los alumnos: Agapito N., Emiliano N., …», con los dos puntos (UPD3859689 pág. 163).
     # Y los aspirantes a ingresar de 1926-1932: «a los aspirantes N. y N.», «a
     # los Bachilleres N. y N.», «los postulantes N. y N.» (págs. 68-78).
-    rf"(?:{_QUIENES_SE_EXAMINAN})"
+    rf"(?:{_QUIENES_SE_EXAMINAN}|(?P<senores>{_LOS_SENORES}){_SENORES_DEL_JURADO})"
+    # «los alumnos siguientes:», con «siguientes» detrás (1926).
+    r"(?:\s+siguientes)?"
     # «a los alumnos de esta Facultad, señores: A y B» (1967), «de los alumnos
     # que finalizaron su Internado 1.961/1.962 señores: A 3,82 B 4,30» (1962);
     # UPD3859700, 2026-12-02.
@@ -402,6 +436,11 @@ _ANTES_DE_LA_LISTA = re.compile(
 #: Dónde se separan dos alumnos de la lista: la coma, la «y», el punto tras una
 #: palabra entera -- «Policarpo Lafont. Juan A. Ibarra» -- y no tras la inicial.
 _ENTRE_ALUMNOS = re.compile(r",|;|\s+[yY]\s+|(?<=[A-Za-zÁÉÍÓÚÑáéíóúñ]{3})\.\s+(?=[A-ZÁÉÍÓÚÑ])")
+#: De dónde viene el alumno de la lista de los exámenes de revisión de 1926-1932:
+#: «, Bachilleres de la Universidad de Cartagena;», «, Bachiller del Colegio
+#: Pinillos de Mompós;». Tras la coma del nombre, hasta la coma, el punto y
+#: coma o el punto que la cierran; «a los Bachilleres de …» no es la aposición.
+_DE_DONDE_VIENE = re.compile(r",\s*\bBachiller(?:es)?\s+(?:de|del)\b[^;,.]*[;,]?", re.IGNORECASE)
 
 
 def alumnos_de_varios(texto: str | None) -> list[str]:
@@ -415,12 +454,30 @@ def alumnos_de_varios(texto: str | None) -> list[str]:
     es un alumno, y «en presencia de los alumnos.» no da ninguno. Hacen falta
     dos (2026-12-02, UPD3859683 págs. 3, 44 y 49).
     """
-    seguido = " ".join((texto or "").split())
-    # El nombre partido por el guion del renglón: «Ma- nuel».
-    seguido = re.sub(r"(?<=[A-Za-zÁÉÍÓÚÑáéíóúñ])-\s+(?=[a-záéíóúñ])", "", seguido)
+    plano = " ".join((texto or "").split())
+    # El nombre partido por el guion del renglón: «Ma- nuel». Pero el guion
+    # también rellena el renglón a máquina tras una palabra entera -- «…la nota
+    # final de grado-» y abajo «de los alumnos: N. N. y N. N.» -- y unido
+    # quedaba «gradode los alumnos»: la frase que ancla a los alumnos
+    # desaparecía (UPD3859700 hoja 130, 2026-12-07). Las dos lecturas: unida y,
+    # si así el papel no nombra a nadie, con el guion como espacio.
+    unido = re.sub(r"(?<=[A-Za-zÁÉÍÓÚÑáéíóúñ])-\s+(?=[a-záéíóúñ])", "", plano)
+    for seguido in dict.fromkeys((unido, re.sub(r"(?<=[A-Za-zÁÉÍÓÚÑáéíóúñ])-\s+", " ", plano))):
+        if len(nombres := _alumnos_de_varios_en(seguido)) >= 2:
+            return nombres
+    return []
+
+
+def _alumnos_de_varios_en(seguido: str) -> list[str]:
+    """Los alumnos de la frase de varios en el texto ya seguido en un renglón; vacío si no nombra a dos."""
     # Y en mayúsculas: «PAN- TOJA» es PANTOJA, pero «QUINERO- MORALES» son dos
     # apellidos (UPD3859700, 2026-12-02).
     seguido = _APELLIDO_PARTIDO.sub(_juntar_el_apellido, seguido)
+    # Lo que la lista dice de cada uno no es otro alumno, y su «;» no la acaba:
+    # «… Raúl Vargas Vélez, Bachilleres de la Universidad de Cartagena;
+    # Francisco N. N., Bachiller del Colegio San Pedro Claver de esta ciudad, y
+    # José N. N., …» (UPD3859689 pág. 66, 1926).
+    seguido = _DE_DONDE_VIENE.sub(",", seguido)
     for hallada in _LOS_ALUMNOS.finditer(seguido):
         if hallada.group("lista").lstrip().startswith((".", ",")):
             continue
@@ -428,9 +485,33 @@ def alumnos_de_varios(texto: str | None) -> list[str]:
             # «…Representante de los estudiantes de Post-Grado y N. N.»: el cargo
             # de quien firma, no la lista de los alumnos (UPD3859700 pág. 112).
             continue
-        if len(nombres := _los_de_la_lista(hallada)) >= 2:
+        nombres = _los_de_la_lista(hallada)
+        if hallada.group("senores") and hallada.group("senores").upper().startswith(("S", "Ñ")):
+            # «Los señores» del jurado no son alumnos; los de un memorial sí, si el
+            # papel los escribe también en otro sitio: «Dígase a los
+            # memorialistas N. N. y N. N.» (UPD3859689 pág. 97).
+            if _COMPUESTO_DE.search(seguido[max(0, hallada.start() - 40) : hallada.start("senores")]):
+                continue
+            nombres = [nombre for nombre in nombres if escrito_tambien_en(nombre, seguido, veces=2)]
+        if len(nombres) >= 2:
             return nombres
     return []
+
+
+#: Cuántas letras tiene por lo menos el apellido que confirma a un alumno en otro sitio del papel.
+LETRAS_DEL_APELLIDO_QUE_CONFIRMA = 4
+
+
+def escrito_tambien_en(nombre: str, texto: str, *, veces: int = 1) -> bool:
+    """Si el papel escribe a este alumno en ``texto`` -- ``veces`` veces o más --: alguno de sus apellidos, no sólo el de pila.
+
+    Es el margen mínimo de un nombre sacado de la hoja: dos sitios del papel
+    que lo escriben -- arriba y en las calificaciones, en el memorial y en la
+    resolución que le contesta -- (el operador, 2026-12-07).
+    """
+    palabras = re.sub(r"[^A-ZÑ ]", " ", clave(texto)).split()
+    apellidos = [p for p in clave(nombre).split()[1:] if p not in CONECTORES and len(p) >= LETRAS_DEL_APELLIDO_QUE_CONFIRMA]
+    return any(palabras.count(p) >= veces for p in apellidos)
 
 
 def _tras_su_inicial(parte: str) -> list[str]:
@@ -632,8 +713,11 @@ def zona_del_nombre(
         # detrás es de quien firma el acta, no del alumno (UPD3859700 pág. 34).
         if limpia in _TRATAMIENTOS and _lleva_su_cargo_detras(tokens, inicio, fin):
             continue
+        desde = inicio + 1
+        while desde < fin - 1 and _BASURA_DELANTE.match(tokens[desde]):
+            desde += 1
         palabras = _sin_conectores_sueltos(
-            palabras_de(" ".join(tokens[inicio + 1 : fin]), titulo=titulo, conocidas=conocidas)
+            palabras_de(" ".join(tokens[desde:fin]), titulo=titulo, conocidas=conocidas)
         )
         utiles = [p for p in palabras if p not in CONECTORES]
         largas = [p for p in utiles if len(p) >= 3]

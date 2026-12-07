@@ -92,6 +92,8 @@ from ..domain.acta_grado import (
     actas_del_libro_colectivo,
     alumnos_de_la_nota_final,
     alumnos_de_la_tabla_de_notas,
+    alumnos_de_las_calificaciones,
+    antes_de_las_cuestiones,
     anulada_por_su_nota,
     asunto_del_acta_de_grado,
     asunto_del_graduado,
@@ -167,6 +169,7 @@ from ..domain.aprendizaje import libro_de
 from ..domain.certeza_de_campos import Campo
 from ..domain.certeza_de_campos import mismo_valor as mismo_valor_del_dato
 from ..domain.doble_lectura import decidir_con_la_ia
+from ..domain.estandar_de_nombres import titulo_canonico
 from ..domain.fechas import fechas_de
 from ..domain.ficha_de_la_hoja import (
     ABRE,
@@ -812,6 +815,9 @@ class ActaOutcome:
     #: Lo que el bot anotó de cada hoja antes de cortar -- sus rasgos -- y lo que
     #: decidió con ellos, con sus razones (``ficha_de_la_hoja``, 2026-12-03).
     razonamiento_de_las_hojas: list[dict] = field(default_factory=list)
+    #: Lo que midió el agente del estándar sobre los nombres de los PDF: cuántos
+    #: cumplen, por qué no los demás y lo que arregló (2026-12-07).
+    estandar_de_nombres: dict[str, object] = field(default_factory=dict)
 
     @property
     def fila(self) -> FilaDeActa:
@@ -887,6 +893,7 @@ class ActaOutcome:
                 else {}
             ),
             **({"razonamiento_de_las_hojas": self.razonamiento_de_las_hojas} if self.razonamiento_de_las_hojas else {}),
+            **({"estandar_de_nombres": self.estandar_de_nombres} if self.estandar_de_nombres else {}),
         }
 
 
@@ -2021,7 +2028,13 @@ class InventariarActa:
         ]
         if self._perfil.tipo_documental == TIPO_DE_GRADO:
             # Lo que se sabe por el libro entero (Odontología 3194-3198, 2026-11-27).
-            filas = _con_el_titulo_del_libro(filas)
+            filas = _con_el_titulo_del_libro(
+                filas,
+                {
+                    orden: "\n".join(paginas[p - 1] for p in lectura.tramo.en_el_pdf if 0 < p <= len(paginas))
+                    for orden, lectura in enumerate(lecturas, start=1)
+                },
+            )
             filas = _listas_con_su_anio(filas)
         if reparto.es_libro and self._perfil.tipo_documental != TIPO_DE_GRADO:
             if self._lector_de_anuladas is not None:
@@ -2062,6 +2075,9 @@ class InventariarActa:
                 ),
             )
         _comprobar_que_cubre(sesiones, total)
+        # El agente del estándar (2026-12-07): ningún PDF sale con un nombre que
+        # no lo identifica, y lo que no cumple el estándar se dice.
+        sesiones, filas, estandar = _con_el_estandar(sesiones, filas, document_name)
 
         primera = lecturas[0]
         return ActaOutcome(
@@ -2084,6 +2100,7 @@ class InventariarActa:
             nombres_revisados=dict(self._nombres_revisados),
             parametros_de_las_hojas=dict(self._parametros),
             razonamiento_de_las_hojas=list(self._razonamiento),
+            estandar_de_nombres=estandar,
         )
 
     def _libro_entero(
@@ -5590,9 +5607,23 @@ def _alumnos_de_la_lectura(texto: str, *, de_varios: bool) -> list[str]:
     (pág. 102, con otro apellido en las pruebas). La tabla de notas, si alguna
     lectura dice que el acta es de varios: «…de los alumnos que finalizaron su
     Internado…, señores: N. N. 3,82 N. N. 4,30» (pág. 30, 2026-12-02).
+
+    Cada alumno, anclado en el papel y con forma de nombre (el operador,
+    2026-12-07: «antes de colocar un nombre, analiza que sea real y que de
+    verdad vaya anclado al papel»). La lista numerada sólo antes de las
+    cuestiones del examen: «…de los alumnos de esta Facultad N. N. y N. N.
+    Declarado abierto el Jurado se dio a los alumnos examinandos las
+    siguientes cuestiones: 1ª Órganos de la fecundación…» nombra a dos
+    alumnos y ninguna cuestión es uno (UPD3859683). Y el acta que no los
+    nombra en una frase, por sus calificaciones si el papel los escribe
+    también en otro sitio (``alumnos_de_las_calificaciones``, UPD3859689 hoja 43).
     """
     if habla_de_varios_alumnos(texto) or _LOS_ALUMNOS_EN_PLURAL.search(_plano_del_texto(texto)):
-        de_la_lista = [nombre for g in graduados_de_la_lista(texto) if (nombre := sin_la_nota_en_letras(g.nombre))]
+        de_la_lista = [
+            nombre
+            for g in graduados_de_la_lista(antes_de_las_cuestiones(texto))
+            if (nombre := sin_la_nota_en_letras(g.nombre)) and es_alumno_de_la_lista(nombre)
+        ]
         if len(de_la_lista) >= 2:
             tabla = alumnos_de_la_tabla_de_notas(texto)
             return [
@@ -5601,6 +5632,8 @@ def _alumnos_de_la_lectura(texto: str, *, de_varios: bool) -> list[str]:
             ]
     if len(de_la_frase := alumnos_de_varios(texto)) >= 2:
         return de_la_frase
+    if len(calificados := alumnos_de_las_calificaciones(texto)) >= 2:
+        return calificados
     return alumnos_de_la_tabla_de_notas(texto) if de_varios else []
 
 
@@ -6247,7 +6280,62 @@ PARECIDO_AL_TITULO_DEL_LIBRO = 0.6
 PARTE_DE_UN_LIBRO_DE_UN_TITULO = 0.8
 
 
-def _con_el_titulo_del_libro(filas: list[FilaDeActa]) -> list[FilaDeActa]:
+def _con_el_estandar(
+    sesiones: list[SesionDeActa], filas: list[FilaDeActa], documento: str
+) -> tuple[list[SesionDeActa], list[FilaDeActa], dict[str, object]]:
+    """Los PDF del libro con el nombre que exige el estándar, y lo que midió el agente.
+
+    El agente del estándar (``agente_del_estandar``) arregla con la verdad lo
+    que no identifica a un PDF -- un nombre genérico, prohibido o repetido en
+    otro PDF del libro: «ACTA - CALIFICACION DE OPOSICION» ciento nueve veces
+    en UPD3859695 (2026-12-04) -- y dice, en la fila de cada PDF, lo que aún no
+    cumple: el alumno que no se ancló en el papel, el título que falta.
+    """
+    from .agente_del_estandar import asegurar_la_entrega, motivos_del_nombre
+
+    if not sesiones:
+        return sesiones, filas, {}
+    primera_de: dict[int, FilaDeActa] = {}
+    for fila in filas:
+        primera_de.setdefault(fila.sesion, fila)
+    de_grado = [
+        (fila := primera_de.get(sesion.orden)) is not None and fila.tipo == TIPO_DE_GRADO for sesion in sesiones
+    ]
+    titulos = [fila.titulo for fila in filas if fila.tipo == TIPO_DE_GRADO and fila.titulo]
+    conocidas = nombres_conocidos()
+    asegurada = asegurar_la_entrega(
+        [sesion.nombre for sesion in sesiones],
+        paginas=[(sesion.desde, sesion.hasta) for sesion in sesiones],
+        de_grado=de_grado,
+        titulos=titulos,
+        conocidas=conocidas,
+        documento=documento,
+    )
+    nuevas = [
+        replace(sesion, nombre=nombre) if nombre != sesion.nombre else sesion
+        for sesion, nombre in zip(sesiones, asegurada.nombres, strict=True)
+    ]
+    motivos_de: dict[int, list[str]] = {}
+    for sesion, antes, es_de_grado in zip(nuevas, sesiones, de_grado, strict=True):
+        motivos = motivos_del_nombre(sesion.nombre, de_grado=es_de_grado, titulos=titulos, conocidas=conocidas)
+        if sesion.nombre != antes.nombre:
+            motivos.insert(0, f"el nombre «{antes.nombre}» no identificaba al PDF: se escribe «{sesion.nombre}»")
+        if motivos:
+            motivos_de[sesion.orden] = motivos
+    con_nota = [
+        replace(fila, observaciones="; ".join([*([fila.observaciones] if fila.observaciones else []), *(
+            f"estándar: {motivo}" for motivo in motivos_de[fila.sesion]
+        )]))
+        if fila.sesion in motivos_de and fila is primera_de.get(fila.sesion)
+        else fila
+        for fila in filas
+    ]
+    return nuevas, con_nota, asegurada.as_dict()
+
+
+def _con_el_titulo_del_libro(
+    filas: list[FilaDeActa], del_papel: Mapping[int, str] | None = None
+) -> list[FilaDeActa]:
     """El título mal leído, o que no es un título, llevado al que confieren las demás actas del libro.
 
     En los libros de Odontología de 1980 a 1999 todas las actas confieren el
@@ -6297,7 +6385,12 @@ def _con_el_titulo_del_libro(filas: list[FilaDeActa]) -> list[FilaDeActa]:
             continue
         # Un título de verdad que no es el del libro se queda -- «ODONTOLOGA»,
         # «MEDICO Y CIRUJANO» (1980-1984 TOMO I pág. 134, de Medicina) --.
-        if not (leido and (lo_lleva(leido) or mal_leido(leido))) and not (homogeneo and not es_un_titulo(leido)):
+        # Y el del libro con la frase que lo sigue pegada: «DOCTOR EN MEDICINA Y
+        # CIRUGIA, SEIGIINLO DISPUESTO EN EL ACUERDO NO» (UPD3859700, 2026-12-07).
+        con_la_frase = bool(leido) and titulo_canonico(leido, (del_libro,)) is not None
+        if not (leido and (lo_lleva(leido) or mal_leido(leido) or con_la_frase)) and not (
+            homogeneo and not es_un_titulo(leido)
+        ):
             continue
         nota = (
             f"el título se leyó «{leido}» y es el de las demás actas del libro ({del_libro}): revíselo en el papel"
@@ -6307,6 +6400,38 @@ def _con_el_titulo_del_libro(filas: list[FilaDeActa]) -> list[FilaDeActa]:
         # La duda del título leído ya la dice la nota: no se repite.
         previas = [parte for parte in fila.observaciones.split("; ") if parte and not parte.startswith("el título trae signos")]
         resultado[indice] = replace(fila, titulo=del_libro, observaciones="; ".join([*previas, nota]))
+    if homogeneo:
+        resultado = _colectivas_con_el_titulo_del_libro(resultado, del_libro, del_papel or {})
+    return resultado
+
+
+def _colectivas_con_el_titulo_del_libro(
+    filas: list[FilaDeActa], del_libro: str, del_papel: Mapping[int, str]
+) -> list[FilaDeActa]:
+    """El acta colectiva que no trae su título, con el del libro de un solo título.
+
+    El operador, 2026-12-07, con «29_ACTA DE GRADO COLECTIVA - RUEDA SOTO
+    MARINA - LARA PABLO» al lado de las demás actas del libro, todas «…
+    DOCTOR EN MEDICINA Y CIRUGIA»: «no hay un estándar». Ocho colectivas de
+    UPD3859700 salían sin él, y sus filas del FUID con el nombre solo. Si el
+    texto del acta lo dice -- «…conceder el título de doctor en Medicina y
+    Cirugía» --, va sin más (``del_papel``, el texto de cada sesión); si sólo
+    lo dicen las demás actas del libro, va con la nota para revisarlo.
+    """
+    palabras = [palabra[:6] for palabra in _plano_del_titulo(del_libro).split() if len(palabra) >= 5]
+    resultado = list(filas)
+    for indice, fila in enumerate(filas):
+        if fila.tipo != TIPO_DE_GRADO or not fila.acta_colectiva or es_acta_de_examen(fila.acta) or fila.titulo:
+            continue
+        if fila.acta_colectiva.rstrip().endswith(ANULADA):
+            continue
+        texto = _plano_del_texto(del_papel.get(fila.sesion, ""))
+        if palabras and all(palabra in texto for palabra in palabras):
+            nota = f"el título se leyó en el texto del acta: {del_libro}"
+        else:
+            nota = f"el título no se leyó: es el de las demás actas del libro ({del_libro}); revíselo en el papel"
+        observaciones = "; ".join(parte for parte in (fila.observaciones, nota) if parte)
+        resultado[indice] = replace(fila, titulo=del_libro, observaciones=observaciones)
     return resultado
 
 

@@ -534,14 +534,41 @@ def sin_identificador(texto: str | None) -> str:
 LETRAS_MINIMAS_DE_LA_CABEZA = 8
 
 
+def _sin_el_segundo_alumno(texto: str, cabe: int) -> str:
+    """El nombre del acta colectiva sin su segundo alumno, si no cabe entero: antes que el título.
+
+    «ACTA DE GRADO COLECTIVA - <PRIMERO> - <SEGUNDO> - DOCTOR EN MEDICINA Y
+    CIRUGIA» no cabía en la ruta y el recorte se llevaba la cola del título:
+    «… - DOCTOR EN MEDICINA» (UPD3859700, PDF 30, 96 y 100; 2026-12-07). El
+    estándar es «como mucho dos alumnos» (el operador, 2026-12-03): con uno
+    sigue siéndolo; con el título cortado, no.
+    """
+    from .acta_grado import es_un_titulo
+
+    partes = texto.split(" - ")
+    if (
+        len(texto) <= cabe
+        or len(partes) < 4
+        or not _plano(partes[0]).startswith("ACTA DE GRADO COLECTIVA")
+        or _PARAMETRO.match(partes[2].strip())
+        or es_un_titulo(partes[2])
+    ):
+        return texto
+    return " - ".join([partes[0], partes[1], *partes[3:]])
+
+
 def recortado(texto: str, cabe: int) -> str:
     """El nombre en ``cabe`` letras, recortando lo de delante y nunca la cola que lo identifica.
 
     «SOLICITUD DE EXAMEN - PAGINAS 1-1» en una carpeta honda salía «SOLICITUD
     DE EXAMEN - PAGINAS»: el recorte se llevaba justo lo que lo distingue y el
     nombre volvía a ser simple (2026-11-28). Se recorta por una palabra entera
-    lo de delante; si ni así cabe, el corte de siempre.
+    lo de delante; si ni así cabe, el corte de siempre. El acta colectiva que
+    no cabe deja antes a su segundo alumno que su título (2026-12-07).
     """
+    if len(texto) <= cabe:
+        return texto
+    texto = _sin_el_segundo_alumno(texto, cabe)
     if len(texto) <= cabe:
         return texto
     cabeza, cola = _cabeza_y_cola(texto)

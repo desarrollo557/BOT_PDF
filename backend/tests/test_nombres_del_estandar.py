@@ -96,8 +96,10 @@ class TestLasActasDeUnOrgano:
             "ACTA No. 11 - CONSEJO DIRECTIVO - 24-02-1961"
         )
         oposicion = "UPD4 ACTAS DE CALIFICACION DE OPOSICION 1926-1947.pdf"
+        # Sin número, el mes no la distingue de las otras oposiciones del mes:
+        # van sus páginas (UPD3859695, 109 PDF con el mismo nombre, 2026-12-07).
         assert nombre_del_acta_de_consejo("ACTA", "N/A", "05-1926", (1, 8), libro=oposicion) == (
-            "ACTA - CALIFICACION DE OPOSICION - 05-1926"
+            "ACTA - CALIFICACION DE OPOSICION - 05-1926 - PAGINAS 1-8"
         )
         # El consejo de facultad conserva su forma.
         facultad = "UPD5 ACTAS DE CONSEJO DE FACULTAD 2012.pdf"

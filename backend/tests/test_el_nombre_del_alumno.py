@@ -704,3 +704,49 @@ class TestLosFormulariosDePreparatorioDe1953:
         _las_de_varios_alumnos([lectura])
         assert lectura.varios_alumnos == ()
         assert lectura.acta.nombre == "RAMIRO QUEVEDO"
+
+
+#: El acta de grado especial a máquina de 1971, con su apertura rota por el
+#: OCR y la resolución del Decanato citada en el cuerpo (UPD3859700 hoja 103).
+#: Datos inventados.
+_ACTA_ESPECIAL_ROTA = (
+    "En la oiudncl ele Cartagena, a loe 26 días del mes de Noviembre de 1971, se reunieron\n"
+    "en el Despacho del señor Decano los Doctores PEDRO MORA DIAZ, Decano;LUIS RIVAS GIL, Director Medico,De-\n"
+    "cano Asociado y ANA GIL VERA, Secretaria Académica, con el fin de conferior el grado de doctor en —\n"
+    "Medicina y Cirugía*,al alumno de esta Facultad, señor; ’\n"
+    "■■ íT.\n"
+    "CAMILO TORRES PINEDA.-\n"
+    "debidamente autorizada por el Decanato de la Facultad-\n"
+    "de Medicina,mediante su Resolución N9 20 de Nov.19/71«-\n"
+    "El Señor Decano le tomó;el juramento de rigor, y en —\n"
+    "nombre de la República de Colombia y de la Universidad de Cartagena le confirió el título."
+)
+
+
+class TestElActaEspecialQueCitaSuResolucion:
+    """UPD3859700 hojas 98 y 103, 2026-12-07: «al alumno de esta Facultad, Sr. N.»,
+    que salían como la hoja de la ceremonia y su alumno sin nombre."""
+
+    def test_es_el_acta_de_un_graduado(self) -> None:
+        from resolutions.domain.acta_grado import GRADUADO, clase_de_hoja
+
+        assert clase_de_hoja(_ACTA_ESPECIAL_ROTA) == GRADUADO
+
+    def test_el_nombre_sin_la_basura_de_delante_ni_el_adverbio_de_detras(self) -> None:
+        from resolutions.domain.nombres import zona_del_nombre
+
+        assert zona_del_nombre(_ACTA_ESPECIAL_ROTA) == "CAMILO TORRES PINEDA"
+
+    def test_la_resolucion_que_autoriza_a_los_alumnos_sigue_siendolo(self) -> None:
+        from resolutions.domain.acta_grado import _CONFIERE_EL_GRADO_A_UN_ALUMNO
+
+        assert not _CONFIERE_EL_GRADO_A_UN_ALUMNO.search(
+            "AUTORIZAR AL DECANO PARA CONFERIR EL GRADO DE DOCTOR EN MEDICINA A LOS ALUMNOS QUE APROBARON"
+        )
+
+    def test_clemente_sigue_siendo_un_nombre(self) -> None:
+        from resolutions.domain.nombres import zona_del_nombre
+
+        assert zona_del_nombre("con el fin de conferir el grado al alumno CLEMENTE ROJAS PAZ, quien") == (
+            "CLEMENTE ROJAS PAZ"
+        )

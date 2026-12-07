@@ -181,6 +181,29 @@ def _numero_del_acta(fila: Mapping[str, object]) -> str:
     return _leido(fila.get("numero")) or NO_LEIDO
 
 
+#: El tipo del acta de grado de varios, el mismo que abre el nombre de su PDF.
+ACTA_DE_GRADO_COLECTIVA = "ACTA DE GRADO COLECTIVA"
+
+
+def asunto_en_su_colectiva(asunto: str) -> str:
+    """«NOMBRE - TITULO - ACTA DE GRADO COLECTIVA»: la fila de un graduado del acta colectiva.
+
+    El operador, 2026-12-07, con la fila «RUEDA SOTO MARINA» sola al lado de
+    las de las actas de uno, «NOMBRE - DOCTOR EN MEDICINA Y CIRUGIA»: «no hay un
+    estándar… ahí podrías colocar el nombre del alumno… y agregar acta de
+    grado colectiva». Agregada detrás y no delante: el 2026-11-28 dijo del acta
+    delante del nombre del graduado «así está muy mal». Así la fila de la
+    colectiva es la de un alumno -- su nombre y su título, en ese orden -- y
+    dice además de qué acta es. Si el nombre no se leyó a la perfección, el
+    asunto es el identificador del acta (``asunto_del_graduado``), que ya dice
+    qué es: no se le añade nada.
+    """
+    persona = asunto.split(" - ", 1)[0]
+    if not persona or persona.startswith("ACTA") or re.search(r"\d", persona) or asunto.endswith(ACTA_DE_GRADO_COLECTIVA):
+        return asunto
+    return f"{asunto} - {ACTA_DE_GRADO_COLECTIVA}"
+
+
 def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
     """La fila del FUID de un graduado, o ``None`` para las hojas de su ceremonia.
 
@@ -264,6 +287,8 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
         # fila empezaba por el nombre del PDF de su acta (2026-11-13); el número
         # del acta va en «desde».
         asunto = asunto_del_acta_de_grado(fila)
+        if fila.get("acta_colectiva"):
+            asunto = asunto_en_su_colectiva(asunto)
         desde_hasta = (_numero_del_acta(fila), cedula)
     return FuidRow(
         orden=0,

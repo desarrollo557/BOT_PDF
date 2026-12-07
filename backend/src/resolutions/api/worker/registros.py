@@ -154,7 +154,20 @@ def _record_split_job(payload: dict, task, tipo=None) -> dict:
             asuntos = {fila.pagina_inicial: fila.asunto for fila in filas}
 
             def asunto_del_diploma(grupo):
-                return asuntos.get(grupo.page_numbers[0])
+                # Sin fila que empiece en su página, el grupo caía sin aviso al
+                # formato viejo, «CEDULA_NOMBRE-SLUG_DIPLOMA» (el estándar de
+                # nombres, 2026-12-07): su identificador, con sus páginas, que
+                # siempre son verdad, y dicho.
+                if asunto := asuntos.get(grupo.page_numbers[0]):
+                    return asunto
+                from ...domain.nombre_con_identificador import paginas_del_pdf
+
+                identificador = f"DIPLOMA - {paginas_del_pdf(min(grupo.page_numbers), max(grupo.page_numbers))}"
+                logger.warning(
+                    "%s: el diploma de las páginas %s no tiene fila que empiece en ellas; se escribe «%s»",
+                    taller.name, grupo.page_numbers, identificador,
+                )
+                return identificador
 
         entregado = entregar(
             agrupacion,

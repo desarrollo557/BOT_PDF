@@ -408,6 +408,7 @@ def cuadrar(runner, run, *, detener: Callable[[], bool] = lambda: False, avance=
                 )
 
     nombres_simples = _con_nombre_simple(entregas)
+    fuera_del_estandar = _fuera_del_estandar(entregas)
 
     entregados = len(entregas) - len(sin_entregar)
     # Las carpetas del origen que traen PDF, y cuántas los tienen todos
@@ -436,6 +437,9 @@ def cuadrar(runner, run, *, detener: Callable[[], bool] = lambda: False, avance=
         # Los PDF de la Universidad con un nombre simple: error de la entrega (2026-11-28).
         "pdf_con_nombre_simple": len(nombres_simples),
         "nombres_simples": nombres_simples[:DETALLE_MAXIMO],
+        # Y los de cualquier habilidad fuera del estándar común (2026-12-07).
+        "pdf_fuera_del_estandar": len(fuera_del_estandar),
+        "fuera_del_estandar": fuera_del_estandar[:DETALLE_MAXIMO],
         "completa": not sin_entregar and not no_cuadran,
     }
     return comparacion, entregas
@@ -462,6 +466,36 @@ def _con_nombre_simple(entregas: list[EntregaVista]) -> list[dict]:
         and es_de_la_universidad(entrega.constancia.habilidad)
         for archivo in pdf_con_nombre_simple(entrega.pdf_entregados, conocidas)
     ]
+
+
+def _fuera_del_estandar(entregas: list[EntregaVista]) -> list[dict]:
+    """Los PDF entregados por cualquier habilidad que no cumplen el estándar común de nombres, con su motivo.
+
+    El operador, 2026-12-07: «aplícalo para todo UdeC, para todo Afinia, para
+    todas las habilidades». Lo mismo que mide la puerta del worker antes de
+    entregar (``agente_del_estandar.revisar_la_entrega``), ahora sobre lo que
+    quedó en el destino: el nombre en mayúsculas, ninguno prohibido y, en la
+    Universidad, ninguno simple ni repetido en el mismo PDF de origen. Sin abrir
+    ninguno. Tiene que dar cero.
+    """
+    from ..application.acta_consejo import nombres_conocidos
+    from ..application.perfiles_de_revision import es_de_la_universidad
+    from ..domain.estandar_de_nombres import cumplimiento_de_la_entrega
+
+    conocidas = nombres_conocidos()
+    salida: list[dict] = []
+    for entrega in entregas:
+        if entrega.vigencia is not Vigencia.VIGENTE or entrega.constancia is None:
+            continue
+        habilidad = entrega.constancia.habilidad
+        cumplimiento = cumplimiento_de_la_entrega(
+            entrega.pdf_entregados, de_la_universidad=es_de_la_universidad(habilidad), conocidas=conocidas
+        )
+        salida.extend(
+            {"pdf": entrega.relativa, "archivo": archivo, "habilidad": habilidad, "motivo": "; ".join(motivos)}
+            for archivo, motivos in cumplimiento.faltas.items()
+        )
+    return salida
 
 
 def auditar_la_muestra(
@@ -842,6 +876,8 @@ def etapa_de(comparacion: dict | None, muestra: dict | None) -> tuple[str, str]:
             partes.append(f"{comparacion['pdf_con_varios_sellos']} PDF con 2 o más sellos")
         if comparacion.get("pdf_con_nombre_simple"):
             partes.append(f"{comparacion['pdf_con_nombre_simple']} PDF con un nombre simple")
+        if comparacion.get("pdf_fuera_del_estandar"):
+            partes.append(f"{comparacion['pdf_fuera_del_estandar']} PDF fuera del estándar de nombres")
     margen =(muestra or {}).get("margen") or {}
     # La habilidad que se sale de su margen aunque la corrida entera no: sus
     # errores no se diluyen en los aciertos de las demás.

@@ -160,7 +160,40 @@ def _process_document_job(payload: dict) -> dict:
         # mismo lugar para las cuatro rutas, igual que el consumo.
         if "reconocimiento" in payload:
             report.setdefault("reconocimiento", payload["reconocimiento"])
+        _con_el_estandar_de_nombres(payload, report)
     return report
+
+
+def _con_el_estandar_de_nombres(payload: dict, report: dict) -> None:
+    """La puerta del estándar de nombres, la misma para todas las rutas, antes de que el servicio entregue.
+
+    El operador, 2026-12-07: «obliga a que antes de entregarme los documentos
+    el bot se asegure de que sí se cumple el estándar». Mide, no renombra
+    (``agente_del_estandar.revisar_la_entrega``); nunca tumba el trabajo.
+    """
+    from types import SimpleNamespace
+
+    from ...application.acta_consejo import nombres_conocidos
+    from ...application.agente_del_estandar import revisar_la_entrega
+    from ...application.perfiles_de_revision import es_de_la_universidad
+    from ..indices import habilidad_del_proceso
+
+    try:
+        vista = SimpleNamespace(
+            report=report,
+            tipo=payload.get("tipo"),
+            task=payload.get("task"),
+            tipo_documento=payload.get("tipo_documento"),
+        )
+        habilidad = habilidad_del_proceso(vista)
+        revisar_la_entrega(
+            report,
+            habilidad=habilidad,
+            de_la_universidad=es_de_la_universidad(habilidad),
+            conocidas=nombres_conocidos(),
+        )
+    except Exception:  # noqa: BLE001 - medir el estándar es un control: el trabajo ya terminó bien
+        logger.warning("no se pudo medir el estándar de nombres de %s", payload.get("filename"), exc_info=True)
 
 
 #: Cuántas hojas de cada PDF se guardan para que aprenda el modelo del formato,

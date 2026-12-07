@@ -278,6 +278,8 @@ def output_filename(
         elif len(title_slug) > room:
             title_slug = slugify(title_slug, max_length=room)
 
-    if title_slug:
-        return f"{fragment}{SEPARATOR}{title_slug}{extension}"
-    return f"{fragment}{extension}"
+    nombre = f"{fragment}{SEPARATOR}{title_slug}" if title_slug else fragment
+    # Todo nombre de PDF en mayúsculas, también el que no lleva tipo: la
+    # matrícula sin tipo del catálogo salía «codigo__nombre-carrera» en
+    # minúsculas aunque se pidieran (el estándar de nombres, 2026-12-07).
+    return f"{nombre.upper() if mayusculas else nombre}{extension}"

@@ -435,7 +435,9 @@ GENERICO = PerfilDeRevision(clave="generico", nombre="Sin habilidad reconocida",
 #: 2026-11-28). La correspondencia de Afinia, Kingspan y Magangué tiene sus
 #: propias reglas de nombre, con su RE y su NIC, y no entra.
 HABILIDADES_DE_LA_UNIVERSIDAD = frozenset(
-    {"diplomas", "actas-de-grado", "actas-de-consejo", "historias", "calificaciones", "nominas", "certificados", "resoluciones"}
+    {"diplomas", "actas-de-grado", "actas-de-consejo", "historias", "calificaciones", "nominas", "certificados", "resoluciones",
+     # Las matrículas también son papel de la Universidad (el estándar de nombres, 2026-12-07).
+     "matriculas"}
 )
 
 
