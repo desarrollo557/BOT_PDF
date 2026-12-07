@@ -639,6 +639,10 @@ def clase_de_hoja(texto: str) -> str:
         return SIGUE
     if apertura(texto):
         return GRADUADO
+    if es_acta_del_jurado_de_tesis(texto) or es_diligencia_de_posesion(texto):
+        # Una persona por hoja, como el acta de grado: el Jurado de Tesis y la
+        # posesión del cargo (Medicina, carpeta 13, 2026-12-07).
+        return GRADUADO
     if _EXAMEN_ANTIGUO.search(_sin_cortes(plano)) or es_cabeza_de_examen(texto):
         return GRADUADO
     if es_acta_del_consejo_directivo(texto):
@@ -741,6 +745,223 @@ def acta_del_consejo_directivo(texto: str) -> tuple[str | None, str | None, str 
             break
     titulo = _TITULO_DEL_CONSEJO.search(plano)
     return numero_del_acta_del_consejo(texto), nombre, titulo.group(1).strip() if titulo else None
+
+
+# -- el jurado de tesis y la posesión del cargo (Medicina, carpeta 13) ------------
+#
+# Medido el 2026-12-07 hoja por hoja sobre la carpeta «13. ACTA 15 FACULTAD
+# MEDICINA 3270-3276»: además de los grados y los exámenes, los libros de la
+# Facultad traen dos papeles de una persona por hoja que nadie reconocía.
+#
+# * El acta del Jurado de Tesis (UPD3859680, 3687 y 3694, formulario impreso de
+#   1946-1965; UPD3859681, a mano desde 1939): «Acta No. 12 … En el Decanato de
+#   la Facultad … se reunieron los Miembros del Jurado de Tesis con el fin de
+#   dictaminar sobre la Tesis presentada por el Señor N. N., Titulada «…» … el
+#   Jurado resolvió en votación clasificada como: Aceptada». Sin la marca, la
+#   hoja «seguía» a la anterior: 195 actas en un solo PDF.
+# * La diligencia de posesión (UPD3859675 a 3679, 1921-1951): «Diligencia de
+#   Posesión No. 7 … En Cartagena, a los … compareció ante el Despacho … el
+#   Señor N. N. con el objeto de tomar posesión del cargo de Profesor de … ,
+#   para que fué nombrado … Cédula de Ciudadanía No. …». Iban por el nombre del
+#   libro a las actas de consejo, que las dejaban en un PDF de 431 hojas.
+
+#: Lo que dice la hoja del Jurado de Tesis, también por trozos como la deja la
+#: capa del escáner: «JufAdo de Tesjftoon el fin de dictaminar sobre la Tesis».
+#: «Presidente de Tesis» y «Jueces de Tesis» no: los nombra también el acta de
+#: grado de 1946-1961, «dio lectura al informe … de los señores Jueces de Tesis».
+_JURADO_DE_TESIS = re.compile(
+    r"DICTAMIN\w{0,4}\W{1,3}SOBRE\W{1,3}LA\W{1,3}TESIS|\bJURADO\W{1,3}DE\W{1,3}TESIS"
+    r"|\bTESIS\W{1,3}PRESENTADA\W{1,3}POR\b"
+)
+#: Lo que dice la diligencia de posesión: «Diligencia de Posesión No.», «con el
+#: objeto de tomar posesión del cargo de», «se posesionó del cargo».
+_DILIGENCIA_DE_POSESION = re.compile(
+    r"DILIGENCIA\W{1,3}DE\W{1,3}\w?OSESI\w*|\bTOMAR\W{1,3}(?:LA\W{1,3})?POSESI\w*"
+    r"|\bPOSESION\W{1,3}DEL?\W{1,3}(?:CARGO|EMPLEO|PUESTO)\b|\bSE\W{1,3}POSESION\w*"
+)
+#: El título de cada uno, como va al FUID y al nombre del PDF: «NOMBRE - ACTA DE
+#: JURADO DE TESIS», «NOMBRE - POSESION DEL CARGO DE PROFESOR DE ANATOMIA».
+ACTA_DE_JURADO_DE_TESIS = "ACTA DE JURADO DE TESIS"
+POSESION_DEL_CARGO = "POSESION DEL CARGO"
+DILIGENCIA_DE_POSESION = "DILIGENCIA DE POSESION"
+#: Los títulos que no son de un grado: sin alumno, el PDF no lleva «ACTA DE GRADO» delante.
+TITULOS_QUE_NO_SON_DE_GRADO = (ACTA_DE_JURADO_DE_TESIS, POSESION_DEL_CARGO, DILIGENCIA_DE_POSESION)
+
+#: Quién presenta la tesis: «presentada por el Señor», «por la Señorita», «por el Br.».
+_PRESENTADA_POR = re.compile(
+    r"\bPRESENTADA\W{1,3}POR\W{1,3}(?:EL|LA)\W{1,3}(?:SENOR(?:ITA|A)?|SRTA|SRITA|SR|BR|BACHILLER|ALUMN[AO])\b\W{0,3}"
+)
+#: Quién toma posesión: «compareció … el Señor», «se presentó … el Doctor».
+_QUIEN_TOMA_POSESION = re.compile(
+    r"\b(?:COMPAREC\w*|SE\W{1,3}PRESENT\w*|PRESENTE\W{1,3}EL)\b.{0,160}?"
+    r"\b(?:EL|LA)\W{1,3}(?:SENOR(?:ITA|A)?|SRTA|SRITA|SR|DOCTOR|DOCTORA|DR|DRA|PROFESOR|PROFESORA|BR)\b\W{0,3}"
+)
+#: Lo que corta el nombre y no lo dice ``_nombre_tras``: «, Titulada», «con el objeto».
+_DETRAS_DEL_NOMBRE = re.compile(r"\b(?:TITULAD\w*|CON\W{1,3}EL\W{1,3}OBJETO|A\W{1,3}FIN\W{1,3}DE|MAYOR\W{1,3}DE\W{1,3}EDAD)\b")
+#: El cargo de la diligencia: «tomar posesión del cargo de Profesor de Anatomía, para que fué nombrado».
+_EL_CARGO = re.compile(
+    r"\bPOSESION\W{1,3}DEL?\W{1,3}(?:CARGO|EMPLEO|PUESTO)\W{1,3}DE\W{1,3}(?P<cargo>[A-Z][A-Z ]{2,80}?)"
+    r"(?=\s*[,.;:(]|\s+(?:CON\s+(?:EL\s+)?SUELDO|PARA\s+(?:EL\s+)?(?:QUE|CUAL)|EN\s+(?:PROPIEDAD|INTERINIDAD)|SEGUN|SEG\w{0,3}N|MEDIANTE|DE\s+FECHA)\b)"
+)
+#: El número: «Acta No. 12», «Diligencia de Posesión No. 7», «Acta Nº 3 de Junio de 1959».
+_NUMERO_DEL_JURADO_O_LA_POSESION = re.compile(
+    r"\b(?:ACTA|POSESION)\W{0,3}(?:N\W{0,2}[O0]?\W{0,3}|#\W{0,2}|NUMERO\W{1,3})(\d{1,4})\b(?!\s*[/.\-]\s*\d)"
+    # Seguido de lo que el papel dice detrás, «… No. 7 En Cartagena», «Acta No. 3
+    # de Junio»: en la capa revuelta del formulario la cifra suelta es otra cosa.
+    r"(?=\W{0,6}(?:EN|DE|DEL)\b)"
+)
+#: El «194_» impreso del año del formulario, que la capa pone tras el «No.».
+_ANIO_IMPRESO = re.compile(r"\d?19\d?")
+#: Lo impreso del formulario que la capa pone en el hueco del nombre: «el Señor
+#: DIAS DEL MES», «el Señor CON SUELDO MENSUAL» (UPD3859677, 2026-12-07).
+_NO_ES_DEL_HUECO_DEL_NOMBRE = frozenset({
+    "DIA", "DIAS", "MES", "ANO", "SUELDO", "MENSUAL", "REUNIERON", "TITULADA", "JURADO", "OBJETO", "CARGO",
+    "POSESION", "NOMBRADO", "DESPACHO", "ANTE", "LOS", "LAS",
+})  # fmt: skip
+#: El cargo, sin lo que sigue en la frase: no más de estas palabras.
+PALABRAS_DEL_CARGO = 10
+#: Con qué empieza un cargo de la Facultad. La capa del formulario de 1947-1951
+#: pone delante del hueco lo que sigue al cargo -- «del cargo de CON SUELDO
+#: MENSUAL», «del cargo de DIAS DEL MES» --: sin una palabra de cargo, lo leído
+#: no es un cargo y la diligencia se queda en «DILIGENCIA DE POSESION».
+_PALABRA_DE_CARGO = re.compile(
+    r"(?:PROFESOR|CATEDRATIC|JEFE|DIRECTOR|SUBDIRECTOR|DECANO|VICE\W?DECANO|SECRETARI|PREPARADOR|DISECTOR"
+    r"|AYUDANTE|AUXILIAR|ASISTENTE|INTERNO|EXTERNO|PRACTICANTE|MONITOR|BIBLIOTECARI|CONSERVADOR|TESORER"
+    r"|ESCRIBIENTE|PORTER|MEDICO|INSTRUCTOR|INSPECTOR|ADMINISTRADOR|ALMACENISTA|MAYORDOMO|CONSERJE|JUEZ|MIEMBRO|RECTOR)\w*"
+)
+#: Lo que dice el acta que confiere el grado, que también nombra la tesis: «su
+#: Tesis titulada…», «le confirió el título de Doctor», y su examen en el
+#: Paraninfo con el postulante, aunque la capa rompa «examen final de grado»
+#: (UPD3859684 hoja 192, UPD3859688 hoja 117; 2026-12-07).
+_CONFIERE_EL_TITULO = re.compile(
+    r"\bCONF[IE]RI\w*\W{1,3}(?:\w{1,3}\W{1,3})?(?:EL\W{1,3})?(?:TITULO|GRADO)\b|\bEXAMEN\W{0,3}FINAL\b"
+    r"|\bPAR\w?N\w{0,2}NFO\b|\bPOSTULANTE\b|\bEXAMINANDO\b"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class JuradoOPosesion:
+    """Lo que dice el acta del Jurado de Tesis o la diligencia de posesión de una persona."""
+
+    titulo: str
+    nombre: str | None
+    numero: str | None
+    cedula: str | None
+
+
+#: Las frases impresas del formulario del Jurado de Tesis, por si la capa
+#: rompe las de arriba -- «del Juraj e -Tesis c», «^ñn pe d/ctamin» --: 71 de
+#: las 450 hojas de UPD3859680, 3687 y 3694 no traían ninguna entera
+#: (2026-12-07). Ninguna está en el acta de grado, que también nombra la tesis.
+_FRASES_DEL_JURADO_DE_TESIS = (
+    re.compile(r"\bVOTACI\w{1,3}\W{1,3}CLASIFICAD"),
+    re.compile(r"\bSE\W{1,3}DI\w\W{1,3}LECTURA\b"),
+    re.compile(r"\bINFORMES\W{1,3}DEL\W{1,3}PRESIDENTE\b"),
+    re.compile(r"\bMIEMB\w{1,4}\W{1,3}DEL\b"),
+    re.compile(r"\bCT\w{0,2}MIN\w{0,3}\W{1,3}SOBRE\b|\bSOBRE\W{1,3}LA\W{0,3}\w?ESIS\W{1,3}PRESENTADA"),
+    re.compile(r"\bJURADO\W{1,3}RESOLVI"),
+)
+#: Cuántas frases bastan: el escáner se come alguna, pero tres no.
+FRASES_DEL_JURADO_DE_TESIS = 3
+
+
+def es_acta_del_jurado_de_tesis(texto: str) -> bool:
+    """Si la hoja es el acta del Jurado de Tesis de un alumno: «… dictaminar sobre la Tesis presentada por…»."""
+    plano = _sin_cortes(_plano(texto))
+    if _CONFIERE_EL_TITULO.search(plano):
+        return False
+    if _JURADO_DE_TESIS.search(plano):
+        return True
+    return sum(1 for frase in _FRASES_DEL_JURADO_DE_TESIS if frase.search(plano)) >= FRASES_DEL_JURADO_DE_TESIS
+
+
+#: La fecha del Jurado de Tesis: «siendo las 5 p.m. del día 12 del mes de Marzo de 1958».
+_DEL_DIA_DEL_MES = re.compile(
+    r"\bDEL\s+DIA\s+(?P<dia>\d{1,2})\s+DEL\s+MES\s+DE\s+(?P<mes>[A-Z]{4,11})\s+(?:DE\s+|DEL\s+)?"
+    r"(?P<anio>(?:19|20)\d\d|1\s*[.,]\s*9\s*\d\s*\d)\b"
+)
+
+
+def fecha_del_jurado_de_tesis(texto: str) -> date | None:
+    """La fecha del acta del Jurado de Tesis, en cifras o en letras: «del día doce del mes de Marzo de 1958»."""
+    plano = _plano(texto)
+    if hallada := _DEL_DIA_DEL_MES.search(plano):
+        return _fecha(int(hallada.group("dia")), _mes(hallada.group("mes")), hallada.group("anio"))
+    desde = plano.find("DEL DIA ")
+    return fecha_en_letras(plano[desde : desde + LARGO_DE_LA_FRASE]) if desde >= 0 else None
+
+
+def es_diligencia_de_posesion(texto: str) -> bool:
+    """Si la hoja es la diligencia con que alguien toma posesión de un cargo."""
+    return _DILIGENCIA_DE_POSESION.search(_sin_cortes(_plano(texto))) is not None
+
+
+def _nombre_hasta(plano: str, desde: int) -> str | None:
+    """El nombre que empieza en ``desde``, cortado en lo que nunca es de un nombre.
+
+    Sólo si es el de una persona: en la capa del formulario el hueco a mano
+    sale basura y detrás del «Señor» queda «DIAS DEL MES» (UPD3859677).
+    """
+    trozo = plano[desde : desde + 120]
+    corte = _DETRAS_DEL_NOMBRE.search(trozo)
+    if corte is None:
+        # Sin lo que el papel pone detrás -- «con el objeto», «, Titulada» -- el
+        # nombre no está entre sus dos frases: la capa revolvió los bloques.
+        return None
+    hueco = trozo[: corte.start()]
+    nombre = _nombre_tras(hueco)
+    if nombre is None or not es_nombre_de_persona(nombre):
+        return None
+    palabras = nombre.split()
+    if any(p in _NO_ES_DEL_HUECO_DEL_NOMBRE or es_palabra_del_papel(p) for p in palabras):
+        return None
+    if sum(1 for p in palabras if len(p) >= 3) < 2:
+        # «II II EI»: rayas del hueco leídas como letras.
+        return None
+    # El nombre llena el hueco: si ``_nombre_tras`` dejó palabras por el camino,
+    # lo que hay entre las dos frases no es un nombre limpio.
+    del_hueco = [p for p in re.findall(r"[A-Z]+", hueco) if len(p) >= 2 or p in _ENLACES_DEL_NOMBRE]
+    return nombre if del_hueco == palabras else None
+
+
+def jurado_o_posesion(texto: str) -> JuradoOPosesion | None:
+    """El acta del Jurado de Tesis o la diligencia de posesión que es la hoja; ``None`` si no es ninguna.
+
+    El nombre, sólo si se lee tras «presentada por el Señor» o «compareció … el
+    Señor»: el que firma -- el Decano, el Presidente de Tesis -- nunca. El
+    número, el de su cabeza; la cédula, la de la diligencia.
+    """
+    plano = _sin_cortes(_plano(texto))
+    numero = _NUMERO_DEL_JURADO_O_LA_POSESION.search(plano)
+    de_numero = (
+        numero.group(1)
+        if numero and numero.group(1).strip("0") and not _ANIO_IMPRESO.fullmatch(numero.group(1))
+        else None
+    )
+    if es_diligencia_de_posesion(texto):
+        quien = _QUIEN_TOMA_POSESION.search(plano)
+        cargo = _EL_CARGO.search(plano)
+        palabras = cargo.group("cargo").split()[:PALABRAS_DEL_CARGO] if cargo else []
+        while palabras and palabras[-1] in _ENLACES_DEL_NOMBRE:
+            palabras.pop()
+        if palabras and not _PALABRA_DE_CARGO.fullmatch(palabras[0]):
+            palabras = []
+        titulo = f"{POSESION_DEL_CARGO} DE {' '.join(palabras)}" if palabras else DILIGENCIA_DE_POSESION
+        return JuradoOPosesion(
+            titulo=titulo,
+            nombre=_nombre_hasta(plano, quien.end()) if quien else None,
+            numero=de_numero,
+            cedula=_cifras_de_la_cedula(plano),
+        )
+    if es_acta_del_jurado_de_tesis(texto):
+        quien = _PRESENTADA_POR.search(plano)
+        return JuradoOPosesion(
+            titulo=ACTA_DE_JURADO_DE_TESIS,
+            nombre=_nombre_hasta(plano, quien.end()) if quien else None,
+            numero=de_numero,
+            cedula=None,
+        )
+    return None
 
 
 #: Las clases que ``tipo_de_hoja`` añade a las de ``clase_de_hoja``.
@@ -3608,15 +3829,20 @@ def identificador_del_acta(
         folio = None
     desde, hasta = paginas if paginas else (None, None)
     de_paginas = f"PAGINAS {desde}-{hasta}" if _leido(desde) and _leido(hasta) else None
+    propio = bool(titulo) and str(titulo).startswith(TITULOS_QUE_NO_SON_DE_GRADO)
     if numero:
         cabeza = f"ACTA No. {numero}"
     elif folio:
         cabeza = f"ACTA FOLIO {folio}"
-    elif examen and titulo:
+    elif (examen or propio) and titulo:
         # El examen sin número ni folio: lo que fue, de cuándo y sus páginas,
         # «PRIMER PREPARATORIO - 16-06-1913 - PAGINAS 12-13», nunca «ACTA DE
         # EXAMEN DE GRADO» (el operador, 2026-11-30: sin nombres genéricos).
-        return " - ".join([titulo, *([fecha] if fecha else []), *([de_paginas] if de_paginas else [])])
+        # Y el Jurado de Tesis o la posesión, nunca «ACTA DE GRADO - POSESION
+        # DEL CARGO…»: lo que es, su cédula si la trae, su fecha (2026-12-07).
+        return " - ".join(
+            [titulo, *([cedula] if propio and cedula else []), *([fecha] if fecha else []), *([de_paginas] if de_paginas else [])]
+        )
     elif cedula or fecha:
         cabeza = "ACTA DE EXAMEN DE GRADO" if examen else ROTULO
     else:
@@ -4157,6 +4383,23 @@ def completar_acta(acta: ActaDeConsejo, texto: str) -> ActaDeConsejo:
     llena sólo los huecos que dejó el anterior.
     """
     texto = con_las_palabras_unidas(texto)
+    if (propia := jurado_o_posesion(texto)) is not None:
+        # El Jurado de Tesis y la posesión del cargo: ni examen ni título
+        # conferido; su título dice lo que es (2026-12-07). El cargo leído
+        # mejora la «DILIGENCIA DE POSESION» que dejó una lectura anterior.
+        titulo = propia.titulo if acta.titulo in (None, DILIGENCIA_DE_POSESION) else acta.titulo
+        nuevo = replace(
+            acta,
+            numero=acta.numero or propia.numero,
+            fecha=acta.fecha
+            or fecha_de_grado(texto)
+            or (fecha_del_jurado_de_tesis(texto) if propia.titulo == ACTA_DE_JURADO_DE_TESIS else None),
+            nombre=acta.nombre or propia.nombre,
+            titulo=titulo,
+            cedula=acta.cedula or propia.cedula,
+            examen=None,
+        )
+        return replace(nuevo, dudas=dudas_de(nuevo.nombre, nuevo.titulo))
     hecha = constancia(texto)
     if hecha is not None:
         acta = _con_la_constancia(acta, hecha)
@@ -4385,6 +4628,8 @@ _DEL_GRADO = re.compile(
     # Los otros exámenes de Medicina (UPD3859689, 2026-11-30), y la suficiencia
     # y la admisión, que el PDF perdía: «NOMBRE.pdf» (2026-12-03).
     r"SUPLETORIO|HABILITACION|REVALIDACION|EXAMEN DE REVISION|EXAMEN FINAL|EXAMEN DE SUFICIENCIA|EXAMEN DE ADMISION"
+    # El Jurado de Tesis y la posesión del cargo: lo que va donde el título (2026-12-07).
+    r"|JURADO DE TESIS|^(?:POSESION DEL CARGO|DILIGENCIA DE POSESION)"
 )
 
 

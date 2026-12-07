@@ -537,10 +537,34 @@ class TestLosLibrosDeMedicinaPorSuNombre:
             # Dice «consejo directivo» pero no «actas»: un libro de resoluciones.
             "UPD0000007 RESOLUCIONES PRESIDENCIAL Y CONSEJO DIRECTIVO 1924-1928.pdf": T.RESOLUCION,
             "UPD0000008 RESOLUCIONES DEL DECANO N°38-341 1939-1946.pdf": T.RESOLUCION,
+            # Los que nadie reconocía o iban al consejo (2026-12-07): el Jurado
+            # de Tesis, la posesión de cargos -- «SESION» dentro de
+            # «POSESIONES» los mandaba al consejo --, los exámenes anuales y el
+            # consejo sin «del» ni con «varias».
+            "UPD0000009 LIBRO DE ACTA DE JUECES DE TESIS 1946-1953.pdf": T.ACTA,
+            "UPD0000010 ACTAS JURADO DE TESIS 1961-1965.pdf": T.ACTA,
+            "UPD0000011 1POSESIONES DE CARGOS 1921-1936.pdf": T.ACTA,
+            "UPD0000012 ACTA DE POSESION CARGOS ACADEMICO 1946-1947-2.pdf": T.ACTA,
+            "UPD0000013 EXAMENES ANUALES Y PREPARATORIOS DE GRADOS 1912-1926.pdf": T.ACTA,
+            "UPD0000014 ACTAS CONSEJO DIRECTIVO 1925-1945.pdf": T.ACTA_CONSEJO,
+            "UPD0000015 ACTAS VARIAS DEL CONSEJO DIRECTIVO 1972-1973.pdf": T.ACTA_CONSEJO,
         }
         for nombre, tipo in esperado.items():
             # La carpeta dice «ACTA 15» y no decide nada.
             assert pista_del_nombre(self.CARPETA + nombre) is tipo, nombre
+
+    def test_sesion_suelta_sigue_siendo_del_consejo(self):
+        assert pista_del_nombre("LIBRO DE SESIONES 1950.pdf") is T.ACTA_CONSEJO
+        assert pista_del_nombre("1SESION EXTRAORDINARIA N° 019.pdf") is T.ACTA_CONSEJO
+
+    def test_el_jurado_de_tesis_y_la_posesion_son_nucleo_del_acta(self):
+        jurado = (
+            "REPUBLICA DE COLOMBIA UNIVERSIDAD DE CARTAGENA Acta No. En el Decanato … se reunieron los "
+            "Miembros del Jurado de Tesis con el fin de dictaminar sobre la Tesis presentada por el Señor"
+        )
+        posesion = "Diligencia de Posesión No. En Cartagena … con el objeto de tomar posesión del cargo de"
+        assert T.ACTA in tipos_de_la_pagina(jurado)
+        assert T.ACTA in tipos_de_la_pagina(posesion)
 
 
 class TestElManuscritoVaPorSuRuta:

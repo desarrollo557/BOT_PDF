@@ -58,6 +58,12 @@ NUCLEOS: dict[DocumentType, tuple[str, ...]] = {
         r"PORTADORA? DE LA CEDULA",
         r"ACTA DE GRADUACION",
         r"GRADUANDOS?",
+        # El acta del Jurado de Tesis y la diligencia de posesión de Medicina
+        # (carpeta 13, 2026-12-07): una persona por hoja, como el acta de grado.
+        r"DICTAMINAR SOBRE LA TESIS",
+        r"\bJURADO DE TESIS",
+        r"DILIGENCIA DE POSESION",
+        r"TOMAR POSESION DEL CARGO",
     ),
     DocumentType.MATRICULA: (
         r"REGISTRO DEL ALUMNO",
@@ -100,19 +106,28 @@ NOMBRES: tuple[tuple[DocumentType, str], ...] = (
     # Y los de Medicina de 1913-1975 (carpeta «13. ACTA 15 FACULTAD MEDICINA
     # 3270-3276», 2026-11-30): «EXAMENES SUPLETORIOS, REVISION, HABILITACION Y
     # REVALIDACION» son actas de examen de un alumno, como los preparatorios.
+    # Y, en la misma carpeta, los libros del Jurado de Tesis -- «LIBRO DE ACTA DE
+    # JUECES DE TESIS», «ACTAS JURADO DE TESIS» --, los de posesión de cargos y
+    # los «EXAMENES ANUALES Y PREPARATORIOS DE GRADOS» de 1912-1926, que nadie
+    # reconocía o iban a las actas de consejo (2026-12-07).
     (
         DocumentType.ACTA,
         r"ACTAS? DE GRADO|(?<!NO )GRADUADOS|ACTAS? DE (?:PRE|POS)T?GRADO"
         r"|EXAMEN(?:ES)? (?:PREPARATORIOS? |FINAL(?:ES)? )?DE GRADO|\bACTAS? DECADA\b"
-        r"|EXAMEN(?:ES)? (?:SUPLETORIOS?|DE (?:REVISION|HABILITACION|REVALIDACION))",
+        r"|EXAMEN(?:ES)? (?:SUPLETORIOS?|DE (?:REVISION|HABILITACION|REVALIDACION))"
+        r"|\b(?:JURADO|JUECES) DE TESIS|\bTESIS CON[CS]EDIDAS\b|(?<![A-Z])POSESION(?:ES)?\b|EXAMENES ANUALES",
     ),
     # Las sesiones de un órgano colegiado: «ACTAS DEL CONSEJO DIRECTIVO», «ACTAS
     # DE COMITÉ EDUCACION MEDICA» y las del jurado que califica la oposición a
     # una cátedra, «ACTAS DE CALIFICACION DE OPOSICION» (2026-11-30).
     # «RESOLUCIONES PRESIDENCIAL Y CONSEJO DIRECTIVO» no: no dice «actas».
+    # «SESION» como palabra: dentro de «POSESIONES» mandaba los libros de
+    # posesión de cargos a las actas de consejo; y «ACTAS CONSEJO DIRECTIVO
+    # 1925-1945», sin «DEL», ni «ACTAS VARIAS DEL CONSEJO», no los reconocía
+    # nadie (2026-12-07).
     (
         DocumentType.ACTA_CONSEJO,
-        r"SESION|CONSEJO DE FACULTAD|ACTAS? DE CONSEJO|ACTAS? DEL? (?:CONSEJO|COMITE)|\bOPOSICION\b",
+        r"(?<![A-Z])SESION|CONSEJO DE FACULTAD|ACTAS? (?:VARIAS )?(?:DEL? )?(?:CONSEJO|COMITE)|\bOPOSICION\b",
     ),
     (DocumentType.DIPLOMA, r"DIPLOMA"),
     (DocumentType.RESOLUCION, r"RESOLUCION"),

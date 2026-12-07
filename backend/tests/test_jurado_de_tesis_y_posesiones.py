@@ -1,0 +1,162 @@
+"""El acta del Jurado de Tesis y la diligencia de posesión: una persona por hoja (Medicina, carpeta 13).
+
+Medido el 2026-12-07 sobre «13. ACTA 15 FACULTAD MEDICINA 3270-3276»: los
+libros del Jurado de Tesis (UPD3859680, 3687, 3694) y los de posesión de
+cargos (UPD3859675 a 3679) no los reconocía nadie. El de tesis salía en uno o
+dos PDF; el de posesiones, en uno de 431 hojas.
+
+Los textos imitan lo que deja la IA al leer la hoja y lo que deja la capa del
+escáner, que lee lo impreso y rompe lo escrito a mano. Los nombres son
+inventados.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+
+from resolutions.domain.acta_grado import (
+    ACTA_DE_JURADO_DE_TESIS,
+    DILIGENCIA_DE_POSESION,
+    GRADUADO,
+    actas_de_grado_del_pdf,
+    clase_de_hoja,
+    identificador_del_acta,
+    jurado_o_posesion,
+    leer_acta_de_grado,
+)
+from resolutions.domain.estandar_de_nombres import faltas_del_nombre
+
+#: El acta del Jurado de Tesis como la lee la IA.
+JURADO = (
+    "REPUBLICA DE COLOMBIA\nUNIVERSIDAD DE CARTAGENA\nFacultad de Medicina y Ciencias Naturales\n"
+    "Acta No. 12 de Marzo de 1958\n"
+    "En el Decanato de la Facultad de Medicina de la Universidad de Cartagena, siendo las 5 p.m. del "
+    "día doce del mes de Marzo de 1958 se reunieron los Miembros del Jurado de Tesis con el fin de "
+    "dictaminar sobre la Tesis presentada por el Señor Andrés Felipe Quintana Roa, Titulada «Estudio "
+    "de la fiebre en la costa», Se dió lectura por la Secretaría de los Informes del Presidente de "
+    "Tesis, y Profesor de la Materia y después de algunas consideraciones el Jurado resolvió en "
+    "votación clasificada como: Aceptada.\nEn constancia se firma la presente Acta.\n"
+    "El Decano de la Facultad   El Presidente de Tesis   El Secretario de la Facultad"
+)
+#: La misma hoja en la capa del escáner: lo impreso por bloques y roto, los huecos basura.
+JURADO_EN_LA_CAPA = (
+    "UNIVERSIDAD DE CARTAGENA Ciencias Naturales Facultad de Medicina y ( Forma F 3 - 20 ) Hela No. de "
+    "En el Decanato de la Fac^Út^ade Medicina de la üniuersidad de Cartagena, siendo las de IDCy se del "
+    "mes de reunieron los Miembros del Jurada^de Tesis con el fin del dia / ictaminar sobre la Tesis "
+    "presentada J^^g^Clitulad(^^yy£/ por el Señof7¿¿£^/_A£^ dio lectura por la Secretaría de los "
+    "Informes del Presidente de Tesis, y Consejo Normativo y después de algunas consideraciones el Jurado "
+    "resolvió en votación clasificada como: > S 1/ En constancia so firma la presente Antn"
+)
+#: El acta de grado de 1946-1961, que también nombra a los «Jueces de Tesis» y la tesis.
+ACTA_DE_GRADO = (
+    "REPUBLICA DE COLOMBIA - UNIVERSIDAD DE CARTAGENA FACULTAD DE MEDICINA Y CIENCIAS NATURALES En la "
+    "ciudad de Cartagena, a los diez días del mes de Mayo de 1950 se constituyó en el Paraninfo de la "
+    "Universidad de Cartagena, el Consejo Examinador integrado por los Profesores con el fin de practicar "
+    "el examen final de Grado del Alumno Mario Gómez Peña y estando presente el postulante, el Secretario "
+    "dio lectura al informe del señor Presidente de Tesis y el de los señores Jueces de Tesis, acto "
+    "seguido el examinando dio lectura a su Tesis titulada «Sobre el paludismo»"
+)
+#: La diligencia de posesión como la lee la IA.
+POSESION = (
+    "UNIVERSIDAD DE CARTAGENA\nFACULTAD DE MEDICINA Y CIENCIAS NATURALES\nDiligencia de Posesión No. 7\n"
+    "En Cartagena, a los quince días del mes de Mayo de 1947, compareció ante el Despacho de la "
+    "Secretaría de la Facultad de Medicina el Señor Pedro Antonio Ruiz Gómez con el objeto de tomar "
+    "posesión del cargo de Profesor de Anatomía Patológica, con sueldo mensual de $ 120, para que fué "
+    "nombrado por Resolución No. 45 de fecha 2 de Mayo de 1947. Cédula de Ciudadanía No. 1.234.567 "
+    "Expedida en Cartagena.\nAl efecto, prestó ante el Decano y el suscrito Secretario el juramento "
+    "legal. Para constancia se firma la presente diligencia.\nEl Decano.  El Posesionado.  El Secretario."
+)
+#: La misma en la capa: el año impreso «194_» tras el «No.» y «días del mes» en el hueco del nombre.
+POSESION_EN_LA_CAPA = (
+    "REPUBLICA DE COLOMBIA UNIVERSIDAD DE CARTAGENA FACULTAD DE MEDICINA Y CIENCIAS NATURALES "
+    "Diligencia de Posesión No. 194 / * días del mes de En Cartagena, a los comparee^ante el Despacho "
+    "de la Secretaría le^ la Facultad de Medicina el Señor días del mes con el objeto de tomar posesión "
+    "del cargo de con sueldo mensual de $ para que fué nombrado de fecha Cédula de Ciudadanía No. "
+    "Expedida en Al efecto, prestó ante el Decano y el suscristo Secretario el juramento legal"
+)
+
+
+class TestElJuradoDeTesis:
+    def test_cada_hoja_es_un_acta_de_una_persona(self):
+        assert clase_de_hoja(JURADO) == GRADUADO
+        assert clase_de_hoja(JURADO_EN_LA_CAPA) == GRADUADO
+
+    def test_lee_el_alumno_el_numero_y_la_fecha(self):
+        acta = leer_acta_de_grado([JURADO])
+        assert acta.nombre == "ANDRES FELIPE QUINTANA ROA"
+        assert acta.titulo == ACTA_DE_JURADO_DE_TESIS
+        assert acta.numero == "12"
+        assert acta.fecha == date(1958, 3, 12)
+        assert acta.examen is None
+
+    def test_en_la_capa_no_inventa_el_alumno(self):
+        # El hueco a mano sale basura: ni nombre ni número, sólo lo que es.
+        leido = jurado_o_posesion(JURADO_EN_LA_CAPA)
+        assert leido is not None
+        assert leido.titulo == ACTA_DE_JURADO_DE_TESIS
+        assert leido.nombre is None
+
+    def test_el_acta_de_grado_que_nombra_a_los_jueces_de_tesis_no_lo_es(self):
+        # UPD3859684 hoja 192 y UPD3859688 hoja 117: «los señores Jueces de Tesis».
+        assert jurado_o_posesion(ACTA_DE_GRADO) is None
+        assert leer_acta_de_grado([ACTA_DE_GRADO]).titulo != ACTA_DE_JURADO_DE_TESIS
+
+    def test_el_libro_sale_en_un_pdf_por_hoja(self):
+        libro = [JURADO, JURADO_EN_LA_CAPA, JURADO.replace("12", "13")]
+        tramos = actas_de_grado_del_pdf(libro, None, conocidas=set()).tramos
+        assert [(t.desde, t.hasta) for t in tramos] == [(1, 1), (2, 2), (3, 3)]
+
+
+class TestLaPosesionDelCargo:
+    def test_cada_hoja_es_la_posesion_de_una_persona(self):
+        assert clase_de_hoja(POSESION) == GRADUADO
+        assert clase_de_hoja(POSESION_EN_LA_CAPA) == GRADUADO
+
+    def test_lee_quien_el_cargo_el_numero_la_fecha_y_la_cedula(self):
+        acta = leer_acta_de_grado([POSESION])
+        assert acta.nombre == "PEDRO ANTONIO RUIZ GOMEZ"
+        assert acta.titulo == "POSESION DEL CARGO DE PROFESOR DE ANATOMIA PATOLOGICA"
+        assert acta.numero == "7"
+        assert acta.fecha == date(1947, 5, 15)
+        assert acta.cedula == "1234567"
+
+    def test_en_la_capa_no_toma_el_formulario_por_dato(self):
+        # «el Señor días del mes», «del cargo de con sueldo» y el «194_» del año.
+        leido = jurado_o_posesion(POSESION_EN_LA_CAPA)
+        assert leido is not None
+        assert leido.nombre is None
+        assert leido.titulo == DILIGENCIA_DE_POSESION
+        assert leido.numero is None
+
+    def test_el_cargo_leido_mejora_la_diligencia_de_una_lectura_anterior(self):
+        de_la_capa = leer_acta_de_grado([POSESION_EN_LA_CAPA])
+        from resolutions.domain.acta_grado import completar_acta
+
+        releida = completar_acta(de_la_capa, POSESION)
+        assert releida.titulo == "POSESION DEL CARGO DE PROFESOR DE ANATOMIA PATOLOGICA"
+        assert releida.nombre == "PEDRO ANTONIO RUIZ GOMEZ"
+
+
+class TestElNombreDelPdf:
+    def test_sin_persona_no_lleva_acta_de_grado_delante(self):
+        assert (
+            identificador_del_acta("POSESION DEL CARGO DE PROFESOR DE ANATOMIA", cedula="1234567", fecha="15-05-1947")
+            == "POSESION DEL CARGO DE PROFESOR DE ANATOMIA - 1234567 - 15-05-1947"
+        )
+        assert (
+            identificador_del_acta(ACTA_DE_JURADO_DE_TESIS, fecha="12-03-1958", paginas=(3, 3))
+            == "ACTA DE JURADO DE TESIS - 12-03-1958 - PAGINAS 3-3"
+        )
+        assert (
+            identificador_del_acta(ACTA_DE_JURADO_DE_TESIS, numero="12", fecha="12-03-1958")
+            == "ACTA No. 12 - ACTA DE JURADO DE TESIS - 12-03-1958"
+        )
+
+    def test_con_persona_cumple_el_estandar(self):
+        assert faltas_del_nombre("ANDRES FELIPE QUINTANA ROA - ACTA DE JURADO DE TESIS", de_grado=True) == []
+        assert (
+            faltas_del_nombre(
+                "PEDRO ANTONIO RUIZ GOMEZ - POSESION DEL CARGO DE PROFESOR DE ANATOMIA PATOLOGICA", de_grado=True
+            )
+            == []
+        )
