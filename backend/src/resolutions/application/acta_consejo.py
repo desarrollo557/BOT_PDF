@@ -1782,7 +1782,7 @@ class InventariarActa:
             # Y el de las actas de consejo: el libro del Consejo Directivo de
             # Medicina 1945-1954 se leía con Tesseract, ninguna «Acta Nº 2» se
             # veía y salía entero como una sola acta (2026-11-30).
-            self._textos_de_la_ia = self._leer_el_libro_con_la_ia(source, total)
+            self._textos_de_la_ia = self._leer_el_libro_con_la_ia(source, total, es_la_primera_lectura=True)
         if self._textos_de_la_ia:
             paginas = [self._textos_de_la_ia.get(numero) or self._capa(source, numero) for numero in range(1, total + 1)]
             con_ocr = len(self._textos_de_la_ia)
@@ -4306,13 +4306,27 @@ class InventariarActa:
         )
 
     def _leer_el_libro_con_la_ia(
-        self, source: PageSource, total: int, solo: Sequence[int] | None = None
+        self,
+        source: PageSource,
+        total: int,
+        solo: Sequence[int] | None = None,
+        *,
+        es_la_primera_lectura: bool = False,
     ) -> dict[int, str]:
         """Cada página del libro leída por la IA: lo que dice, por número de página.
 
         Sólo con «OCR + IA». La IA lee la letra a mano de los años 20 y 40, y
         también la hoja escaneada de cabeza. Una página facturada por página.
         Con ``solo``, únicamente esas páginas.
+
+        Cada hoja recogida se avisa como página leída (``_pagina``), para que
+        «Páginas en vivo» la pinte: el libro manuscrito que la IA lee
+        directamente no pasa por ``_leer``, y la cinta se quedaba gris entera
+        mientras el contador decía «91 de 289» (2026-12-07). Con
+        ``es_la_primera_lectura`` -- ninguna hoja avisada todavía -- esa es la
+        lectura del libro y basta con la página; en una relectura las hojas ya
+        estaban pintadas, se repintan sin cambiar de etapa y el avance va en
+        «Leyendo lo que falta».
         """
         lector = self._relector_de_pago
         if lector is None:
@@ -4335,6 +4349,11 @@ class InventariarActa:
                 leidas[numero] = futuro.result().text or ""
             except Exception:  # noqa: BLE001 - esa página se queda como estaba
                 logger.warning("la IA no pudo leer la página %s", numero, exc_info=True)
+                self._pagina(hechas, len(paginas), numero, "none", fallo="la IA no pudo leer la página")
+            else:
+                self._pagina(hechas, len(paginas), numero, "vision_model")
+            if es_la_primera_lectura:
+                return
             self._report(
                 ProgressEvent(
                     stage=Stage.VERIFYING,
@@ -4352,6 +4371,7 @@ class InventariarActa:
                     imagen = source.render(numero, None, DPI_DEL_MANUSCRITO)
                 except Exception:  # noqa: BLE001 - esa página se queda como estaba
                     logger.warning("no se pudo rasterizar la página %s", numero, exc_info=True)
+                    self._pagina(0, len(paginas), numero, "none", fallo="no se pudo rasterizar")
                     continue
                 vuelo.append((numero, lectores.submit(self._leer_la_hoja, lector, imagen, numero)))
                 while len(vuelo) > 2 * a_la_vez:

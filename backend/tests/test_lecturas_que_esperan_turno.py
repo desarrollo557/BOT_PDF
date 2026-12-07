@@ -24,6 +24,7 @@ from dataclasses import replace
 
 from fakes import FakePage, FakePageSource
 
+from resolutions.api.jobs import JobProgress
 from resolutions.application.acta_consejo import (
     HOJAS_PARA_MEDIR_LA_RELECTURA,
     InventariarActa,
@@ -157,6 +158,51 @@ class TestElLibroManuscritoConLaIA:
         leidas = leer._leer_el_libro_con_la_ia(LibroQueCuenta(40, progreso), 40, solo=[3, 9, 27])
         assert sorted(leidas) == [3, 9, 27]
         assert ia.leidas == 3
+
+
+class Eventos:
+    """Todos los avisos del trabajo, en orden, como los recibe el servidor."""
+
+    def __init__(self) -> None:
+        self.todos: list = []
+
+    def emit(self, evento) -> None:
+        self.todos.append(evento)
+
+
+class TestLasPaginasEnVivoDelLibroManuscrito:
+    """2026-12-07: «leyendo con la IA el libro manuscrito · 91 de 289» con la cinta gris entera."""
+
+    def test_la_primera_lectura_pinta_cada_hoja_leida(self):
+        eventos = Eventos()
+        leer = InventariarActa(relector_de_pago=EnVuelo(espera=0.001), workers=UN_HILO, progress=eventos)
+        progreso = JobProgress()
+        progreso.apply({"stage": "opened", "page_count": 12})
+
+        leer._leer_el_libro_con_la_ia(LibroQueCuenta(12, Progreso()), 12, es_la_primera_lectura=True)
+        for evento in eventos.todos:
+            progreso.apply(evento.as_dict())
+
+        assert progreso.as_dict()["ribbon"] == "v" * 12
+        assert progreso.pages_done == 12
+        assert progreso.stage == "analysing"
+
+    def test_la_relectura_repinta_sin_salir_de_lo_que_falta(self):
+        eventos = Eventos()
+        leer = InventariarActa(relector_de_pago=EnVuelo(espera=0.001), workers=UN_HILO, progress=eventos)
+        progreso = JobProgress()
+        progreso.apply({"stage": "opened", "page_count": 12})
+        for numero in range(1, 13):
+            progreso.apply({"stage": "page", "page_number": numero, "provenance": "text_layer"})
+
+        leer._leer_el_libro_con_la_ia(LibroQueCuenta(12, Progreso()), 12, solo=[2, 5])
+        for evento in eventos.todos:
+            progreso.apply(evento.as_dict())
+
+        assert progreso.as_dict()["ribbon"] == "tvttvttttttt"
+        assert progreso.pages_done == 12
+        assert progreso.stage == "verifying"
+        assert (progreso.stage_done, progreso.stage_total) == (2, 2)
 
 
 class TestLaComprobacionConLaIA:
