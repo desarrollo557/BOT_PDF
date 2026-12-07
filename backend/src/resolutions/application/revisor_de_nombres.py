@@ -147,8 +147,13 @@ def revisar_los_nombres(
     lectores: int = LECTORES,
     documento: str = "",
     avance: Callable[[str, int, int], None] | None = None,
+    por_los_apellidos: bool = False,
 ) -> dict[Hashable, NombreRevisado]:
     """El nombre de cada persona, votado, vuelto a mirar si hace falta y mirado por la IA.
+
+    Con ``por_los_apellidos`` los candidatos del padrón son los que traen sus
+    apellidos (``IndiceDelPadron.con_sus_apellidos``), no el mismo estudiante:
+    la segunda vuelta del libro, para el nombre de pila ilegible (2026-12-04).
 
     ``avance(que, hechos, total)`` dice por dónde va la IA que mira: con un
     libro colectivo de 2294 graduados son media hora de preguntas, y la
@@ -200,9 +205,10 @@ def revisar_los_nombres(
             if avisar("buscando parecidos en el padrón de", hechos, len(votados)) and control is not None:
                 control.check()
             persona = por_clave[clave]
+            buscar = padron.con_sus_apellidos if por_los_apellidos else padron.parecidos
             suyos = [
                 otra
-                for otra in padron.parecidos(votado.nombre, CANDIDATOS_PARA_LA_IA + 1)
+                for otra in buscar(votado.nombre, CANDIDATOS_PARA_LA_IA + 1)
                 if not (persona.origen and otra.documento == persona.origen)
             ][:CANDIDATOS_PARA_LA_IA]
             if (misma := padron.por_la_cedula(votado.nombre, persona.cedula)) is not None and misma not in suyos:

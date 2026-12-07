@@ -46,6 +46,14 @@ la hoja sigue, pero no lo **prueba**. Se le piden también el folio y el año pa
 que no los confunda con el número, pero no se usan: el año se lo inventa en
 hojas que no lo llevan, y el folio ya lo lee la cadena de siempre, con la
 foliación seguida que lo comprueba.
+
+**Cada «En la ciudad de…, a los… días» abre un acta** (el operador,
+2026-12-03): «cada vez que diga En la ciudad de…, a los… días de…, es un acta
+diferente, ya sea colectiva». La apertura sola basta, sin el título ni el
+número: el OCR rompe el título más que la apertura («HC'^H TO;: GRADO
+ESPECIAL», «ACTA J)S CTRACO»), y una hoja que sigue a otra no trae nunca esa
+fórmula al principio. No abre la que dice ser la hoja 2 de su acta, ni la
+fórmula del cierre: «En constancia se firma… en la ciudad de…».
 """
 
 from __future__ import annotations
@@ -127,6 +135,49 @@ ESQUEMA_DE_LA_ESQUINA = {
     },
     "required": ["hojas"],
 }
+#: Lo que se le pregunta a la IA que mira una hoja entera sospechosa de estar
+#: anulada (``sospechosas_de_anuladas``, UPD3859712 págs. 74-81, 2026-12-03).
+INSTRUCCIONES_PARA_VER_SI_ESTA_ANULADA = (
+    "Eres un archivista que revisa un libro de actas escrito a mano. La imagen es una hoja entera, con su etiqueta "
+    "impresa arriba a la izquierda (P74). Di si la hoja está ANULADA: tachada a mano entera, con una o dos rayas "
+    "grandes que la cruzan de un borde a otro (una X), un lazo o un zigzag sobre todo el texto, y muchas veces la "
+    "palabra «Anulada», «Nula» o «Anulado» escrita en grande, en diagonal, encima de los renglones. Una palabra "
+    "tachada, una corrección, una firma, una rúbrica o el subrayado del título NO anulan la hoja. Si no lo ves "
+    "claro, anulada es false. palabra es lo que dice la palabra grande escrita encima, o null si no hay."
+)
+#: La forma de la respuesta: la hoja de la etiqueta, si está anulada y la palabra que lo dice.
+ESQUEMA_DE_LA_ANULADA = {
+    "type": "object",
+    "properties": {
+        "etiqueta": {"type": "integer"},
+        "anulada": {"type": "boolean"},
+        "palabra": {"type": ["string", "null"]},
+    },
+    "required": ["etiqueta", "anulada", "palabra"],
+}
+
+
+def anulada_de_la_respuesta(texto: str | None, pagina: int | None = None) -> bool | None:
+    """Si la IA dice que la hoja ``pagina`` está anulada; ``None`` si no se entiende o habla de otra hoja.
+
+    ``{"etiqueta": 74, "anulada": true, "palabra": "Anulada"}`` es la hoja 74
+    anulada. Con «"anulada": "sí"» en texto, también.
+    """
+    try:
+        respuesta = json.loads(texto or "")
+    except ValueError:
+        return None
+    if not isinstance(respuesta, dict) or "anulada" not in respuesta:
+        return None
+    etiqueta = respuesta.get("etiqueta")
+    if pagina is not None and isinstance(etiqueta, int) and etiqueta != pagina:
+        return None
+    valor = respuesta["anulada"]
+    if isinstance(valor, str):
+        valor = valor.strip().lower() in ("true", "si", "sí", "yes")
+    return valor if isinstance(valor, bool) else None
+
+
 #: El número de acta más alto que se cree: «486» es la raya leída como cifra.
 NUMERO_DE_ACTA_MAXIMO = 999
 
@@ -180,15 +231,10 @@ def numera_sus_actas(marcas: Iterable[MarcasDeLaEsquina]) -> bool:
 def pide_otra_mirada(ficha: FichaDeLaHoja) -> bool:
     """Si a la hoja mirada sin número le vale la pena la franja entera: sólo si su número decidiría algo.
 
-    No la que ya abre por su texto -- título y apertura -- ni la que dice ser la
-    hoja 2 de su acta, que no lo lleva.
+    No la que ya abre por su texto -- su apertura -- ni la que dice ser la hoja
+    2 de su acta, que no lo lleva.
     """
-    return (
-        ficha.marcas.leida
-        and ficha.marcas.numero_de_acta is None
-        and not (ficha.titulo is not None and ficha.apertura)
-        and ficha.pagina_del_acta is None
-    )
+    return ficha.marcas.leida and ficha.marcas.numero_de_acta is None and not ficha.apertura and ficha.pagina_del_acta is None
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,6 +258,10 @@ class FichaDeLaHoja:
     fecha_del_cierre: date | None = None
     #: «de los alumnos» (True), «del alumno» (False) o no lo dice (None).
     de_varios: bool | None = None
+    #: Si la hoja acaba en «— Pasa —», «Sigue», «Continúa»: su acta sigue en otra hoja.
+    pasa: bool = False
+    #: Si la hoja empieza con «Vienen……»: continúa el acta de otra hoja.
+    vienen: bool = False
     marcas: MarcasDeLaEsquina = field(default_factory=MarcasDeLaEsquina)
 
     def rasgos(self) -> list[str]:
@@ -233,6 +283,10 @@ class FichaDeLaHoja:
             rasgos.append(f"lista numerada del {self.lista[0]} al {self.lista[1]}")
         if self.de_varios is not None:
             rasgos.append("habla de varios alumnos" if self.de_varios else "habla de un solo alumno")
+        if self.vienen:
+            rasgos.append("empieza con «Vienen»: continúa el acta de otra hoja")
+        if self.pasa:
+            rasgos.append("acaba en «Pasa»: su acta sigue en otra hoja")
         if self.cierre:
             rasgos.append("cierra con su fórmula o sus firmas" + (f" el {_dia(self.fecha_del_cierre)}" if self.fecha_del_cierre else ""))
         return rasgos or ["nada que la abra ni la cierre"]
@@ -415,8 +469,22 @@ _HOJA_ROTULADA = re.compile(
 #: «En la ciudad de Cartagena», y como lo deja el OCR: «SN LA CIUCLARL DE
 #: CARTAJENA», «EN LA OIUDNCL ELE CARTAGENA», «EN LACIUDAD DE», «JTTIN 1Q CIUDAD
 #: DE CARTAGENA» (UPD3859700 hojas 99, 103, 100 y 91). Se prueba en cada palabra:
-#: la ciudad, la palabra corta del «de» y Cartagena.
-_CIUDAD_DE = re.compile(r"(?P<ciudad>[A-Z]{4,9})\W+(?P<de>\S{1,3})\W+(?P<cartagena>[A-Z][A-Z.]{4,10})")
+#: la ciudad, la palabra corta del «de» y Cartagena. El «de» puede ser dos
+#: palabras cortas cuando la ciudad se partió: «EN IBOIADA L DO CARTAGENA»
+#: (hoja 121). El «de» puede ser sólo un signo -- «CIUDAD . CARTAGENA» --, así
+#: que un signo cabe en el hueco y en el «de»: con el hueco sin tope, una racha
+#: de puntos guía tras la ciudad se repartía de todas las maneras (607 letras,
+#: 5,3 s, en cada renglón de la cabeza; 2026-12-04). Con el tope, lo mismo de
+#: siempre al instante; lo único que deja de valer es un hueco de más de
+#: `HUECO_DE_LA_CIUDAD` signos seguidos, que ya no es una ciudad con su «de».
+HUECO_DE_LA_CIUDAD = 8
+_CIUDAD_DE = re.compile(
+    rf"(?P<ciudad>[A-Z]{{4,9}})\W{{1,{HUECO_DE_LA_CIUDAD}}}"
+    rf"(?P<de>\S{{1,3}}(?:\W{{1,{HUECO_DE_LA_CIUDAD}}}\S{{1,2}})?)\W{{1,{HUECO_DE_LA_CIUDAD}}}"
+    r"(?P<cartagena>[A-Z][A-Z.]{4,10})"
+)
+#: El «de» de la ciudad como lo lee el OCR: «DE», «DF», «DA», «DO», «D».
+_DE = re.compile(r"D[A-Z]?")
 #: Lo que va delante de la ciudad: «En la», «Sn la», «En 1 a».
 _EN_LA = re.compile(r"\b[ES][NM]\W+(?:L[AO]\W*|\S{1,2}\W+){0,2}$")
 #: «En Cartagena», sin la ciudad.
@@ -457,7 +525,7 @@ def apertura_en(trozo: str) -> int | None:
         es_ciudad = _parecida(ciudad, "CIUDAD", 0.6) and not ciudad.endswith("SIDAD")
         es_cartagena = _parecida(trio.group("cartagena").replace(".", ""), "CARTAGENA", 0.7)
         tras_en_la = _EN_LA.search(trozo[: palabra.start()]) is not None
-        if (es_ciudad and (es_cartagena or trio.group("de") in ("DE", "DF", "D"))) or (es_cartagena and tras_en_la):
+        if (es_ciudad and (es_cartagena or _DE.fullmatch(trio.group("de")))) or (es_cartagena and tras_en_la):
             return palabra.start()
     return None
 
@@ -535,6 +603,48 @@ def fecha_de_la_frase(trozo: str) -> date | None:
     return None
 
 
+#: «días» como lo deja el OCR: «DIAS», «DLAS», «D^AS», «DIA». No «DA», que es «de».
+_DIAS = re.compile(r"\bD(?:\W?[IL1]|\W)\W?AS?\b")
+#: Hasta dónde detrás de la ciudad puede venir su «a los»: «CIUDAD DE CARTAGENA (BOLIVAR), A LOS».
+LETRAS_HASTA_EL_A_LOS = 45
+#: Cuánto se mira tras «a los» buscando el día y «días».
+LETRAS_HASTA_LOS_DIAS = 50
+
+
+def dice_a_los_dias(trozo: str, *, desde_el_principio: bool = True) -> bool:
+    """Si el trozo dice «a los <día> días»: «a los 26 días», «a loo 14 días», «a los diez y seis (16) días».
+
+    Es la fórmula del operador: «En la ciudad de…, a los… días de…». Basta
+    aunque no se lean ni el mes ni el año ni «se instaló» (UPD3859700 hoja 85,
+    «EN LA CIUDAD DE CARTAGENA, A LOS 26 DIAS INTEGRADA POR…»). Con
+    ``desde_el_principio``, el «a los» tiene que ir pegado al principio del
+    trozo, tras la ciudad.
+    """
+    zona = trozo[:LETRAS_HASTA_EL_A_LOS] if desde_el_principio else trozo
+    for hallado in _A_LOS.finditer(zona):
+        resto = trozo[hallado.end() : hallado.end() + LETRAS_HASTA_LOS_DIAS]
+        if _dia_de(resto) is not None and _DIAS.search(resto):
+            return True
+    return False
+
+
+#: Lo que dice el cierre de un acta delante de su «en la ciudad de… a los…»:
+#: «En constancia de todo lo expuesto se firma la presente acta en la ciudad
+#: de…», «Dada en la ciudad de…», «se expide…».
+_DEL_CIERRE = re.compile(r"CONSTANCIA|\bFIRM|\bDAD[AO]\b|\bEXPID|\bSUSCRIB")
+#: Cuánto delante de la ciudad se mira si es la fórmula del cierre.
+LETRAS_DELANTE_DE_LA_CIUDAD = 80
+#: Cuánto delante de la ciudad se busca su «a los… días» cuando el OCR desordenó
+#: los renglones: «a los 17 días dol mes do Marzo… instalé en el Decanato… "En la
+#: ciudad do Cartagena» (UPD3859700 hoja 122).
+LETRAS_DESORDENADAS = 160
+
+
+def es_del_cierre(delante: str) -> bool:
+    """Si lo que va delante de «en la ciudad de…» es la fórmula del cierre: «se firma la presente acta en…»."""
+    return _DEL_CIERRE.search(delante[-LETRAS_DELANTE_DE_LA_CIUDAD:]) is not None
+
+
 def dice_dia_y_anio(trozo: str) -> bool:
     """Si tras «a los» vienen el día y el año, aunque el mes no se lea: «a les veiate y trea (23) dia dl d LAR d 1.978».
 
@@ -555,21 +665,49 @@ _RENGLON_NUMERADO = re.compile(r"^\W{0,6}(\d{1,3})\s*[-.)]\s*[-\s]*[A-Z]{2,}")
 RENGLONES_DE_UNA_LISTA = 3
 #: Cuánto puede saltar la lista sin dejar de ser la misma: el «31» leído «3L».
 SALTO_DE_LA_LISTA = 3
+#: Cuánto puede saltar hacia adelante la lista ya hecha cuando el OCR rompe los
+#: renglones de en medio: «3^4-TAYLR», «^^0-GONZALOZ», y sigue en el «^23-CASADO»
+#: y el «24-MENOSES» (UPD3859700 hoja 121, del 1 al 24).
+SALTO_CON_RENGLONES_ROTOS = 20
 
 
 def _lista_de(renglones: Sequence[str]) -> tuple[int, int] | None:
-    """El primer y el último número de la lista numerada más larga de la hoja."""
-    mejor: list[int] = []
-    actual: list[int] = []
+    """El primer y el último número de la lista numerada más larga de la hoja.
+
+    Detrás de la lista ya hecha, los números que siguen subiendo cuentan
+    aunque falten renglones en medio: el último es el que dice dónde sigue la
+    lista en la hoja siguiente. Los que no suben se saltan: son renglones que
+    el OCR leyó mal («^^0-GONZALOZ» por el 20).
+    """
+    numeros: list[int] = []
     for renglon in renglones:
-        hallado = _RENGLON_NUMERADO.search(renglon)
-        if not hallado:
-            continue
-        numero = int(hallado.group(1))
-        actual = [*actual, numero] if actual and 1 <= numero - actual[-1] <= SALTO_DE_LA_LISTA else [numero]
-        if len(actual) > len(mejor):
-            mejor = actual
-    return (mejor[0], mejor[-1]) if len(mejor) >= RENGLONES_DE_UNA_LISTA else None
+        if hallado := _RENGLON_NUMERADO.search(renglon):
+            numeros.append(int(hallado.group(1)))
+    mejor: tuple[int, int] = (0, 0)
+    desde = 0
+    for indice in range(1, len(numeros) + 1):
+        if indice == len(numeros) or not 1 <= numeros[indice] - numeros[indice - 1] <= SALTO_DE_LA_LISTA:
+            if indice - desde > mejor[1] - mejor[0]:
+                mejor = (desde, indice)
+            desde = indice
+    if mejor[1] - mejor[0] < RENGLONES_DE_UNA_LISTA:
+        return None
+    ultimo = numeros[mejor[1] - 1]
+    for numero in numeros[mejor[1] :]:
+        if 1 <= numero - ultimo <= SALTO_CON_RENGLONES_ROTOS:
+            ultimo = numero
+    return numeros[mejor[0]], ultimo
+
+
+#: El pie de la hoja cuya acta sigue en otra: «— Pasa —», «Sigue», «Continúa a la vuelta»
+#: (UPD3859700 hoja 29, el acta colectiva de 1962 que sigue en la hoja 36).
+_PASA_AL_PIE = re.compile(r"\b(?:PASA|SIGUE|CONTINUA)\b(?:\W+(?:A\s+LA\s+VUELTA|AL\s+RESPALDO))?(?:\W+[A-Z]{1,2}\b)*\W*$")
+#: Las letras del final en que se busca: lo que sigue a «Pasa» es el ruido del borde.
+LETRAS_DEL_PIE = 60
+#: La cabecera de la hoja que continúa otra: «Vienen………… Pág. 2» (hoja 36).
+_VIENEN_ARRIBA = re.compile(r"\bVIENEN?\b\W{3,}")
+#: En cuántas letras del principio de la hoja se busca «Vienen».
+LETRAS_DE_LA_CABECERA = 600
 
 
 _DE_VARIOS = re.compile(r"\b(?:DE|A|POR)[\s\-]+L[OA]S\s+(?:ALUMN[OA]S|ESTUDIANTES|GRADUANDOS)\b")
@@ -603,20 +741,6 @@ def _cabeza_y_cuerpo(renglones: Sequence[str]) -> tuple[bool, int, int]:
     return ultimo_del_membrete >= 0, fin_del_membrete, inicio_del_cuerpo
 
 
-def tipo_impreso(texto: str | None) -> str | None:
-    """El tipo del acta como lo imprime su título, si lo califica: «ACTA DE GRADO ESPECIAL», «ACTA DE GRADO COLECTIVO».
-
-    El operador, 2026-12-03, con el acta de grado especial de dos alumnos de
-    1967 (UPD3859700 hoja 91): «debe colocar el tipo de documento, acta de grado
-    especial, y el nombre del primer estudiante». El título a secas, «ACTA DE
-    GRADO», no dice más que el rótulo de siempre: ``None``.
-    """
-    renglones = [r for r in (renglon.strip() for renglon in _plano(texto or "").splitlines()) if _CON_PALABRAS.search(r)]
-    _membrete, _fin, inicio = _cabeza_y_cuerpo(renglones)
-    titulo = _titulo_en(renglones[inicio:])
-    return titulo if titulo and titulo.split()[-1] in CALIFICATIVOS_DEL_ACTA else None
-
-
 def ficha_de_la_hoja(pagina: int, texto: str | None, marcas: MarcasDeLaEsquina | None = None) -> FichaDeLaHoja:
     """Lo que se ve en la hoja, rasgo por rasgo: lo que el bot anota antes de decidir nada."""
     crudos = [renglon.strip() for renglon in _plano(texto or "").splitlines() if renglon.strip()]
@@ -627,30 +751,50 @@ def ficha_de_la_hoja(pagina: int, texto: str | None, marcas: MarcasDeLaEsquina |
     titulo = _titulo_en([renglon for _, renglon in cuerpo])
 
     # La hoja de su acta: «-2-» o «#2» entre el membrete y el cuerpo, «Pág. Nº 3»
-    # arriba, o la cabecera de la hoja de las firmas, «Acta de Grado - Dr. …».
+    # arriba -- también entre el membrete y la apertura --, o la cabecera de la
+    # hoja de las firmas, «Acta de Grado - Dr. …».
     desde = con_palabras[fin_del_membrete - 1][0] + 1 if fin_del_membrete else 0
     hasta = cuerpo[2][0] + 1 if len(cuerpo) > 2 else len(crudos)
     pagina_del_acta = next(
         (int(s.group(1) or s.group(2)) for s in (_HOJA_SUELTA.search(r) for r in crudos[desde:hasta]) if s), None
     )
-    if pagina_del_acta is None and (rotulada := _HOJA_ROTULADA.search(" ".join(primeros[:3]))):
+    if pagina_del_acta is None and (rotulada := _HOJA_ROTULADA.search(" ".join(crudos[desde:hasta]))):
         pagina_del_acta = int(rotulada.group(1) or rotulada.group(2))
     if pagina_del_acta is None and any(es_encabezado_de_la_hoja_2(renglon) for renglon in primeros[:2]):
         pagina_del_acta = 2
 
     texto_del_cuerpo = re.sub(r"\s+", " ", " ".join(renglon for _, renglon in cuerpo))
     principio = texto_del_cuerpo[:LETRAS_DE_LA_APERTURA]
+    # Toda la hoja hasta el cuerpo, para lo que va delante de la ciudad: con
+    # pocos renglones sucios, el cuerpo empieza en la ciudad misma.
+    toda = re.sub(r"\s+", " ", " ".join(renglon for _, renglon in con_palabras))
     # La apertura: «En la ciudad…» y, detrás, su fecha -- o su día y su año,
-    # si el mes no se lee -- o «se instaló».
+    # si el mes no se lee, o «a los… días» -- o «se instaló». O, delante, su
+    # «a los… días», si el OCR desordenó los renglones. Nunca tras la fórmula
+    # del cierre: «se firma la presente acta en la ciudad de…».
     apertura = False
     fecha_de_apertura = None
     donde = apertura_en(principio)
-    if donde is not None:
+    delante = toda[: len(toda) - len(texto_del_cuerpo) + donde] if donde is not None else ""
+    if donde is not None and not es_del_cierre(delante):
         tras_la_ciudad = principio[donde:]
         fecha_de_apertura = fecha_de_la_frase(tras_la_ciudad)
-        apertura = fecha_de_apertura is not None or dice_dia_y_anio(tras_la_ciudad) or _se_instalo(tras_la_ciudad)
+        apertura = (
+            fecha_de_apertura is not None
+            or dice_dia_y_anio(tras_la_ciudad)
+            or dice_a_los_dias(tras_la_ciudad)
+            or _se_instalo(tras_la_ciudad)
+            or dice_a_los_dias(delante[-LETRAS_DESORDENADAS:], desde_el_principio=False)
+        )
 
-    cierre = cierra_su_documento(texto_del_cuerpo)
+    # El pie y la cabecera de la hoja que se reparte con otra: lo que acaba en
+    # «Pasa» no cierra, aunque traiga una fórmula; lo que empieza en «Vienen»
+    # continúa otra (UPD3859700 hojas 29 y 36, 2026-12-03).
+    # Sólo las letras: el ruido del borde son signos y letras sueltas («- Pasa - •• % .vL I-»).
+    pie = " ".join(re.sub(r"[^A-Z]", " ", toda[-LETRAS_DEL_PIE:]).split())
+    pasa = bool(_PASA_AL_PIE.search(pie))
+    vienen = bool(_VIENEN_ARRIBA.search(toda[:LETRAS_DE_LA_CABECERA]))
+    cierre = cierra_su_documento(texto_del_cuerpo) and not pasa
     fecha_del_cierre = fecha_de_la_frase(texto_del_cuerpo[-LETRAS_DEL_CIERRE:]) if cierre else None
 
     # Lo primero que dice: «de los alumnos» o «del alumno».
@@ -672,6 +816,8 @@ def ficha_de_la_hoja(pagina: int, texto: str | None, marcas: MarcasDeLaEsquina |
         cierre=cierre,
         fecha_del_cierre=fecha_del_cierre,
         de_varios=de_varios,
+        pasa=pasa,
+        vienen=vienen,
         marcas=marcas or MarcasDeLaEsquina(),
     )
 
@@ -699,10 +845,18 @@ class _Acta:
     fecha: date | None
     lista_ultimo: int | None
     cerrada: bool
+    #: Si su última hoja acaba en «Pasa»: espera su continuación.
+    pasa: bool = False
 
     @classmethod
     def de(cls, ficha: FichaDeLaHoja) -> _Acta:
-        return cls([ficha.pagina], ficha.fecha_de_apertura or ficha.fecha_del_cierre, ficha.lista[1] if ficha.lista else None, ficha.cierre)
+        return cls(
+            [ficha.pagina],
+            ficha.fecha_de_apertura or ficha.fecha_del_cierre,
+            ficha.lista[1] if ficha.lista else None,
+            ficha.cierre,
+            ficha.pasa,
+        )
 
     def con(self, ficha: FichaDeLaHoja) -> None:
         """La hoja entra al acta: cierra si ella cierra."""
@@ -710,6 +864,7 @@ class _Acta:
         if ficha.lista:
             self.lista_ultimo = max(self.lista_ultimo or 0, ficha.lista[1])
         self.cerrada = ficha.cierre
+        self.pasa = ficha.pasa
         self.fecha = self.fecha or ficha.fecha_de_apertura or ficha.fecha_del_cierre
 
 
@@ -729,6 +884,8 @@ def _por_que_abre(ficha: FichaDeLaHoja) -> list[str]:
         razones.append(f"trae el título «{ficha.titulo}»")
     if ficha.apertura:
         razones.append("abre con «En la ciudad de…»" + (f" del {_dia(ficha.fecha_de_apertura)}" if ficha.fecha_de_apertura else ""))
+    if not razones and ficha.membrete and ficha.lista and ficha.lista[0] <= SALTO_DE_LA_LISTA and not ficha.vienen:
+        razones.append(f"su lista empieza en el {ficha.lista[0]}: es la de otra acta")
     return razones
 
 
@@ -736,20 +893,36 @@ def _por_que_continua(ficha: FichaDeLaHoja) -> list[str]:
     razones = []
     if ficha.pagina_del_acta:
         razones.append(f"dice que es la hoja {ficha.pagina_del_acta} de un acta")
+    if ficha.vienen:
+        razones.append("empieza con «Vienen»: continúa el acta de otra hoja")
     if ficha.lista and ficha.lista[0] > SALTO_DE_LA_LISTA:
         razones.append(f"su lista empieza en el {ficha.lista[0]}: sigue una lista que empezó antes")
     return razones
 
 
 def _abre_de_verdad(ficha: FichaDeLaHoja, delante: _Acta) -> bool:
-    """Si la hoja abre otra acta: su número de acta, o su título y su apertura, o uno de ellos tras un cierre o con otra fecha.
+    """Si la hoja abre otra acta: su número de acta, o su apertura, o su título tras un cierre o con otra fecha.
 
-    El título con su apertura abre aunque la lista parezca seguir otra: el OCR
-    pierde los primeros renglones -- «l)-Escorcia», «2Í-0rtiz» -- y la lista
-    empieza en el 4 (UPD3859700 hoja 100). Una hoja 2 nunca trae «En la ciudad
-    de Cartagena, a los… se instaló».
+    La apertura abre aunque la lista parezca seguir otra: el OCR pierde los
+    primeros renglones -- «l)-Escorcia», «2Í-0rtiz» -- y la lista empieza en
+    el 4 (UPD3859700 hoja 100). Una hoja 2 nunca trae «En la ciudad de
+    Cartagena, a los… se instaló» al principio.
+
+    La apertura sola también (el operador, 2026-12-03: «cada vez que diga En la
+    ciudad de…, a los… días de…, es un acta diferente, ya sea colectiva»), si
+    la hoja no dice ser la hoja 2 de su acta: el título se lo come el OCR más
+    que la apertura (UPD3859700 hojas 85, 121, 124, 127 y 128).
     """
     if ficha.marcas.numero_de_acta is not None or (ficha.titulo is not None and ficha.apertura):
+        return True
+    if ficha.pagina_del_acta or ficha.vienen:
+        return False
+    if ficha.apertura:
+        return True
+    if delante.cerrada and ficha.membrete and ficha.lista and ficha.lista[0] <= SALTO_DE_LA_LISTA:
+        # Una lista que empieza en el 1 detrás de un acta que ya cerró es la
+        # de otra acta, aunque el OCR se coma su título y su apertura: «rA DE
+        # GRADO COLECTIVO», «la ciudad 'de *^arta[;e» (UPD3859700 hoja 29).
         return True
     if _por_que_continua(ficha):
         return False
@@ -775,6 +948,9 @@ def _como_casa(ficha: FichaDeLaHoja, acta: _Acta) -> tuple[int, list[str], list[
     elif _lejos(ficha.fecha_del_cierre, acta.fecha):
         puntos -= 3
         no.append(f"cierra el {_dia(ficha.fecha_del_cierre)} y el acta de la hoja {primera} es del {_dia(acta.fecha)}")
+    if (ficha.vienen or ficha.pagina_del_acta) and acta.pasa:
+        puntos += 3
+        si.append(f"el acta de la hoja {primera} acaba en «Pasa» y espera su continuación")
     if acta.cerrada:
         puntos -= 2
         no.append(f"el acta de la hoja {primera} ya cerró en la hoja {acta.hojas[-1]}")
@@ -818,6 +994,8 @@ def razonar_las_hojas(fichas: Sequence[FichaDeLaHoja]) -> tuple[DecisionDeLaHoja
             razones = _por_que_abre(ficha)
             if libro_numerado and ficha.marcas.leida and ficha.marcas.numero_de_acta is None:
                 razones.append("aunque no se le ve número de acta en la esquina")
+            if ficha.apertura and ficha.titulo is None and ficha.marcas.numero_de_acta is None:
+                razones.append("cada «En la ciudad de…, a los… días» es otra acta")
             if delante.cerrada:
                 razones.append(f"la hoja {delante.hojas[-1]} cierra su acta")
             if _lejos(ficha.fecha_de_apertura, delante.fecha):
@@ -836,12 +1014,34 @@ def razonar_las_hojas(fichas: Sequence[FichaDeLaHoja]) -> tuple[DecisionDeLaHoja
         continua = list(pruebas)
         if libro_numerado and ficha.marcas.leida and ficha.marcas.numero_de_acta is None:
             continua.append("no lleva número de acta en la esquina, y en este libro cada acta lleva el suyo")
+        if not continua and delante.cerrada and not _por_que_abre(ficha):
+            # La hoja que no abre nada detrás de un acta que ya cerró, con un
+            # acta de atrás que quedó en «Pasa»: es su continuación, escaneada
+            # lejos (UPD3859700: la hoja 36, «Vienen… Pág. 2» del acta
+            # colectiva de la 29, iba pegada al acta de un alumno de la 35;
+            # el operador, 2026-12-03: «¿por qué pegaste estas hojas?»).
+            espera = next((a for a in reversed(actas[-1 - ACTAS_HACIA_ATRAS : -1]) if a.pasa and not a.cerrada), None)
+            if espera is not None:
+                decisiones.append(
+                    DecisionDeLaHoja(
+                        ficha.pagina,
+                        VA_CON_OTRA,
+                        (
+                            "no abre nada: ni número de acta, ni «En la ciudad de…, a los…»",
+                            f"la hoja {anterior} ya cerró su acta",
+                            f"el acta de la hoja {espera.hojas[0]} acaba en «Pasa» y espera su continuación",
+                        ),
+                        con=espera.hojas[0],
+                    )
+                )
+                espera.con(ficha)
+                continue
         if not continua:
             abre = _por_que_abre(ficha)
             razones = (
                 [*abre, f"pero la hoja {anterior} no cierra y nada más dice que sea otra acta"]
                 if abre
-                else ["no abre nada: ni número de acta, ni título y apertura"]
+                else ["no abre nada: ni número de acta, ni «En la ciudad de…, a los…»"]
             )
             decisiones.append(DecisionDeLaHoja(ficha.pagina, SIGUE, tuple(razones), segura=not abre))
             delante.con(ficha)

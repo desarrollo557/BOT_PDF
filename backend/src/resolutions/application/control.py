@@ -222,6 +222,24 @@ def alguno_listo(futuros, control: RunControl, *, tope: float | None = None) -> 
             raise LecturaAtascada(limite)
 
 
+#: Cuántas lecturas puede tener en vuelo un documento cuando cada una espera un
+#: turno que ya se reparte entre todos los procesos: el de Tesseract (núcleos
+#: − 1, por archivo de turnos) o el de la IA (``RESOLUTIONS_IA_A_LA_VEZ``).
+#: El planificador le da a cada documento los hilos que le tocan **cuando
+#: empieza**, y no los cambia: el 2026-12-04 a las 11:00 empezaron ocho libros a
+#: la vez y cada uno se quedó con uno. Una hora después corrían tres, con la
+#: CPU al 42 % y los turnos de IA casi libres, y el libro manuscrito UPD3859716
+#: seguía leyendo de a una hoja (14 s cada una, casi todo esperando a Mistral)
+#: y UPD3859702 releía 401 hojas con un solo Tesseract. Lo que espera un turno
+#: no gasta CPU mientras espera, y el turno ya pone el tope de la máquina.
+HILOS_QUE_ESPERAN_TURNO = 6
+
+
+def hilos_que_esperan_turno(propios: int) -> int:
+    """Los hilos de una lectura que espera su turno (OCR o IA): los del reparto o, si son menos, los de la espera."""
+    return max(1, propios, HILOS_QUE_ESPERAN_TURNO)
+
+
 def mapear(pool, funcion, elementos, control: RunControl) -> list:
     """Como ``list(pool.map(...))``, pero preguntando al control mientras espera."""
     futuros = [pool.submit(funcion, elemento) for elemento in elementos]

@@ -1,8 +1,9 @@
 """La memoria de lecturas: las verdades que enseñan al agente, en un SQLite junto al padrón.
 
 Es el banco del «agente que aprende» (2026-11-28, ``domain/aprendizaje.py``):
-cada dato que el operador corrige o confirma en la Revisión -- y en la fase 2,
-lo que tres lectores leen igual -- queda aquí con lo que se había leído, lo que
+cada dato que el operador corrige o confirma en la Revisión -- y, desde el
+2026-12-04, lo que el bot deja confirmado con dos fuentes iguales -- queda aquí
+con lo que se había leído, lo que
 leyó cada motor y el recorte del papel en un JPEG pequeño. De ahí salen los
 ejemplos de la misma mano y las confusiones de cada libro.
 

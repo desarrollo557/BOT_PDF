@@ -4,8 +4,8 @@ El operador (2026-11-28): «para leer los manuscritos a la perfección […]
 implementar un agente que se entrene solo y vaya aprendiendo, para tener un
 margen de errores pequeño». No se reentrena ningún modelo: el agente aprende
 como un archivista nuevo, con lo que una persona ya miró en el papel. Cada dato
-que el operador corrige o confirma -- y, en la fase 2, lo que tres lectores
-independientes leen igual -- es una **verdad**: el valor bueno, lo que se había
+que el operador corrige o confirma -- y, desde el 2026-12-04, lo que el bot
+deja confirmado con dos fuentes iguales -- es una **verdad**: el valor bueno, lo que se había
 leído, lo que leyó cada motor, de qué libro y de qué hoja.
 
 Con las verdades se hacen tres cosas, y las tres viven aquí:
@@ -57,8 +57,11 @@ CAMPOS = (NOMBRE, CEDULA, FECHA, NUMERO, FOLIO, RE)
 #: padrón (``domain/padron.py``), para que se lean igual en los dos.
 OPERADOR_CORRIGIO = CORREGIDO_POR_EL_OPERADOR
 OPERADOR_CONFIRMO = CONFIRMADO_POR_EL_OPERADOR
-#: Tres lectores independientes que leen lo mismo (fase 2): pesa menos y se audita.
-CONSENSO = "consenso de tres lectores"
+#: Lo que el bot dejó confirmado con dos fuentes que dicen lo mismo -- la IA
+#: mirando la hoja y el OCR o el padrón; la fecha que el revisor corrigió con
+#: prueba del papel -- (``verdades_de_lo_confirmado``, 2026-12-04). Pesa menos
+#: y sólo enseña: el examen de los modelos es lo del operador.
+CONSENSO = "consenso de dos fuentes"
 FUENTES = (OPERADOR_CORRIGIO, OPERADOR_CONFIRMO, CONSENSO)
 DEL_OPERADOR = frozenset({OPERADOR_CORRIGIO, OPERADOR_CONFIRMO})
 #: Cuánto se le cree a cada fuente. Corregir pesa algo más que confirmar: quien
@@ -423,3 +426,166 @@ def con_el_dato_cambiado(texto: str | None, campo: str, viejo: str | None, nuevo
             return None
         return patron.sub(lambda hallado: hallado.group(1) + str(nuevo).strip(), texto, count=1)
     return None
+
+
+# -- lo que el bot confirmó con dos fuentes (2026-12-04) --------------------------------
+
+#: Los estados de la revisión del nombre que lo dejan decidido; «duda» y «sin
+#: dato» no enseñan nada.
+_NOMBRE_DECIDIDO = frozenset({"confirmado", "corregido"})
+#: El revisor de fechas sólo corrige con prueba del papel: dos pruebas, o la IA
+#: citándolo (``application/revisor_de_fechas.py``).
+_FECHA_CORREGIDA = "corregida"
+
+
+def auditar_el_consenso(verdades: Iterable[Verdad], campos: Iterable[str]) -> tuple[int, int]:
+    """Cuántos datos del consenso del bot miró después el operador, y en cuántos se equivocaba el bot.
+
+    El operador, 2026-12-04: «el bot debe asegurarse de que lo que está
+    aprendiendo sí está bien». Cada dato que el bot dio por bueno con dos
+    fuentes y que el operador confirmó o corrigió después en la Revisión (la
+    misma fila y campo, ``Verdad.donde``) mide al consenso: si lo último que
+    dijo el operador es otro valor, el bot se había equivocado. Devuelve
+    ``(comparados, errores)``.
+    """
+    de_los_campos = set(campos)
+    ultimas: dict[tuple, dict[bool, Verdad]] = {}
+    for verdad in verdades:
+        if verdad.campo not in de_los_campos or (verdad.pagina is None and verdad.fila is None):
+            continue
+        if verdad.del_operador or verdad.fuente == CONSENSO:
+            ultimas.setdefault(verdad.donde, {})[verdad.del_operador] = verdad
+    comparados = errores = 0
+    for suyas in ultimas.values():
+        if True in suyas and False in suyas:
+            comparados += 1
+            consenso, operador = suyas[False], suyas[True]
+            errores += normalizar(consenso.campo, consenso.valor) != normalizar(operador.campo, operador.valor)
+    return comparados, errores
+
+
+def lee_el_mismo_nombre(lectura: str | None, nombre: str | None) -> bool:
+    """Si la lectura es este nombre mal leído y no otro renglón: lo que puede enseñar «leído → bueno».
+
+    Las lecturas de una fila traen a veces otro renglón de la hoja: «QUE LO
+    ACREDITA COMO TAL», «RESIDENTE DE …». Alineadas palabra a palabra con el
+    nombre, daban pares que no son confusiones del OCR -- «PRESIDENTE →
+    PRESCIADO», «PRESENTES → PRESTES» --: la mitad de los 72 distintos de los
+    trabajos guardados del 2026-12-04. Vale la que cubre todas las palabras
+    del nombre menos una, con al menos dos emparejadas y una igual.
+    """
+    from .modelo_de_nombres import palabras_del_nombre, pares_de_palabras
+
+    pares = pares_de_palabras(lectura, nombre)
+    suyas = palabras_del_nombre(nombre)
+    return len(pares) >= 2 and len(pares) >= len(suyas) - 1 and any(leida == buena for leida, buena in pares)
+
+
+def verdades_de_lo_confirmado(
+    filas: Sequence[object],
+    *,
+    libro: str | None,
+    habilidad: str | None = None,
+    fecha: str = "",
+    revision_de_fechas: Mapping | None = None,
+) -> list[Verdad]:
+    """Lo que el bot dejó confirmado con dos fuentes en un trabajo terminado: verdades de consenso para aprender.
+
+    El operador, 2026-12-04: «necesito que aprenda a buscar los nombres, las
+    fechas, que aprenda de todo lo posible». Hasta hoy los modelos sólo
+    aprendían de lo que el operador corregía en la Revisión -- seis verdades en
+    un equipo --, y lo que el bot confirmaba en cada trabajo se perdía.
+
+    Con la regla del margen mínimo (el operador, 2026-12-01: dos fuentes iguales):
+
+    * **El nombre**, si la IA, mirando la hoja, dice lo mismo que una lectura
+      del OCR o que una persona del padrón (``dice_lo_mismo``). Lo que
+      confirma una sola fuente no entra: la IA que corrige letras sola, o el
+      voto sin mirada. Las lecturas que difieren son las que enseñan
+      («BARRIONEVO» → «BARRIONUEVO»).
+    * **La fecha** que el revisor de fechas corrigió con prueba del papel, con
+      día, mes y año: «lo que decía la fila → lo que dice el papel». Son los
+      pares de cifras que el modelo de fechas y números no tenía.
+
+    ``filas`` van en el orden en que la Revisión las numera
+    (``filas_de_personas``): la verdad lleva ese número y la página de su
+    ficha, como la del operador, para que lo que él diga después de ese dato
+    la deje sin efecto (``vigentes``). Pesan ``PESO[CONSENSO]``, y el
+    entrenador las usa para practicar y nunca para examinar: el examen es lo
+    del operador.
+    """
+    from .revision_de_nombres import dice_lo_mismo, es_una_negativa
+
+    verdades: list[Verdad] = []
+    paginas: dict[int, list[int]] = {}
+    for numero, fila in enumerate(filas, start=1):
+        if not isinstance(fila, Mapping):
+            continue
+        pagina = fila.get("pagina_inicial")
+        if isinstance(pagina, int):
+            paginas.setdefault(pagina, []).append(numero)
+        revision = fila.get("revision_del_nombre")
+        if not isinstance(revision, Mapping) or revision.get("estado") not in _NOMBRE_DECIDIDO:
+            continue
+        nombre = validar(NOMBRE, fila.get("nombre"))
+        de_la_ia = str(revision.get("de_la_ia") or "")
+        if not nombre or es_una_negativa(de_la_ia) or not dice_lo_mismo(de_la_ia, nombre):
+            continue
+        lecturas = [str(texto) for texto in dict.fromkeys(revision.get("lecturas") or []) if texto]
+        del_padron = [str(texto) for texto in revision.get("padron") or [] if texto]
+        if not any(dice_lo_mismo(otra, nombre) for otra in (*lecturas, *del_padron)):
+            continue
+        # Sólo enseña lo que lee este nombre -- lo demás es otro renglón --, y
+        # escrito como el valor (``validar``): «MUÑOZ» frente a «MUNOZ» no es un
+        # error de lectura, es la forma de escribirlo.
+        lecturas = [validar(NOMBRE, texto) or texto for texto in lecturas if lee_el_mismo_nombre(texto, nombre)]
+        leido = validar(NOMBRE, revision.get("leido"))
+        leido = leido if leido and lee_el_mismo_nombre(leido, nombre) else None
+        de_la_ficha = revision.get("pagina_de_la_ficha")
+        verdades.append(
+            Verdad(
+                campo=NOMBRE,
+                valor=nombre,
+                fuente=CONSENSO,
+                leido=leido if leido and leido != nombre else None,
+                lecturas={
+                    **{f"lectura {orden}": texto for orden, texto in enumerate(lecturas, start=1)},
+                    "ia": validar(NOMBRE, de_la_ia) or de_la_ia,
+                },
+                habilidad=habilidad,
+                libro=libro,
+                pagina=de_la_ficha if isinstance(de_la_ficha, int) else pagina if isinstance(pagina, int) else None,
+                fila=str(numero),
+                fecha=fecha,
+            )
+        )
+    for documento in (revision_de_fechas or {}).get("detalle") or []:
+        if not isinstance(documento, Mapping) or documento.get("estado") != _FECHA_CORREGIDA:
+            continue
+        pagina = documento.get("pagina")
+        de_la_pagina = paginas.get(pagina, []) if isinstance(pagina, int) else []
+        # La fila que corrigió, por su página; si el trabajo tiene filas y no
+        # se sabe cuál, no se adivina.
+        if filas and len(de_la_pagina) != 1:
+            continue
+        for correccion in documento.get("correcciones") or []:
+            if not isinstance(correccion, Mapping) or correccion.get("precision") != "dia":
+                continue
+            bueno, leido = validar(FECHA, correccion.get("papel")), validar(FECHA, correccion.get("fila"))
+            if not bueno or not leido or bueno == leido:
+                continue
+            verdades.append(
+                Verdad(
+                    campo=FECHA,
+                    valor=bueno,
+                    fuente=CONSENSO,
+                    leido=leido,
+                    lecturas={"fila": leido},
+                    habilidad=habilidad,
+                    libro=libro,
+                    pagina=pagina if isinstance(pagina, int) else None,
+                    fila=str(de_la_pagina[0]) if de_la_pagina else None,
+                    fecha=fecha,
+                )
+            )
+    return verdades

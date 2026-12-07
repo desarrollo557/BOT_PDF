@@ -5,7 +5,7 @@ import errno
 import logging
 import os
 import re
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Mapping
 from pathlib import Path
 
 import pymupdf
@@ -204,6 +204,22 @@ def _sin_pisar(nombre: str, pagina: int, usados: set[str]) -> str:
         candidato = f"{raiz}-P{pagina}-{vuelta}{punto}{extension}"
         vuelta += 1
     return candidato
+
+
+def _enderezar(output: pymupdf.Document, page_numbers: list[int], giros: Mapping[int, int] | None) -> None:
+    """Cada página copiada que se escaneó girada, con el giro que la muestra derecha.
+
+    ``page_numbers`` son las páginas del origen en el orden en que entraron a
+    ``output``. El giro de MuPDF al rasterizar (``prerotate``) y el de la página
+    (``/Rotate``) van los dos en el sentido del reloj: la página se ve como la
+    leyó el bot.
+    """
+    if not giros:
+        return
+    for posicion, numero in enumerate(page_numbers):
+        if giro := giros.get(numero):
+            pagina = output[posicion]
+            pagina.set_rotation((pagina.rotation + giro) % 360)
 
 
 def _runs(page_numbers: list[int]) -> Iterator[tuple[int, int]]:
@@ -409,6 +425,10 @@ class PyMuPDFAssembler:
         # La carpeta a la que la corrida copiará estos PDF, como la ve el
         # operador: el nombre tiene que caber también allí (``name_budget``).
         entregado_en: str | None = None,
+        # Las páginas del origen que se escanearon giradas y cuánto las
+        # endereza (``PyMuPDFPageSource.giros``): salen derechas en su PDF, con
+        # el giro de la página, sin tocar su imagen (UPD3859712, 2026-12-03).
+        giros: Mapping[int, int] | None = None,
     ) -> None:
         #: Escribir cuatrocientos archivos tarda tanto como leerlos. Sin un punto
         #: de parada aquí, una cancelación pedida durante la escritura se
@@ -433,6 +453,7 @@ class PyMuPDFAssembler:
         #: con un nombre generado, y un aviso sobre "6ea93142663d.pdf" no dice
         #: de qué archivo se está hablando.
         self._nombre = nombre
+        self._giros = dict(giros or {})
 
     def write(
         self,
@@ -600,7 +621,7 @@ class PyMuPDFAssembler:
         resolución que acabó saliendo entera.
         """
         try:
-            if self._write_in_blocks(origin.document, page_numbers, target):
+            if self._write_in_blocks(origin.document, page_numbers, target, self._giros):
                 return True
         except Exception as error:  # noqa: BLE001 - se repara y se reintenta
             if fallo_del_disco(error, target) is not None:
@@ -616,7 +637,7 @@ class PyMuPDFAssembler:
             target.unlink(missing_ok=True)
             if origin.normalizar():
                 try:
-                    if self._write_in_blocks(origin.document, page_numbers, target):
+                    if self._write_in_blocks(origin.document, page_numbers, target, self._giros):
                         return True
                 except Exception as segundo:  # noqa: BLE001 - queda el último camino
                     logger.warning(
@@ -631,7 +652,10 @@ class PyMuPDFAssembler:
 
     @staticmethod
     def _write_in_blocks(
-        origin: pymupdf.Document, page_numbers: list[int], target: Path
+        origin: pymupdf.Document,
+        page_numbers: list[int],
+        target: Path,
+        giros: Mapping[int, int] | None = None,
     ) -> bool:
         """The fast path: one insert per consecutive range, one save."""
         if not page_numbers:
@@ -639,6 +663,7 @@ class PyMuPDFAssembler:
         with pymupdf.open() as output:
             for first, last in _runs(page_numbers):
                 output.insert_pdf(origin, from_page=first - 1, to_page=last - 1)
+            _enderezar(output, page_numbers, giros)
             output.save(target, garbage=3, deflate=True)
         return True
 
@@ -673,6 +698,7 @@ class PyMuPDFAssembler:
                     output.insert_pdf(clean)
                 copied += 1
 
+            _enderezar(output, [n for n in page_numbers if n not in unwritable], self._giros)
             if not copied:
                 # Every page failed. An empty PDF on disk would look like a
                 # resolution that legitimately has no pages.

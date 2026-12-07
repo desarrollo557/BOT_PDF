@@ -27,9 +27,15 @@ from collections.abc import Iterable
 #: de la Rectoría…», no es un encabezado: lleva texto antes en el renglón.
 #: También «Resolución N.º 363.» y «Resolución #156.», como lee el OCR la mano
 #: del Decano de Medicina de 1939-1946 (UPD3859716, 2026-12-01).
+#: Detrás, sólo la fecha: «de 1.942», «de 17 de noviembre de 1.945». El
+#: epígrafe partido -- «Por la cual se aclara la / Resolución Nº 24 de este
+#: Despacho.» -- también empieza el renglón, y contaba como encabezado de la
+#: hoja: la 025 pasaba a 024 y cruzaba su número con el de la 024 de verdad
+#: (revisión del 2026-12-04).
+_DE_LA_FECHA = r"(?:de[l]?|\d[\d.,]*|(?:ene|feb|mar|abr|may|jun|jul|ago|sep|set|oct|nov|dic)[a-zñ]*\.?)"
 _ENCABEZADO_DEL_LIBRO = re.compile(
     r"^[^\w\n]{0,3}Resoluci[oó]n\s+(?:N[uú]mero|N\.?[°º]|No\.?|N\.|\#)\s*(\d{1,4})\b[^\S\n]*[-.:–]?"
-    r"(?:[^\S\n]+de[l]?[^\S\n][^\n]{0,30})?[^\S\n]*$",
+    rf"(?:[^\S\n]+de[l]?(?:[^\S\n]+{_DE_LA_FECHA}){{1,6}})?[^\S\n]*[.,;:]?[^\S\n]*$",
     re.IGNORECASE | re.MULTILINE,
 )
 

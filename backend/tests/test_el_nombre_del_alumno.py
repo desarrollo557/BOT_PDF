@@ -180,7 +180,7 @@ class TestElActaDeVariosAlumnos:
         )
         assert [fila.nombre for fila in outcome.filas] == ["TOMAS LARA", "COSME VILLAR", "ABEL PINO", "DARIO VEGA"]
         assert {fila.titulo for fila in outcome.filas} == {"PRIMER PREPARATORIO"}
-        assert {nombre_de_la_sesion(fila) for fila in outcome.filas} == {"PRIMER PREPARATORIO - TOMAS LARA"}
+        assert {nombre_de_la_sesion(fila) for fila in outcome.filas} == {"PRIMER PREPARATORIO VARIOS ESTUDIANTES - TOMAS LARA"}
         # Los folios del acta, en la fila del primero.
         assert [fila.folios_en for fila in outcome.filas] == ["", "TOMAS LARA", "TOMAS LARA", "TOMAS LARA"]
 
@@ -228,7 +228,7 @@ class TestElPdfDeUnSoloAlumnoLlevaSuNombre:
         outcome = InventariarActa(perfil=GRADO).execute(
             Fuente([_DE_VARIOS]), document_name="UPD0000002 ACTAS DE EXAMENES PREPARATORIOS DE GRADO 1913-1928.pdf"
         )
-        assert nombre_de_la_sesion(outcome.filas[0]) == "PRIMER PREPARATORIO - TOMAS LARA"
+        assert nombre_de_la_sesion(outcome.filas[0]) == "PRIMER PREPARATORIO VARIOS ESTUDIANTES - TOMAS LARA"
         # Y una fila del FUID por alumno, cada uno con su nombre.
         assert [fila.nombre for fila in outcome.filas][:2] == ["TOMAS LARA", "COSME VILLAR"]
 
@@ -449,3 +449,258 @@ class TestElRenglonDeLaFormaF319AunquePiseLaLetra:
         assert habla_de_varios_alumnos(texto) and not habla_de_un_solo_alumno(texto)
         uno = "el examen del alumno Tomas Lara. Terminado el examen se leyo la nota en presencia de los alumnos."
         assert not habla_de_varios_alumnos(uno) and habla_de_un_solo_alumno(uno)
+
+
+class TestElLibroDeExamenesSupletorios:
+    """El libro de exámenes supletorios, de habilitación y de revalidación de 1926-1946 (el operador, 2026-12-03).
+
+    «Donde dice la etiqueta alumno es donde está el nombre, o las otras páginas
+    que lo tienen en la parte superior». Y «no necesito nombres genéricos».
+    Todos los nombres son inventados.
+    """
+
+    _CON_ANIO_ESCOLAR = (
+        "AÑO ESCOLAR 1936\n210\nEn la ciudad de Cartagena, a veintinueve de febrero de 1936, se reunieron en el Salón de "
+        "la Rectoría de la Facultad de Medicina el Consejo Examinador designado por el Presidente de la Facultad, con el "
+        "fin de practicar el Examen Supletorio del Alumnio señor Ramiro T. Quevedo, de los cursos correspondientes al año "
+        "premédico.\nEl Consejo Examinador fue integrado por los Profesores doctores Pedro Mora y Luis Rivas."
+    )
+
+    def test_la_etiqueta_alumno_mal_leida_sigue_marcando_el_nombre(self):
+        from resolutions.domain.acta_grado import _alumno_del_texto
+
+        # Sin la inicial suelta, como todos los nombres del libro.
+        assert _alumno_del_texto(self._CON_ANIO_ESCOLAR) == "RAMIRO QUEVEDO"
+
+    def test_el_anio_escolar_de_arriba_no_es_un_nombre(self):
+        from resolutions.domain.acta_grado import (
+            _nombre_de_arriba,
+            es_nombre_de_persona,
+        )
+
+        assert not es_nombre_de_persona("ANO ESCOLAR")
+        assert not es_nombre_de_persona("TODOS LOS TRABAJOS PROPUESTOS")
+        assert not es_nombre_de_persona("AGENTE OFICIAL")
+        assert _nombre_de_arriba(self._CON_ANIO_ESCOLAR) is None
+
+    def test_el_nombre_de_arriba_y_el_de_alumno(self):
+        from resolutions.domain.acta_grado import leer_acta_de_grado
+
+        hoja = (
+            "- 1938 -\n- Ramiro T. Quevedo -\n4/V\nEn la ciudad de Cartagena, a los ocho (8) días del año de mil "
+            "novecientos treinta y ocho (1938), se constituyó en la Facultad de Medicina el Consejo Examinador designado "
+            "para practicar el examen supletorio del alumno Ramiro T. Quevedo en el curso de Bacteriología.\nEl Consejo "
+            "Examinador fue integrado por los Profesores doctores Pedro Mora, Decano, quien lo presidió, y Luis Rivas."
+        )
+        assert "QUEVEDO" in (leer_acta_de_grado([hoja]).nombre or "")
+
+    def test_el_acta_que_no_dice_alumno_tambien_busca_su_nombre(self):
+        """Sin nombre, su PDF sería genérico: la IA mira el renglón aunque el acta no se reconozca como de un alumno."""
+        from test_acta_consejo import Fuente
+
+        from resolutions.application.acta_consejo import GRADO, InventariarActa
+
+        sin_alumno = _F3_19.replace("practicar el examen final de Grado del Alumno", "practicar el examen final de Grado de")
+        juez = _Juez("TEODORO VILLAR MOYA")
+        outcome = InventariarActa(perfil=GRADO, juez_del_nombre=juez).execute(
+            Fuente([sin_alumno]), document_name="UPD0000001 ACTAS DE GRADO 1961.pdf"
+        )
+        (fila,) = outcome.filas
+        assert any("Ninguna lectura del OCR" in pregunta for pregunta in juez.preguntas)
+        assert fila.nombre == "TEODORO VILLAR MOYA" and fila.nombre_seguro
+        assert fila.revision_del_nombre["estado"] == "duda"
+
+    def test_la_tabla_con_la_nota_entera_tras_su_raya(self):
+        """«Apellido Nombre - 5 -» y «- no se examinó -» también son renglones de la tabla (UPD3859689 pág. 15)."""
+        from resolutions.domain.acta_grado import alumnos_de_la_tabla_de_notas
+
+        hoja = (
+            "En la ciudad de Cartagena, a los treinta días de enero de 1943, se reunió el Consejo Examinador para "
+            "practicar el examen supletorio de los alumnos de Biología, con el resultado final siguiente:\n"
+            "Quevedo Ramiro - 4,50 -\nVillar Teodoro - 5 -\nMoya Paz Andrés - 3 -\nRivas Luis - no se examinó -\n"
+            "Mora Pedro - 4\nPara constancia se firma."
+        )
+        assert alumnos_de_la_tabla_de_notas(hoja) == [
+            "QUEVEDO RAMIRO", "VILLAR TEODORO", "MOYA PAZ ANDRÉS", "RIVAS LUIS", "MORA PEDRO",
+        ]  # fmt: skip
+
+    def test_olivar_es_un_apellido_aunque_acabe_como_bolivar(self):
+        from resolutions.domain.acta_grado import _alumno_del_texto, es_palabra_del_papel
+
+        hoja = (
+            "En la ciudad de Cartagena, a los seis (6) días del mes de octubre de mil novecientos veintiocho (1928), "
+            "se constituyó en el Salón de Grados de la Facultad\nde Medicina, el Consejo Examinador con el fin de "
+            "practicar el Examen\nde Habilitación del Alumno Ramiro\nOlivar C. en el Curso de Higiene."
+        )
+        assert _alumno_del_texto(hoja) == "RAMIRO OLIVAR"
+        assert es_palabra_del_papel("LIVAR")  # el trozo de Bo- livar sigue siendo del membrete
+
+    def test_las_composiciones_y_la_fecha_no_son_renglones_con_nota(self):
+        """«Aprobadas las composiciones números 4, 6, 7» y «febrero de 1. 9. 45» parecen un nombre con su nota."""
+        from resolutions.domain.acta_grado import alumnos_de_la_tabla_de_notas
+
+        hoja = (
+            "En Cartagena, a los 24 días del mes de febrero de 1. 9. 31, se constituyó el Tribunal Examinador.\n"
+            "Aplicadas las composiciones números 4, 6, 7 y 9, correspondientes a los aspirantes.\n"
+            "Aprobadas las composiciones números 2, 3 y 5."
+        )
+        assert alumnos_de_la_tabla_de_notas(hoja) == []
+
+
+class TestLosTiposDelLibroDeExamenes:
+    """Cada acta del libro de 1926-1946 con su tipo aunque el OCR rompa la apertura o el tipo (2026-12-03).
+
+    Lo que quedaba genérico en la repetición de UPD3859689: actas sin tipo, de
+    varios sin reconocer o con «DOCTOR EN ODONTOLOGIA» por tipo. Todos los
+    nombres son inventados.
+    """
+
+    def test_la_apertura_sin_ciudad_tambien_abre_el_acta(self):
+        """«En Cátedra, a los seis (6) días del mes de…»: el OCR se comió «Cartagena» (págs. 143 y 148)."""
+        from resolutions.domain.acta_grado import examen_antiguo
+
+        hoja = (
+            "En Cátedra, a los seis (6) días del mes de mayo de 1941, se reunió el Jurado Examinador para "
+            "practicar el examen de habilitación del alumno Ramiro Quevedo C. en el curso de Fisiología."
+        )
+        nombre, tipo = examen_antiguo(hoja)
+        assert tipo == "EXAMEN DE HABILITACION"
+        assert "QUEVEDO" in (nombre or "")
+
+    def test_el_tipo_mal_leido_y_los_alumnos_examinados(self):
+        """«justificar el número de "Habitación"» y «fue un examinador de los alumnos» (pág. 178)."""
+        from resolutions.domain.acta_grado import examen_antiguo
+        from resolutions.domain.nombres import habla_de_varios_alumnos
+
+        hoja = (
+            'En Cartagena a los seis (6) días del mes de Enero de 1945, se reunió el Jurado Examinador con el fin de '
+            'justificar el número de "Habitación" de los Cursos de Anatomía Descriptiva. Declarada abierta la sesión '
+            "fue un examinador de los alumnos en la asignatura mencionada."
+        )
+        assert examen_antiguo(hoja)[1] == "EXAMEN DE HABILITACION"
+        assert habla_de_varios_alumnos(hoja)
+
+    def test_los_examenes_en_plural_son_de_varios(self):
+        from resolutions.domain.acta_grado import examen_antiguo
+        from resolutions.domain.nombres import habla_de_varios_alumnos
+
+        hoja = (
+            "En la ciudad de Cartagena, a los diez días del mes de marzo de 1940, se reunió el Jurado Examinador "
+            "para practicar los exámenes de habilitación en los cursos de Química, y fueron examinados los alumnos "
+            "que a continuación se expresan."
+        )
+        assert examen_antiguo(hoja)[1] == "EXAMEN DE HABILITACION"
+        assert habla_de_varios_alumnos(hoja)
+
+    def test_los_aspirantes_y_el_examen_de_admision(self):
+        from resolutions.domain.acta_grado import examen_antiguo
+        from resolutions.domain.nombres import habla_de_varios_alumnos
+
+        apertura = "En Cartagena, a los 24 días del mes de febrero de 1931, se constituyó el Tribunal Examinador "
+        admision = apertura + "para practicar el examen de admisión de los aspirantes a la Facultad."
+        assert examen_antiguo(admision)[1] == "EXAMEN DE ADMISION"
+        assert habla_de_varios_alumnos(admision)
+        # Sin tipo escrito, los aspirantes son los del examen de revisión.
+        postulantes = apertura + "para examinar a los postulantes en las composiciones propuestas."
+        assert examen_antiguo(postulantes)[1] == "EXAMEN DE REVISION"
+
+    def test_el_examen_pegado_a_la_letra_de_antes(self):
+        """«el Iexámen supletorio»: el OCR pega la raya del renglón a la palabra."""
+        from resolutions.domain.acta_grado import examen_antiguo
+
+        hoja = (
+            "En la ciudad de Cartagena, a los ocho días del mes de mayo de 1938, se constituyó el Consejo Examinador "
+            "para practicar el Iexámen supletorio del alumno Ramiro Quevedo en el curso de Bacteriología."
+        )
+        assert examen_antiguo(hoja)[1] == "EXAMEN SUPLETORIO"
+
+    def test_el_pdf_del_examen_lleva_su_tipo(self):
+        """Sin «SUFICIENCIA» ni «ADMISION» en ``_DEL_GRADO``, el PDF salía «RAMIRO QUEVEDO» a secas (pág. 34)."""
+        from resolutions.domain.acta_grado import asunto_del_examen
+
+        for tipo in ("EXAMEN DE SUFICIENCIA", "EXAMEN DE ADMISION", "EXAMEN DE REVISION"):
+            assert asunto_del_examen("RAMIRO QUEVEDO", tipo) == f"RAMIRO QUEVEDO - {tipo}"
+
+    def test_el_examen_de_varios_sin_nombrarlos_lleva_el_bloque(self):
+        """«EXAMEN SUPLETORIO VARIOS ESTUDIANTES - fecha», nunca «EXAMEN SUPLETORIO - fecha - PAGINAS» (págs. 17 y 179)."""
+        from test_acta_consejo import Fuente
+
+        from resolutions.application.acta_consejo import (
+            GRADO,
+            InventariarActa,
+            nombre_de_la_sesion,
+        )
+
+        hoja = (
+            "En la ciudad de Cartagena, a los treinta días del mes de enero de 1943, se reunió el Consejo Examinador "
+            "designado por el señor Decano para practicar el examen supletorio de los alumnos de Biología. Abierta "
+            "la sesión, el Consejo procedió al examen y para constancia se firma."
+        )
+        outcome = InventariarActa(perfil=GRADO).execute(Fuente([hoja]), document_name="UPD0000002 EXAMENES SUPLETORIOS.pdf")
+        (fila,) = outcome.filas
+        assert nombre_de_la_sesion(fila).startswith("EXAMEN SUPLETORIO VARIOS ESTUDIANTES - 30-01-1943")
+
+
+    def test_el_rotulo_del_lomo_es_la_portada(self):
+        """«Supletorios 1927 Al 1946 …» salía «<libro> - PAGINAS 1-1» (hoja 1)."""
+        from resolutions.domain.acta_grado import (
+            PORTADA_DEL_LIBRO,
+            encabezado_de_la_ceremonia,
+        )
+
+        assert encabezado_de_la_ceremonia(["Supletorios 1927 Al 1946 5/2/1927 - 20/2/1946 F.118"]) == PORTADA_DEL_LIBRO
+        assert encabezado_de_la_ceremonia(["AÑO ESCOLAR 1936"]) != PORTADA_DEL_LIBRO
+
+
+class TestLosFormulariosDePreparatorioDe1953:
+    """El formulario impreso de examen preparatorio de 1951-1954, con el nombre a mano tras «del Alumno».
+
+    El operador, 2026-12-03, con tres formularios de UPD3859702 delante. Todos
+    los nombres son inventados.
+    """
+
+    _FORMULARIO = (
+        "REPUBLICA DE COLOMBIA\nUNIVERSIDAD DE CARTAGENA\nFACULTAD DE MEDICINA Y CIENCIAS NATURALES\n"
+        "En Cartagena, a 7 días del mes de Abril de 1953 se constituyó en la Facultad de Medicina de la "
+        "Universidad de Cartagena, el Jurado Examinador designado por el señor Decano con el fin de practicar "
+        "el {ORDINAL} examen preparatorio de grado del Alumno\n\n{NOMBRE}\n\nEl Jurado Examinador quedó integrado "
+        "por los Profesores Pedro Mora, Luis Rivas y Ana Gil. Abierta la Sesión por la Presidencia, fué "
+        "examinado dicho Alumno en las asignaturas correspondientes del preparatorio mencionado."
+    )
+
+    def test_el_primero_que_el_ocr_lee_ier_y_el_nombre_con_jr(self):
+        from resolutions.domain.acta_grado import leer_acta_de_grado
+
+        for ordinal in ("Ier", "ler", "1er"):
+            acta = leer_acta_de_grado([self._FORMULARIO.format(ORDINAL=ordinal, NOMBRE="Ramiro Quevedo Jr.")])
+            assert acta.nombre == "RAMIRO QUEVEDO", ordinal
+            assert acta.titulo == "PRIMER EXAMEN PREPARATORIO DE GRADO", ordinal
+
+    def test_la_palabra_lista_suelta_no_hace_el_acta_de_varios(self):
+        """«AL Lista. Mirozo» era la firma de un profesor mal leída (UPD3859702 pág. 367)."""
+        from resolutions.domain.nombres import habla_de_varios_alumnos
+
+        assert not habla_de_varios_alumnos("integrado por los Profesores AL Lista. Mirozo y Drgal As")
+        assert habla_de_varios_alumnos("LISTA DE ALUMNOS QUE OBTUVIERON EL TITULO")
+        assert habla_de_varios_alumnos("los graduandos según la siguiente lista: 1. Pedro Mora")
+
+    def test_la_lectura_sucia_no_hace_de_varios_el_acta_que_la_ia_lee_de_uno(self):
+        from resolutions.application.acta_consejo import (
+            PESO_DE_LA_IA,
+            PESO_DE_UNA_LECTURA,
+            _las_de_varios_alumnos,
+            _Lectura,
+        )
+        from resolutions.domain.acta_consejo import ActaDeConsejo, TramoDeActa
+
+        de_la_ia = self._FORMULARIO.format(ORDINAL="3er", NOMBRE="Ramiro Quevedo")
+        sucia = de_la_ia.replace("del Alumno\n\nRamiro Quevedo", "de los Alumnos . ? pete Dominga! Pb Q.")
+        lectura = _Lectura(
+            tramo=TramoDeActa(5, 5),
+            acta=ActaDeConsejo(rotulo="ACTA DE GRADO", nombre="RAMIRO QUEVEDO", examen="PREPARATORIO"),
+            foliadas=[5],
+            textos=[(sucia, PESO_DE_UNA_LECTURA), (de_la_ia, PESO_DE_LA_IA)],
+        )
+        _las_de_varios_alumnos([lectura])
+        assert lectura.varios_alumnos == ()
+        assert lectura.acta.nombre == "RAMIRO QUEVEDO"

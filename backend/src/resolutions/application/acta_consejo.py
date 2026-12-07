@@ -41,7 +41,7 @@ import math
 import re
 import time
 import unicodedata
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
@@ -90,6 +90,7 @@ from ..domain.acta_grado import (
     acta_sin_terminar,
     actas_de_grado_del_pdf,
     actas_del_libro_colectivo,
+    alumnos_de_la_nota_final,
     alumnos_de_la_tabla_de_notas,
     anulada_por_su_nota,
     asunto_del_acta_de_grado,
@@ -134,6 +135,7 @@ from ..domain.acta_grado import (
     numero_y_rango,
     numeros_de_la_serie,
     numeros_de_los_graduados,
+    numeros_por_series_anuales,
     orden_del_libro,
     ordinal_del_renglon,
     paginas_compartidas,
@@ -145,6 +147,7 @@ from ..domain.acta_grado import (
     rotulo_del_acta_colectiva,
     sin_la_nota_en_letras,
     sin_quien_firma,
+    sospechosas_de_anuladas,
     titulo_del_examen,
     voto_de_tres_lecturas,
 )
@@ -177,7 +180,6 @@ from ..domain.ficha_de_la_hoja import (
     numera_sus_actas,
     pide_otra_mirada,
     razonar_las_hojas,
-    tipo_impreso,
 )
 from ..domain.formulario import recuadro_tras, texto_del_formulario
 from ..domain.graduado import (
@@ -247,11 +249,13 @@ from .control import (
     alguno_listo,
     completados,
     hilos,
+    hilos_que_esperan_turno,
 )
 from .inventory_file import MIN_CHARS
 from .ports import (
     Band,
     DocumentAssembler,
+    LectorDeAnuladas,
     LectorDeEsquinas,
     LectorDeMarcas,
     OcrEngine,
@@ -354,6 +358,21 @@ FRANJA_POR_DEFECTO = 0.62
 #: 0,22 s, que es cargar el modelo del idioma; cuatro por arranque se lo
 #: ahorran tres veces de cada cuatro sin dejar lectores sin trabajo.
 IMAGENES_POR_LLAMADA = 4
+
+
+#: Cuántas hojas releídas sin llenar un solo dato bastan para dejar la relectura
+#: gratis de las demás, cuando la IA va a leer todas igual («OCR + IA»,
+#: ``_verificar_con_la_ia``). UPD3859702 (exámenes de 1951-1954, 2026-12-04):
+#: el número no está en el papel y la fecha va a mano; Tesseract releyó sus 401
+#: hojas dos veces -- 51 minutos con la tinta realzada, otros diez sin ella --
+#: para nada, y la IA las leyó después. Con «Solo OCR» no se deja: es la única
+#: segunda lectura que tienen.
+HOJAS_PARA_MEDIR_LA_RELECTURA = 24
+
+
+def no_rinde(hechas: int, llenadas: int) -> bool:
+    """Si la relectura ya mostró que no llena nada: ``HOJAS_PARA_MEDIR_LA_RELECTURA`` hojas sin un dato nuevo."""
+    return hechas >= HOJAS_PARA_MEDIR_LA_RELECTURA and llenadas == 0
 
 
 def _lotes(elementos: list, lectores: int, por_llamada: int) -> list[list]:
@@ -469,8 +488,12 @@ class _HojasRazonadas:
 
 
 def _abre_por_si_sola(ficha: FichaDeLaHoja) -> bool:
-    """Si la hoja trae lo que sólo trae la primera hoja de un acta: su número a mano, o su título y su apertura."""
-    return ficha.marcas.numero_de_acta is not None or (ficha.titulo is not None and ficha.apertura)
+    """Si la hoja trae lo que sólo trae la primera hoja de un acta: su número a mano, o su «En la ciudad de…, a los…».
+
+    La apertura sola parte también un tramo de la ceremonia (el operador,
+    2026-12-03: cada «En la ciudad de…, a los… días» es otra acta).
+    """
+    return ficha.marcas.numero_de_acta is not None or ficha.apertura
 
 
 def _razonado_hoja_por_hoja(
@@ -485,10 +508,10 @@ def _razonado_hoja_por_hoja(
     apertura y su fecha, «-2-», la lista numerada y dónde va, el cierre y su
     fecha -- y se razona con todas a la vez:
 
-    * la hoja que **abre** otra acta con pruebas -- título y apertura, o uno de
-      los dos tras un cierre o con otra fecha -- parte el acta en que el
-      reparto la dejó pegada (la hoja 88: su membrete tapaba el título a las
-      reglas, que sólo miran cinco renglones);
+    * la hoja que **abre** otra acta con pruebas -- su apertura, o su título
+      tras un cierre o con otra fecha -- parte el acta en que el reparto la
+      dejó pegada (la hoja 88: su membrete tapaba el título a las reglas, que
+      sólo miran cinco renglones);
     * la hoja que **prueba que sigue** al acta de delante -- su «Pág. Nº 2», su
       lista que sigue la de delante -- se une a ella aunque el reparto la
       hubiera separado (la 117, hoja 2 del acta colectiva Nº 0001 de la 116);
@@ -500,11 +523,13 @@ def _razonado_hoja_por_hoja(
 
     Sólo se aplica lo seguro, y sólo se lleva la última hoja de su tramo: la
     de en medio no se arranca. Las hojas que el reparto dejó como de la
-    ceremonia sólo se parten por una hoja con su título y su apertura, o con su
-    número de acta a mano en la esquina (``marcas``, si la IA las miró), y no
-    reciben hojas de otra acta; el acta del libro colectivo, que tiene sus
-    hojas contadas, no se toca. Lo razonado de cada hoja va al resultado para
-    poder mirarlo.
+    ceremonia sólo se parten por una hoja con su apertura -- «En la ciudad de…,
+    a los… días» (el operador, 2026-12-03) -- o con su número de acta a mano en
+    la esquina (``marcas``, si la IA las miró), y lo que esa hoja abre es un
+    acta: deja de ser de la ceremonia y recibe su hoja 2. La ceremonia no
+    recibe hojas de otra acta; el acta del libro colectivo, que tiene sus hojas
+    contadas, no se toca. Lo razonado de cada hoja va al resultado para poder
+    mirarlo.
     """
     marcas = marcas or {}
     fichas = [ficha_de_la_hoja(numero, texto, marcas.get(numero)) for numero, texto in enumerate(paginas, 1)]
@@ -553,7 +578,15 @@ def _razonado_hoja_por_hoja(
                 len(partes),
                 ", ".join(str(parte[0]) for parte in partes[1:]),
             )
-        tramos.extend(_tramo_de(tramo, parte) if len(partes) > 1 else tramo for parte in partes)
+        # Lo que abre una hoja con su apertura o su número es un acta, aunque
+        # las reglas lo dejaran entre las hojas de la ceremonia: se lee como
+        # acta y recibe su hoja 2 (UPD3859700 hojas 120-125, 2026-12-03).
+        tramos.extend(
+            tramo
+            if len(partes) == 1
+            else replace(_tramo_de(tramo, parte), ceremonia=tramo.ceremonia and indice == 0)
+            for indice, parte in enumerate(partes)
+        )
 
     # 2. La hoja que prueba que sigue al acta de delante se le une, con lo que
     # el reparto le había pegado detrás si nada de ello abre ni va con otra.
@@ -687,6 +720,10 @@ class FilaDeActa:
     #: En las filas de un acta colectiva que no son la primera: el graduado en
     #: cuya fila van los folios del acta. En el FUID, sus folios van en 0.
     folios_en: str = ""
+    #: De un acta colectiva con dos o más graduados, el segundo: el nombre de su
+    #: PDF lleva los dos primeros (el operador, 2026-12-03: «cuando exista más
+    #: de 3, coloca como límite siempre 2 estudiantes»).
+    segundo_alumno: str = ""
     #: Las páginas de su PDF en su orden, cuando no son de ``pagina_inicial`` a
     #: ``pagina_final`` seguidas: el acta del libro colectivo que sigue en la
     #: hoja del folio siguiente, lejos en el escaneo -- «98, 2» --, o que lleva
@@ -710,6 +747,10 @@ class FilaDeActa:
     #: Si la fila es el PDF entero (el libro manuscrito sin la IA): su archivo
     #: va sin páginas en el FUID.
     entero: bool = False
+    #: El acta de consejo tachada a mano con «Anulada» encima, vista por la IA
+    #: (``_con_las_anuladas``, 2026-12-03): su PDF lleva «- ANULADA» y la serie
+    #: del libro no la cuenta.
+    anulada: bool = False
     #: El órgano que el acta escribe en su encabezado, «CONSEJO DIRECTIVO» o
     #: «COMITE» (``organo_escrito``); vacío si no lo dice (2026-12-01).
     organo: str = ""
@@ -724,10 +765,6 @@ class FilaDeActa:
     #: con su porcentaje, su estado, sus fuentes, sus alternativas y su cita
     #: (``application.certeza``). En sombra sólo se escribe; no va al FUID.
     certeza: dict | None = None
-    #: El tipo del acta como lo imprime su título, cuando lo califica: «ACTA DE
-    #: GRADO ESPECIAL», «ACTA DE GRADO COLECTIVO». Nombra el PDF del documento de
-    #: varios alumnos con su primer alumno (el operador, 2026-12-03).
-    tipo_del_papel: str = ""
 
 
 @dataclass(slots=True)
@@ -943,12 +980,16 @@ def primer_alumno_del_pdf(fila: FilaDeActa) -> str | None:
     Basta su apellido -- «por los alumnos Lara, Pino, Vega…» -- si es
     una palabra de nombre y no del papel: es lo que el acta escribe.
     """
+    # Las filas que no son la primera dicen en ``folios_en`` quién es el primero:
+    # todas dan el mismo PDF.
+    return _alumno_que_nombra(_leido(fila.folios_en) or _leido(fila.nombre))
+
+
+def _alumno_que_nombra(nombre: str | None) -> str | None:
+    """El alumno tal como puede ir en el nombre de un PDF: un nombre, no una palabra del papel; ``None`` si no."""
     from ..domain.acta_grado import es_palabra_del_papel
     from ..domain.nombres import clave, parece_palabra_de_nombre
 
-    # Las filas que no son la primera dicen en ``folios_en`` quién es el primero:
-    # todas dan el mismo PDF.
-    nombre = _leido(fila.folios_en) or _leido(fila.nombre)
     if not nombre or nombre == SIN_NOMBRARLOS:
         return None
     palabras = [p for p in re.sub(r"[^A-ZÑ ]", " ", clave(nombre)).split() if p]
@@ -981,8 +1022,20 @@ def _plano_del_texto(texto: str) -> str:
     return " ".join(unicodedata.normalize("NFD", texto or "").encode("ascii", "ignore").decode().upper().split())
 
 
+#: El tipo del acta de grado de varios estudiantes, el mismo en todas, sea
+#: colectiva, especial o de una promoción. El operador, 2026-12-03 por la
+#: tarde, con el «ACTA DE GRADO COLECTIVO Nº 0003» de UPD3859700 delante: «ya
+#: no va ACTA DE GRADO VARIOS ESTUDIANTES, sino ACTA DE GRADO COLECTIVA» (así
+#: en su ejemplo, «30_ACTA DE GRADO colectiva - …»), con
+#: «consecutivo - acta de grado colectivo Nº, y el nombre del primer
+#: estudiante… quiero parámetros reales». Y también la que no lo dice pero
+#: gradúa a varios: «necesito que tengas la capacidad de decidir». La de uno
+#: sigue «normal: 50_FRANCISCO DE RHENALS - DOCTOR EN MEDICINA Y CIRUGIA».
+ACTA_DE_GRADO_DE_VARIOS = "ACTA DE GRADO COLECTIVA"
+
+
 def tipo_del_documento_de_varios(fila: FilaDeActa) -> str:
-    """El tipo oficial del documento de varios estudiantes: el examen que dice el acta, el del libro, o «ACTA DE GRADO».
+    """El tipo oficial del documento de varios estudiantes: el examen que dice el acta, el del libro, o «ACTA DE GRADO VARIOS ESTUDIANTES».
 
     El operador, 2026-12-02: «si sabe que es un documento que contiene varios
     estudiantes, coloque el consecutivo - acta de grado - nombre del primer
@@ -992,10 +1045,10 @@ def tipo_del_documento_de_varios(fila: FilaDeActa) -> str:
     libro de exámenes preparatorios, «EXAMEN PREPARATORIO» (``examen_del_libro``).
     El examen nunca es «ACTA DE GRADO».
 
-    Y el acta de grado, el tipo que imprime su título cuando lo califica: «ACTA
-    DE GRADO ESPECIAL», «ACTA DE GRADO COLECTIVO». El operador, 2026-12-03,
-    con la de 1967 de dos alumnos: «debe colocar el tipo de documento, acta de
-    grado especial, y el nombre del primer estudiante».
+    Y el acta de grado, siempre «ACTA DE GRADO VARIOS ESTUDIANTES»
+    (``ACTA_DE_GRADO_DE_VARIOS``, 2026-12-03): un solo tipo para todas, en vez
+    del que imprimía su título («ACTA DE GRADO ESPECIAL», «ACTA DE GRADO
+    COLECTIVO»), que en este libro también llevan actas de un solo alumno.
     """
     from ..domain.acta_grado import examen_del_libro
 
@@ -1005,7 +1058,79 @@ def tipo_del_documento_de_varios(fila: FilaDeActa) -> str:
     libro = re.split(r"[\\/]", str(fila.archivo or ""))[-1]
     if es_acta_de_examen(fila.acta):
         return titulo or examen_del_libro(libro) or "EXAMEN DE GRADO"
-    return examen_del_libro(libro) or fila.tipo_del_papel or ROTULO_DE_GRADO
+    return examen_del_libro(libro) or ACTA_DE_GRADO_DE_VARIOS
+
+
+def _nombre_del_acta_de_varios(fila: FilaDeActa, primero: str | None, *, anulada: bool = False) -> str:
+    """«ACTA DE GRADO COLECTIVA No. 0003 - LARA PINO TOMAS - VEGA RUIZ ANA - DOCTOR EN MEDICINA Y CIRUGIA».
+
+    El operador, 2026-12-03 por la tarde: «consecutivo - acta de grado
+    colectiva Nº, y el nombre del primer estudiante», con «parámetros reales»,
+    y después, con su ejemplo «30_ACTA DE GRADO colectiva - EFRAIM FRANCISCO
+    SEBASTIAN PEREZ - DOCTOR EN MEDICINA Y CIRUGIA»: «cuando exista más de 3,
+    coloca como límite siempre 2 estudiantes». El número que imprime el acta,
+    los dos primeros estudiantes como los escribe el papel y el título. Sin
+    ningún estudiante legible, lo que identifica el acta: su número y su
+    fecha, o sus páginas (el identificador único, 2026-11-28): «ACTA DE GRADO
+    COLECTIVA - 22-12-1966 - DOCTOR EN MEDICINA Y CIRUGIA».
+    """
+    numero = fila.acta_colectiva.replace(ANULADA, "").strip().removeprefix(ROTULO_DE_GRADO).strip()
+    if numero == "SIN NUMERO":
+        numero = ""
+    elif numero and not re.match(r"NO\b", numero, re.IGNORECASE):
+        # «05412321 A 05412348» a secas no dice qué es: «No. 05412321 A 05412348».
+        numero = f"No. {numero}"
+    tipo = f"{ACTA_DE_GRADO_DE_VARIOS} {numero}" if numero else ACTA_DE_GRADO_DE_VARIOS
+    if primero:
+        segundo = _alumno_que_nombra(_leido(fila.segundo_alumno))
+        quien = [primero, *([segundo] if segundo and segundo != primero else [])]
+    else:
+        quien = [_leido(fila.fecha) or ""]
+        if not re.search(r"\d", " ".join([tipo, *quien])):
+            quien.append(f"PAGINAS {fila.pagina_inicial}-{fila.pagina_final}")
+    partes = [tipo, *quien, _leido(fila.titulo) or "", ANULADA if anulada else ""]
+    return _NO_VALE_EN_UNA_CARPETA.sub("-", " - ".join(parte for parte in partes if parte)).strip(" .")
+
+
+def _la_correccion_deja_un_nombre(corregido: str, acta: ActaDeConsejo, conocidas: Collection[str]) -> bool:
+    """Si el nombre que corrige la IA sigue siendo un nombre una vez limpio, o si lo leído tampoco lo era.
+
+    La corrección no puede dejar al acta sin el nombre que ya tenía: la IA lee
+    «VICTOR GUENERO R» donde el OCR y la frase del acta leen «VICTOR
+    GUERRERO», y limpio queda «VICTOR» (UPD3859689 hoja 10, 2026-12-03).
+    """
+    corregido_limpio = nombre_limpio(corregido, acta.titulo, conocidas)
+    if corregido_limpio and es_nombre_de_persona(corregido_limpio, conocidas):
+        return True
+    leido_limpio = nombre_limpio(acta.nombre, acta.titulo, conocidas)
+    return not (leido_limpio and es_nombre_de_persona(leido_limpio, conocidas))
+
+
+#: Lo que el bloque estándar pone detrás del tipo del documento de varios.
+VARIOS_ESTUDIANTES = "VARIOS ESTUDIANTES"
+
+
+def _nombre_del_examen_de_varios(fila: FilaDeActa, tipo: str, primero: str | None, *, anulada: bool = False) -> str:
+    """«EXAMEN SUPLETORIO VARIOS ESTUDIANTES - TOMAS LARA»: el PDF del examen de varios estudiantes.
+
+    El operador, 2026-12-03, eligió para el examen el mismo bloque que el acta
+    de grado de varios: su tipo oficial -- «EXAMEN SUPLETORIO», «CUARTO
+    PREPARATORIO» -- con «VARIOS ESTUDIANTES» y el primer estudiante. Nunca
+    «ACTA DE GRADO»: no lo es. Sin ningún estudiante legible, lo que identifica
+    el acta: su número o su folio y su fecha, o sus páginas.
+    """
+    if primero:
+        quien = [primero]
+    else:
+        # «ACTA No. 2 - PRIMER PREPARATORIO», «ACTA FOLIO 12 - EXAMEN SUPLETORIO»:
+        # del rótulo sólo su número o su folio, que el tipo ya va delante.
+        cabeza = fila.acta_colectiva.replace(ANULADA, "").split(" - ")[0].strip()
+        hallado = re.match(r"ACTA\s+(No\.\s*\S.*|FOLIO\s+\S+)$", cabeza)
+        quien = [parte for parte in (hallado.group(1) if hallado else "", _leido(fila.fecha) or "") if parte]
+        if not re.search(r"\d", " ".join(quien)):
+            quien.append(f"PAGINAS {fila.pagina_inicial}-{fila.pagina_final}")
+    partes = [f"{tipo} {VARIOS_ESTUDIANTES}", *quien, ANULADA if anulada else ""]
+    return _NO_VALE_EN_UNA_CARPETA.sub("-", " - ".join(parte for parte in partes if parte)).strip(" .")
 
 
 def nombre_de_la_sesion(fila: FilaDeActa) -> str:
@@ -1015,17 +1140,18 @@ def nombre_de_la_sesion(fila: FilaDeActa) -> str:
     lo que se busca.
     """
     if fila.acta_colectiva:
-        # El documento de varios estudiantes lleva su tipo oficial y el PRIMER
-        # estudiante. El operador, 2026-12-02: «coloque el consecutivo - acta de
-        # grado - nombre del primer estudiante»: «ACTA DE GRADO - JOSE F N. N.»,
-        # «CUARTO PREPARATORIO - TOMAS R LARA».
-        if primero := primer_alumno_del_pdf(fila):
-            partes = [tipo_del_documento_de_varios(fila), primero]
-            if fila.acta_colectiva.rstrip().endswith(ANULADA):
-                partes.append(ANULADA)
-            return _NO_VALE_EN_UNA_CARPETA.sub("-", " - ".join(partes)).strip(" .")
-        # Sin ningún alumno legible, el acta y su fecha, «ACTA DE GRADO
-        # 05408120 A 05408124 - 26-09-2008» (el operador, 2026-11-12).
+        primero = primer_alumno_del_pdf(fila)
+        anulada = fila.acta_colectiva.rstrip().endswith(ANULADA)
+        tipo = tipo_del_documento_de_varios(fila)
+        if tipo == ACTA_DE_GRADO_DE_VARIOS and (primero or not anulada):
+            return _nombre_del_acta_de_varios(fila, primero, anulada=anulada)
+        # El examen de varios estudiantes, con el mismo bloque: su tipo oficial,
+        # «VARIOS ESTUDIANTES» y el PRIMER estudiante (el operador, 2026-12-03:
+        # «EXAMEN SUPLETORIO VARIOS ESTUDIANTES - TOMAS LARA»).
+        if tipo != ACTA_DE_GRADO_DE_VARIOS:
+            return _nombre_del_examen_de_varios(fila, tipo, primero, anulada=anulada)
+        # El acta de grado anulada que no gradúa a nadie: su rótulo y su fecha,
+        # «ACTA DE GRADO No. 05 ANULADA - 12-12-2003» (2026-11-13).
         partes = [fila.acta_colectiva, *([fila.fecha] if fila.fecha != NO_APLICA else [])]
         if not re.search(r"\d", " ".join(str(parte) for parte in partes)):
             # Sin número ni fecha, «ACTA DE GRADO» a secas no la distingue: sus
@@ -1066,6 +1192,7 @@ def nombre_de_la_sesion(fila: FilaDeActa) -> str:
             (fila.pagina_inicial, fila.pagina_final),
             libro=fila.archivo,
             organo=fila.organo,
+            anulada=fila.anulada,
         )
     partes = [fila.acta if fila.acta != NO_APLICA else "ACTA SIN NUMERO"]
     if fila.fecha != NO_APLICA:
@@ -1085,6 +1212,7 @@ def nombre_del_acta_de_consejo(
     *,
     libro: object = None,
     organo: object = None,
+    anulada: bool = False,
 ) -> str:
     """«ACTA DE CONSEJO DE FACULTAD - ORDINARIA - 022 - 17-12-2012»: el PDF de un acta de consejo.
 
@@ -1106,21 +1234,27 @@ def nombre_del_acta_de_consejo(
     2026-11-30). Si el acta escribe otro en su encabezado -- «ACTA DEL CONSEJO
     DIRECTIVO» en el libro del Comité de Educación Médica --, el suyo
     (``organo_de_la_fila``, 2026-12-01).
+
+    La anulada a mano lleva «ANULADA» al final, como la de grado: «ACTA No. 7
+    - CONSEJO DIRECTIVO - 22-02-1961 - ANULADA» (2026-12-03).
     """
     del_numero = str(numero or "").strip()
     del_dia = str(fecha or "").strip()
+    cola = [ANULADA] if anulada else []
     if organo := organo_de_la_fila(str(organo or "") or None, str(libro or "")):
         sesion = " - EXTRAORDINARIA" if "EXTRAORDINARI" in serie_del_acta(str(acta or "")) else ""
         partes = [
             f"ACTA No. {del_numero}" if del_numero and del_numero != NO_APLICA else "ACTA",
             f"{organo}{sesion}",
             *([del_dia] if del_dia and del_dia != NO_APLICA else []),
+            *cola,
         ]
         return con_identificador(_NO_VALE_EN_UNA_CARPETA.sub("-", " - ".join(partes)).strip(" ."), paginas=paginas)
     partes = [
         serie_del_acta(str(acta or "")),
         *([del_numero] if del_numero and del_numero != NO_APLICA else []),
         *([del_dia] if del_dia and del_dia != NO_APLICA else []),
+        *cola,
     ]
     return con_identificador(_NO_VALE_EN_UNA_CARPETA.sub("-", " - ".join(partes)).strip(" ."), paginas=paginas)
 
@@ -1446,9 +1580,6 @@ class _Lectura:
     #: D» -- (``_las_de_varios_alumnos``, 2026-12-01): no lleva el nombre de
     #: ninguno, ni se le busca uno.
     varios_alumnos: tuple[str, ...] = ()
-    #: El tipo que imprime su título cuando lo califica, «ACTA DE GRADO
-    #: ESPECIAL» (``tipo_impreso``, 2026-12-03): nombra el PDF del acta de varios.
-    tipo_del_papel: str | None = None
     #: La certeza de sus datos (``_certeza_de_los_datos``, 2026-12-02).
     certeza: dict | None = None
 
@@ -1586,8 +1717,10 @@ class InventariarActa:
         #: Quien mira con la IA el número de acta escrito a mano en la esquina
         #: de cada hoja, antes de cortar (2026-12-03). Sólo con «OCR + IA».
         lector_de_marcas: LectorDeMarcas | None = None,
+        lector_de_anuladas: LectorDeAnuladas | None = None,
     ) -> None:
         self._lector_de_marcas = lector_de_marcas
+        self._lector_de_anuladas = lector_de_anuladas
         self._motor_de_lectura = motor_de_lectura
         self._modo_certeza = modo_certeza
         self._indices: dict = {}
@@ -1891,6 +2024,11 @@ class InventariarActa:
             filas = _con_el_titulo_del_libro(filas)
             filas = _listas_con_su_anio(filas)
         if reparto.es_libro and self._perfil.tipo_documental != TIPO_DE_GRADO:
+            if self._lector_de_anuladas is not None:
+                self._report(
+                    ProgressEvent(stage=Stage.INVENTORYING, done=0, total=1, detail="mirando si hay actas anuladas a mano")
+                )
+                filas = _con_las_anuladas(source, filas, self._lector_de_anuladas, self._control)
             filas = _con_el_numero_de_la_serie(filas)
         if reparto.previas and filas[0].tipo != TIPO_DE_GRADO and filas[0].tipo != ROTULO_DE_CEREMONIA:
             filas[0] = _con_las_previas(filas[0], lecturas[0], reparto.previas)
@@ -2403,14 +2541,22 @@ class InventariarActa:
             self._releer_con(lector, source, pendientes)
 
     def _releer_con(self, lector: OcrEngine, source: PageSource, pendientes: list[_Lectura]) -> None:
-        """Una pasada de relectura de la hoja entera, en paralelo y por lotes."""
+        """Una pasada de relectura de la hoja entera, en paralelo y por lotes.
+
+        Se deja de releer si las primeras hojas no llenaron nada
+        (``no_rinde``): en UPD3859702 (exámenes de 1951-1954) el número no
+        está en el papel y la fecha va a mano, y releer sus 401 hojas con la
+        tinta realzada costó 51 minutos sin llenar un dato (2026-12-04).
+        """
         por_llamada = IMAGENES_POR_LLAMADA if hasattr(lector, "read_varias") else 1
+        a_la_vez = hilos_que_esperan_turno(self._workers)
         hechas = 0
-        with hilos(self._workers) as lectores:
+        llenadas = 0
+        with hilos(a_la_vez) as lectores:
             vuelo: dict[Future, list[_Lectura]] = {}
 
             def recoger(futuro: Future) -> None:
-                nonlocal hechas
+                nonlocal hechas, llenadas
                 del_lote = vuelo.pop(futuro)
                 for lectura, (leido, error) in zip(
                     del_lote, _resultados_del_lote(futuro, len(del_lote)), strict=True
@@ -2427,6 +2573,7 @@ class InventariarActa:
                         if getattr(antes, campo) is None and getattr(lectura.acta, campo) is not None
                     ]
                     if nuevos:
+                        llenadas += 1
                         verbo = "se leyó" if len(nuevos) == 1 else "se leyeron"
                         lectura.razonado.append(
                             f"{_enumerar(nuevos)} {verbo} en una segunda lectura de la hoja con "
@@ -2441,7 +2588,15 @@ class InventariarActa:
                     )
                 )
 
-            for lote in _lotes(pendientes, self._workers, por_llamada):
+            for lote in _lotes(pendientes, a_la_vez, por_llamada):
+                if self._relector_de_pago is not None and no_rinde(hechas, llenadas):
+                    logger.info(
+                        "la relectura con la tinta realzada no llenó nada en las primeras %d hojas: "
+                        "no se releen las %d restantes",
+                        hechas,
+                        len(pendientes) - hechas,
+                    )
+                    break
                 self._control.check()
                 imagenes: list[bytes] = []
                 suyas: list[_Lectura] = []
@@ -2455,7 +2610,7 @@ class InventariarActa:
                         hechas += 1
                 if imagenes:
                     vuelo[lectores.submit(_leer_lote, lector, imagenes)] = suyas
-                while len(vuelo) > self._workers:
+                while len(vuelo) > a_la_vez:
                     for listo in alguno_listo(vuelo, self._control):
                         recoger(listo)
             for listo in completados(list(vuelo), self._control):
@@ -2942,41 +3097,82 @@ class InventariarActa:
             ]
             if not pendientes:
                 return
-            with hilos(self._workers) as lectores:
-                vuelo: list[tuple[_Lectura, Future]] = []
-                for lectura in pendientes:
-                    self._control.check()
-                    pagina = lectura.tramo.desde + (lectura.acta.pagina or 1) - 1
-                    try:
-                        imagen, leer = (
-                            self._imagen_para_la_ia(source, lectura, pagina, motor)
-                            if motor is self._relector_de_pago
-                            else (source.render(pagina, None, DPI_DE_LECTURA), motor.read)
-                        )
-                    except Exception:  # noqa: BLE001 - se queda con lo que tenía
-                        logger.warning("no se pudo rasterizar la página %s", pagina, exc_info=True)
-                        continue
-                    vuelo.append((lectura, lectores.submit(leer, imagen)))
-                for hechas, (lectura, futuro) in enumerate(vuelo, start=1):
-                    aguardar(futuro, self._control)
-                    try:
-                        texto = futuro.result().text
-                    except Exception:  # noqa: BLE001 - se queda con lo que tenía
-                        logger.warning("no se pudo releer un acta", exc_info=True)
-                        continue
-                    peso = PESO_DE_LA_IA if motor is self._relector_de_pago else PESO_DE_UNA_LECTURA
-                    if motor is self._relector_de_pago:
-                        lectura.texto_de_la_ia = texto
-                    lectura.textos.append((texto, peso))
-                    lectura.acta = completar(lectura.acta, texto)
-                    self._report(
-                        ProgressEvent(
-                            stage=Stage.VERIFYING,
-                            done=hechas,
-                            total=len(vuelo),
-                            detail=f"releyendo {len(vuelo)} acta(s) a las que les faltaba algo",
-                        )
+            self._releer_con_el_motor(source, motor, pendientes, completar)
+
+    def _releer_con_el_motor(
+        self,
+        source: PageSource,
+        motor: OcrEngine,
+        pendientes: list[_Lectura],
+        completar: Callable[[ActaDeConsejo, str], ActaDeConsejo],
+    ) -> None:
+        """Una pasada de ``_releer_lo_que_falta``: varias hojas en vuelo, nunca todas a la vez.
+
+        Las lecturas esperan su turno de Tesseract o de la IA, así que van
+        ``hilos_que_esperan_turno`` a la vez, y sólo el doble rasterizadas:
+        antes se rasterizaban todas las hojas del libro antes de leer la
+        primera. La de Tesseract se deja si no rinde (``no_rinde``).
+        """
+        de_pago = motor is self._relector_de_pago
+        a_la_vez = hilos_que_esperan_turno(self._workers)
+        hechas = 0
+        llenadas = 0
+
+        def recoger(lectura: _Lectura, futuro: Future) -> None:
+            nonlocal hechas, llenadas
+            aguardar(futuro, self._control)
+            hechas += 1
+            try:
+                texto = futuro.result().text
+            except Exception:  # noqa: BLE001 - se queda con lo que tenía
+                logger.warning("no se pudo releer un acta", exc_info=True)
+                return
+            antes = lectura.acta
+            if de_pago:
+                lectura.texto_de_la_ia = texto
+            lectura.textos.append((texto, PESO_DE_LA_IA if de_pago else PESO_DE_UNA_LECTURA))
+            lectura.acta = completar(antes, texto)
+            if any(
+                getattr(antes, campo) is None and getattr(lectura.acta, campo) is not None
+                for campo, _ in _CAMPOS_DEL_ACTA
+            ):
+                llenadas += 1
+            self._report(
+                ProgressEvent(
+                    stage=Stage.VERIFYING,
+                    done=hechas,
+                    total=len(pendientes),
+                    detail=f"releyendo {len(pendientes)} acta(s) a las que les faltaba algo",
+                )
+            )
+
+        with hilos(a_la_vez) as lectores:
+            vuelo: deque[tuple[_Lectura, Future]] = deque()
+            for lectura in pendientes:
+                if not de_pago and self._relector_de_pago is not None and no_rinde(hechas, llenadas):
+                    logger.info(
+                        "la relectura con Tesseract no llenó nada en las primeras %d hojas: no se releen "
+                        "las %d restantes; la IA las lee todas",
+                        hechas,
+                        len(pendientes) - hechas,
                     )
+                    break
+                self._control.check()
+                pagina = lectura.tramo.desde + (lectura.acta.pagina or 1) - 1
+                try:
+                    imagen, leer = (
+                        self._imagen_para_la_ia(source, lectura, pagina, motor)
+                        if de_pago
+                        else (source.render(pagina, None, DPI_DE_LECTURA), motor.read)
+                    )
+                except Exception:  # noqa: BLE001 - se queda con lo que tenía
+                    logger.warning("no se pudo rasterizar la página %s", pagina, exc_info=True)
+                    continue
+                vuelo.append((lectura, lectores.submit(leer, imagen)))
+                while len(vuelo) > 2 * a_la_vez:
+                    recoger(*vuelo.popleft())
+            while vuelo:
+                recoger(*vuelo.popleft())
 
     def _verificar_con_la_ia(self, source: PageSource, lecturas: list[_Lectura]) -> None:
         """Con «OCR + IA», la IA lee toda hoja que da una fila, y cada dato se cruza con el OCR.
@@ -2997,8 +3193,33 @@ class InventariarActa:
         # 1981-1983: «ESPERAN^ VIAM» por ESPERANZA VIANA).
         propias = [lectura for lectura in lecturas if not lectura.tramo.ceremonia]
         pendientes = [lectura for lectura in propias if lectura.texto_de_la_ia is None]
-        with hilos(self._workers) as lectores:
-            vuelo: list[tuple[_Lectura, Future]] = []
+        # Cada hoja espera a la IA, no a la CPU: varias en vuelo, con el tope
+        # global de turnos de la IA, y sólo el doble rasterizadas (2026-12-04).
+        a_la_vez = hilos_que_esperan_turno(self._workers)
+        hechas = 0
+
+        def recoger(lectura: _Lectura, futuro: Future) -> None:
+            nonlocal hechas
+            aguardar(futuro, self._control)
+            hechas += 1
+            try:
+                lectura.texto_de_la_ia = futuro.result().text or ""
+            except Exception:  # noqa: BLE001 - se queda con lo del OCR
+                logger.warning("la IA no pudo leer un acta", exc_info=True)
+                return
+            if lectura.acta.rotulo == ROTULO_DE_GRADO:
+                lectura.textos.append((lectura.texto_de_la_ia, PESO_DE_LA_IA))
+            self._report(
+                ProgressEvent(
+                    stage=Stage.VERIFYING,
+                    done=hechas,
+                    total=len(pendientes),
+                    detail=f"comprobando con la IA {len(pendientes)} acta(s)",
+                )
+            )
+
+        with hilos(a_la_vez) as lectores:
+            vuelo: deque[tuple[_Lectura, Future]] = deque()
             for lectura in pendientes:
                 self._control.check()
                 pagina = lectura.tramo.desde + (lectura.acta.pagina or 1) - 1
@@ -3008,23 +3229,10 @@ class InventariarActa:
                     logger.warning("no se pudo rasterizar la página %s", pagina, exc_info=True)
                     continue
                 vuelo.append((lectura, lectores.submit(leer, imagen)))
-            for hechas, (lectura, futuro) in enumerate(vuelo, start=1):
-                aguardar(futuro, self._control)
-                try:
-                    lectura.texto_de_la_ia = futuro.result().text or ""
-                except Exception:  # noqa: BLE001 - se queda con lo del OCR
-                    logger.warning("la IA no pudo leer un acta", exc_info=True)
-                    continue
-                if lectura.acta.rotulo == ROTULO_DE_GRADO:
-                    lectura.textos.append((lectura.texto_de_la_ia, PESO_DE_LA_IA))
-                self._report(
-                    ProgressEvent(
-                        stage=Stage.VERIFYING,
-                        done=hechas,
-                        total=len(vuelo),
-                        detail=f"comprobando con la IA {len(vuelo)} acta(s)",
-                    )
-                )
+                while len(vuelo) > 2 * a_la_vez:
+                    recoger(*vuelo.popleft())
+            while vuelo:
+                recoger(*vuelo.popleft())
         self._leer_los_datos_con_la_ia(propias)
         for lectura in propias:
             # El acta colectiva no se cruza campo a campo: su nombre y su cédula
@@ -3489,6 +3697,15 @@ class InventariarActa:
             personas, conocidas=conocidas, padron=padron, juez=self._juez_del_nombre, control=self._control,
             avance=avance,
         )
+        # El nombre de pila se juzga con los nombres de siempre y los del padrón
+        # de la Universidad, no con los del propio libro: ahí entra lo que el
+        # bot leyó de cada acta, y «<LEIDO>» se daba por conocido a sí mismo
+        # (UPD3859683 hoja 228, 2026-12-04).
+        de_pila_conocidos = nombres_conocidos() | IndiceDelPadron(list(getattr(self._padron, "personas", []) or [])).palabras
+        segunda = self._el_mismo_alumno_en_el_libro(
+            personas, revisados, conocidas, avance, lecturas, de_pila_conocidos=de_pila_conocidos
+        )
+        revisados.update(segunda)
         for de_quien, revisado in revisados.items():
             if isinstance(de_quien, tuple):
                 self._con_el_graduado_revisado(lecturas[de_quien[0]], de_quien[1], revisado)
@@ -3497,11 +3714,26 @@ class InventariarActa:
             indice = de_quien
             lectura = lecturas[indice]
             acta = lectura.acta
-            if revisado.nombre and revisado.nombre != acta.nombre:
-                lectura.razonado.append(
-                    f"el nombre: la IA, mirando la hoja, leyó «{revisado.nombre}»; se había leído «{acta.nombre}»"
+            if revisado.nombre and revisado.nombre != acta.nombre and _la_correccion_deja_un_nombre(
+                revisado.nombre, acta, conocidas
+            ):
+                # Lo que puso la segunda vuelta dice de dónde salió: el libro
+                # no es la IA mirando la hoja.
+                de_donde = (
+                    revisado.motivo
+                    if de_quien in segunda and revisado.motivo
+                    else f"la IA, mirando la hoja, leyó «{revisado.nombre}»"
                 )
+                lectura.razonado.append(f"el nombre: {de_donde}; se había leído «{acta.nombre}»")
                 lectura.acta = replace(acta, nombre=revisado.nombre)
+            elif revisado.nombre and revisado.nombre != acta.nombre:
+                # «VICTOR GUENERO R» por «VICTOR GUERRERO», que leyeron el OCR y
+                # la frase del acta: limpio queda «VICTOR», que no es un nombre,
+                # y el PDF salía genérico (UPD3859689 hoja 10, 2026-12-03).
+                lectura.razonado.append(
+                    f"el nombre: la IA, mirando la hoja, leyó «{revisado.nombre}», que no queda como nombre; "
+                    f"se dejó «{acta.nombre}»: revíselo en el papel"
+                )
             if revisado.estado == A_REVISION:
                 lectura.nombre_dudoso = True
             elif revisado.por_la_ia:
@@ -3515,6 +3747,154 @@ class InventariarActa:
                 lectura.nombre_mirado = revisado.por_la_ia
             self._nombres_revisados[indice + 1] = revisado
             self._con_lo_leido_en_el_renglon_del_formato(source, lectura, revisado)
+
+    def _el_mismo_alumno_en_el_libro(
+        self, personas, revisados, conocidas, avance, lecturas=(), *, de_pila_conocidos=None
+    ) -> dict:
+        """El nombre que quedó en duda con el de pila ilegible, con el mismo alumno de las otras actas del libro.
+
+        El operador, 2026-12-04, con «191_<LEIDO> - SEGUNDO PREPARATORIO»
+        (UPD3859683 hoja 228): «la IA coloca mal el nombre; allí se ve decir
+        <NOMBRE>». La cursiva parte el nombre en dos renglones -- como «Ma-/teo
+        J. de la Barrionuevo» -- y las dos lecturas dijeron otro nombre de
+        pila y el apellido con una letra de menos («ISFATEZ … BARRIONEVO»). El
+        padrón del libro sólo da candidatos del mismo estudiante por palabras
+        bien escritas, y aquí no quedaba ninguna: la IA miró sin candidatos y
+        contestó NINGUNO. El mismo alumno, en sus otros preparatorios, quedó
+        confirmado.
+
+        Cuando el libro ya está revisado, lo dudoso cuyo nombre de pila no es un
+        nombre conocido:
+
+        1. **Vuelve a la IA** con los confirmados del libro que traen sus
+           apellidos al lado (``con_sus_apellidos``). Lo que ella lee mirando la
+           hoja manda. Una pregunta más, sólo por nombre dudoso con candidatos.
+        2. **Si el nombre de pila sigue sin leerse**, el libro elige, con la
+           regla del margen mínimo (el operador, 2026-12-01): un ancla fuerte
+           -- los apellidos --, unicidad y el orden del libro. Sólo si **un solo
+           alumno** confirmado trae esos apellidos en actas de esos años
+           (``ANIOS_DE_UN_MISMO_ALUMNO``); con dos, nada. Medido en la hoja 228:
+           el modelo mediano de Mistral, con los candidatos delante, contestó
+           «J DE LA BARRIONEVO»; la «Mi» cursiva no la ve. El PDF lleva ese nombre
+           y la fila **sigue en Revisión** diciendo de dónde salió.
+
+        Lo dudoso es lo que quedó en duda **y** lo que la IA miró sin poder
+        leerlo: la hoja 228 quedó «confirmado» por el voto con la IA contestando
+        «NINGUNO» (una negativa no cuenta como mirada), y la duda se la ponía
+        después la fila. Eso tampoco es referencia del libro para nadie. El
+        nombre de pila se juzga con ``de_pila_conocidos`` -- los nombres de
+        siempre y el padrón de la Universidad --, no con lo que el bot leyó en
+        el propio libro, donde «<LEIDO>» se daba por conocido a sí mismo.
+        """
+        from ..domain.historia_medicina import mismo_estudiante
+        from ..domain.padron import IndiceDelPadron, Persona, nombre_de_persona
+        from ..domain.revision_de_nombres import es_una_negativa
+        from .revisor_de_nombres import (
+            A_REVISION,
+            CONFIRMADO,
+            SIN_DATO,
+            revisar_los_nombres,
+        )
+
+        def mirada_sin_leer(revisado) -> bool:
+            # La IA miró y no lo leyó. Su negativa («NINGUNO») no cuenta como
+            # mirada -- ``preguntado_a_la_ia`` queda en falso --, pero queda
+            # dicha en ``de_la_ia``.
+            dijo_que_no = revisado.de_la_ia is not None and es_una_negativa(revisado.de_la_ia)
+            return not revisado.por_la_ia and (revisado.preguntado_a_la_ia or dijo_que_no)
+
+        documentos: dict[str, object] = {}
+        confirmadas = []
+        for de_quien, revisado in revisados.items():
+            referencia = revisado.por_la_ia or (revisado.estado == CONFIRMADO and not mirada_sin_leer(revisado))
+            if referencia and (nombre := nombre_de_persona(revisado.nombre)):
+                documentos[en_el_libro(de_quien)] = de_quien
+                confirmadas.append(Persona(nombre, None, DE_UN_ACTA_DEL_LIBRO, en_el_libro(de_quien)))
+        del_libro = IndiceDelPadron(confirmadas)
+        if not len(del_libro):
+            return {}
+        conocidos = conocidas if de_pila_conocidos is None else de_pila_conocidos
+
+        def ilegible(nombre: str | None) -> bool:
+            de_pila = next(iter(palabras_de(nombre)), None)
+            # El nombre de pila que se leyó como un nombre: quien trae esos
+            # apellidos es otro alumno, no el de esta hoja.
+            return de_pila is not None and de_pila not in conocidos
+
+        def en_duda(revisado) -> bool:
+            return revisado.estado == A_REVISION or (revisado.estado != SIN_DATO and mirada_sin_leer(revisado))
+
+        dudosas = [
+            persona
+            for persona in personas
+            if not isinstance(persona.clave, tuple)
+            and (revisado := revisados.get(persona.clave)) is not None
+            and en_duda(revisado)
+            and ilegible(revisado.nombre)
+            and del_libro.con_sus_apellidos(revisado.nombre)
+        ]
+        if not dudosas:
+            return {}
+        mirados = {}
+        if self._juez_del_nombre is not None:
+            segunda = revisar_los_nombres(
+                dudosas, conocidas=conocidas, padron=del_libro, juez=self._juez_del_nombre, control=self._control,
+                avance=avance, por_los_apellidos=True,
+            )
+            for de_quien, revisado in segunda.items():
+                # Sólo si leyó un nombre de pila, que es lo que se le preguntó:
+                # con los candidatos delante contestó «J DE LA BARRIONEVO», una
+                # inicial y los apellidos.
+                de_pila = next(iter(palabras_de(revisado.nombre)), "")
+                if revisado.por_la_ia and len(de_pila) >= LETRAS_DE_UN_NOMBRE_DE_PILA:
+                    candidatos = " / ".join(f"«{candidato}»" for candidato in revisado.candidatos)
+                    mirados[de_quien] = replace(
+                        revisado,
+                        motivo=f"el mismo alumno en otra acta del libro ({candidatos}): la IA, mirando la hoja, "
+                        f"leyó «{revisado.de_la_ia}»",
+                    )
+
+        def anio(de_quien: object) -> int | None:
+            indice = de_quien[0] if isinstance(de_quien, tuple) else de_quien
+            if not isinstance(indice, int) or not 0 <= indice < len(lecturas):
+                return None
+            fecha = getattr(lecturas[indice].acta, "fecha", None)
+            return getattr(fecha, "year", None)
+
+        for persona in dudosas:
+            # Lo que la IA ya leyó mirando la hoja no lo pisa el libro.
+            if persona.clave in mirados:
+                continue
+            actual = revisados[persona.clave]
+            suyo = anio(persona.clave)
+            if suyo is None or not ilegible(actual.nombre):
+                continue
+            # Una persona por estudiante (``con_sus_apellidos``), y de ellas las
+            # que tienen alguna acta del libro en esos años.
+            cerca = [
+                candidata
+                for candidata in del_libro.con_sus_apellidos(actual.nombre, len(del_libro))
+                if any(
+                    otra.nombre == candidata.nombre or mismo_estudiante(otra.nombre, candidata.nombre)
+                    for otra in confirmadas
+                    if (otro := anio(documentos[otra.documento])) is not None
+                    and abs(otro - suyo) <= ANIOS_DE_UN_MISMO_ALUMNO
+                )
+            ]
+            if len(cerca) != 1:
+                continue
+            elegido = cerca[0].nombre
+            mirados[persona.clave] = replace(
+                actual,
+                estado=A_REVISION,
+                nombre=elegido,
+                candidatos=tuple(candidata.nombre for candidata in del_libro.con_sus_apellidos(actual.nombre)),
+                motivo=(
+                    f"el nombre de pila no se lee («{actual.nombre}»); el libro tiene un solo alumno con esos "
+                    f"apellidos en esos años, «{elegido}», en sus otras actas: revíselo en el papel"
+                ),
+            )
+        return mirados
 
     def _con_lo_leido_en_el_renglon_del_formato(self, source: PageSource, lectura: _Lectura, revisado) -> None:
         """En el formato que dice dónde va el nombre, lo que la IA leyó en ese renglón manda.
@@ -3651,14 +4031,16 @@ class InventariarActa:
             lectura.lecturas_del_manuscrito = tuple(dict.fromkeys((*lectura.lecturas_del_manuscrito, junto, elegido)))
 
     def _el_nombre_obligatorio(self, source: PageSource, lecturas: list[_Lectura]) -> None:
-        """El acta de un solo alumno lleva su nombre: si ninguna lectura lo trajo, se busca a propósito.
+        """El acta de grado lleva su nombre: si ninguna lectura lo trajo, se busca a propósito.
 
         El operador, 2026-12-01: «que el bot sepa cuándo un documento está
         dedicado a un solo estudiante y cuándo no… y cuando sepa que está el
-        nombre, que se obligue». El acta lo es si su hoja lo nombra en singular
-        («del Alumno», «al estudiante», «el postulante») y no trae una lista
-        (``habla_de_un_solo_alumno``); la ceremonia, el acta colectiva y la
-        constancia no.
+        nombre, que se obligue». Y el 2026-12-03: «no necesito nombres
+        genéricos». Toda acta de grado o de examen que no sea de varios se
+        busca: la que nombra a su alumno en singular («del Alumno», «al
+        estudiante», ``habla_de_un_solo_alumno``) y también la que no se
+        reconoce como tal, que sin nombre saldría con un PDF genérico. La
+        ceremonia, el acta colectiva y la constancia no.
 
         * Con la IA, ella mira el renglón del nombre -- el que marca el rótulo
           impreso del formato, o la franja -- y lo lee.
@@ -3685,7 +4067,9 @@ class InventariarActa:
             and not lectura.acta.constancia
             and not lectura.varios_alumnos
             and not es_nombre_con_iniciales(lectura.acta.nombre)
-            and _es_de_un_solo_alumno(lectura)
+            # También la que no se reconoce como de un solo alumno: sin nombre,
+            # su PDF sería genérico (el operador, 2026-12-03: «no necesito
+            # nombres genéricos»).
         ]
         for lectura in sin_nombre:
             self._control.check()
@@ -3699,11 +4083,12 @@ class InventariarActa:
             de_la_frase = nombre_de_la_frase_del_acta(
                 [texto for texto, _peso in lectura.textos] + [self._textos_de_la_ia.get(lectura.tramo.desde, "")]
             )
+            de_quien = "acta de un solo alumno" if _es_de_un_solo_alumno(lectura) else "acta de grado"
             if de_la_frase:
                 lectura.acta = replace(acta, nombre=de_la_frase)
                 lectura.nombre_obligatorio = de_la_frase
                 lectura.razonado.append(
-                    f"acta de un solo alumno: el nombre «{de_la_frase}» se tomó de la frase del acta («del alumno …»); "
+                    f"{de_quien}: el nombre «{de_la_frase}» se tomó de la frase del acta («del alumno …»); "
                     "revíselo en el papel"
                 )
                 lectura.revision_del_nombre = {
@@ -3711,7 +4096,7 @@ class InventariarActa:
                     "pagina_de_la_ficha": pagina,
                     "leido": acta.nombre or "",
                     "lecturas": [de_la_frase],
-                    "motivo": "acta de un solo alumno: el nombre se tomó de la frase del acta",
+                    "motivo": f"{de_quien}: el nombre se tomó de la frase del acta",
                 }
                 continue
             if self._juez_del_nombre is not None:
@@ -3742,13 +4127,12 @@ class InventariarActa:
                 lectura.acta = replace(acta, nombre=nombre)
                 lectura.nombre_obligatorio = nombre
                 lectura.razonado.append(
-                    "acta de un solo alumno sin nombre leído: el nombre lo dio la IA, mirando el renglón del alumno; "
-                    "revíselo en el papel"
+                    f"{de_quien} sin nombre leído: el nombre lo dio la IA, mirando el renglón del alumno; revíselo en el papel"
                 )
-                detalle["motivo"] = "acta de un solo alumno sin nombre leído: el nombre lo dio la IA, mirando el renglón del alumno"
+                detalle["motivo"] = f"{de_quien} sin nombre leído: el nombre lo dio la IA, mirando el renglón del alumno"
             else:
-                lectura.razonado.append("acta de un solo alumno: no se encontró su nombre en el papel; revíselo y escríbalo")
-                detalle["motivo"] = "acta de un solo alumno: no se encontró su nombre en el papel"
+                lectura.razonado.append(f"{de_quien}: no se encontró su nombre en el papel; revíselo y escríbalo")
+                detalle["motivo"] = f"{de_quien}: no se encontró su nombre en el papel"
             lectura.revision_del_nombre = detalle
 
     @staticmethod
@@ -3917,9 +4301,35 @@ class InventariarActa:
         if lector is None:
             return {}
         leidas: dict[int, str] = {}
-        with hilos(self._workers) as lectores:
-            vuelo: list[tuple[int, Future]] = []
-            for numero in solo if solo is not None else range(1, total + 1):
+        paginas = list(solo if solo is not None else range(1, total + 1))
+        # Cada hoja espera a Mistral (OCR, paleógrafo y conciliador), no a la
+        # CPU: varias a la vez, con el tope global de turnos de la IA, y sólo el
+        # doble rasterizadas -- a 300 ppp el libro entero en memoria eran
+        # cientos de megas --. UPD3859714 leía de a una, 16 s por hoja, porque el
+        # reparto le dio un hilo al empezar (2026-12-04).
+        a_la_vez = hilos_que_esperan_turno(self._workers)
+        hechas = 0
+
+        def recoger(numero: int, futuro: Future) -> None:
+            nonlocal hechas
+            aguardar(futuro, self._control)
+            hechas += 1
+            try:
+                leidas[numero] = futuro.result().text or ""
+            except Exception:  # noqa: BLE001 - esa página se queda como estaba
+                logger.warning("la IA no pudo leer la página %s", numero, exc_info=True)
+            self._report(
+                ProgressEvent(
+                    stage=Stage.VERIFYING,
+                    done=hechas,
+                    total=len(paginas),
+                    detail=f"leyendo con la IA el libro manuscrito ({len(paginas)} páginas)",
+                )
+            )
+
+        with hilos(a_la_vez) as lectores:
+            vuelo: deque[tuple[int, Future]] = deque()
+            for numero in paginas:
                 self._control.check()
                 try:
                     imagen = source.render(numero, None, DPI_DEL_MANUSCRITO)
@@ -3927,20 +4337,10 @@ class InventariarActa:
                     logger.warning("no se pudo rasterizar la página %s", numero, exc_info=True)
                     continue
                 vuelo.append((numero, lectores.submit(self._leer_la_hoja, lector, imagen, numero)))
-            for hechas, (numero, futuro) in enumerate(vuelo, start=1):
-                aguardar(futuro, self._control)
-                try:
-                    leidas[numero] = futuro.result().text or ""
-                except Exception:  # noqa: BLE001 - esa página se queda como estaba
-                    logger.warning("la IA no pudo leer la página %s", numero, exc_info=True)
-                self._report(
-                    ProgressEvent(
-                        stage=Stage.VERIFYING,
-                        done=hechas,
-                        total=len(vuelo),
-                        detail=f"leyendo con la IA el libro manuscrito ({len(vuelo)} páginas)",
-                    )
-                )
+                while len(vuelo) > 2 * a_la_vez:
+                    recoger(*vuelo.popleft())
+            while vuelo:
+                recoger(*vuelo.popleft())
         self._releer_los_bucles(source, leidas)
         return leidas
 
@@ -4742,6 +5142,15 @@ def _palabras_del_libro(
 #: impresa de su ceremonia, o un acta del mismo libro que la nombra.
 DE_LA_LISTA_DEL_LIBRO = "lista del mismo libro"
 DE_UN_ACTA_DEL_LIBRO = "acta del mismo libro"
+#: Cuántos años puede haber entre dos actas del mismo alumno en un libro de
+#: exámenes: los cinco preparatorios y el examen final se dan en unos tres años
+#: (UPD3859683, 1923-1925). Otro alumno con sus apellidos años antes o después
+#: no cuenta para elegir (2026-12-04).
+ANIOS_DE_UN_MISMO_ALUMNO = 4
+#: Cuántas letras ha de tener la primera palabra de la respuesta de la IA para
+#: ser un nombre de pila y no una inicial: «J DE LA BARRIONEVO» no lo lee
+#: (UPD3859683 hoja 228, 2026-12-04).
+LETRAS_DE_UN_NOMBRE_DE_PILA = 3
 
 
 def en_el_libro(clave: object) -> str:
@@ -5136,16 +5545,27 @@ def _las_de_varios_alumnos(lecturas: list[_Lectura]) -> None:
         if not alumnos:
             if not any(habla_de_varios_alumnos(texto) for texto, _peso in lectura.textos):
                 continue
+            if textos and habla_de_un_solo_alumno(textos[0]):
+                # La mejor lectura -- la de la IA -- dice «del Alumno»: lo que
+                # leyó otra, sucia, no la hace de varios sin nombrarlos
+                # (UPD3859702 pág. 367, 2026-12-03).
+                continue
             if any(_nombra_a_uno_en_su_ceremonia(texto) for texto, _peso in lectura.textos):
                 # La de la ceremonia colectiva que nombra a uno es de uno: lleva su nombre.
+                continue
+            if de_la_nota := next((uno for texto in textos if len(uno := alumnos_de_la_nota_final(texto)) == 1), None):
+                # «…la nota final de Grado de los alumnos que finalizaron…» con
+                # un solo renglón de nota, «"<NOMBRE>--Tres setenta y tres
+                # (3.73)"»: el formulario habla en plural, el acta es de uno
+                # (UPD3859700 hoja 122; el operador, 2026-12-03: «esta está
+                # dedicada a un solo estudiante»). Lleva su nombre.
+                if not lectura.acta.nombre or not es_nombre_de_persona(lectura.acta.nombre):
+                    lectura.acta = replace(lectura.acta, nombre=de_la_nota[0])
                 continue
             # «El examen supletorio de los alumnos de Biología»: de varios, sin
             # nombrarlos (UPD3859689 págs. 15 y 17, 2026-12-02).
             alumnos = [SIN_NOMBRARLOS]
         lectura.varios_alumnos = tuple(alumnos)
-        # El tipo que imprime su título: «ACTA DE GRADO ESPECIAL - primer alumno»
-        # (el operador, 2026-12-03).
-        lectura.tipo_del_papel = next((tipo for texto in textos if (tipo := tipo_impreso(texto))), None)
         lectura.acta = replace(lectura.acta, nombre=None)
         lectura.nombre_dudoso = False
         lectura.razonado = [r for r in lectura.razonado if not r.startswith("nombre dudoso")]
@@ -5680,6 +6100,52 @@ def _nombre_de_la_ia(lectura: _Lectura, conocidas: set[str]) -> None:
         )
 
 
+def _con_las_anuladas(
+    source: PageSource, filas: list[FilaDeActa], lector: LectorDeAnuladas, control: RunControl
+) -> list[FilaDeActa]:
+    """Las filas del libro con las actas anuladas a mano marcadas: se mira entera la primera hoja de las sospechosas.
+
+    UPD3859712, Consejo Directivo de Medicina, 1961: las hojas 74-77 (Acta 7)
+    y 78-81 (Acta 8) van tachadas con una X y «Anulada» en diagonal, y las
+    82-90 las reescriben en limpio. Sólo se miran las sesiones que repiten
+    número en su serie y la anterior a cada una (``sospechosas_de_anuladas``),
+    con la IA y una hoja por consulta. Lo que no se pudo mirar se queda como
+    estaba.
+    """
+    numeros = [fila.numero for fila in filas]
+    anios = [fecha.year if (fecha := _fecha_de_la_fila(fila.fecha)) else None for fila in filas]
+    sospechosas = sospechosas_de_anuladas(numeros, anios)
+    if not sospechosas:
+        return filas
+    hechas = list(filas)
+    with hilos(LECTURAS_A_LA_VEZ) as proveedor:
+        vuelo: list[tuple[int, Future]] = []
+        for indice in sospechosas:
+            control.check()
+            pagina = filas[indice].pagina_inicial
+            imagen = lector.armar_la_hoja(source, pagina)
+            if imagen:
+                vuelo.append((indice, proveedor.submit(lector.esta_anulada, imagen, pagina)))
+        for indice, futuro in vuelo:
+            aguardar(futuro, control)
+            try:
+                anulada = futuro.result()
+            except Exception:  # noqa: BLE001 - la hoja se queda sin mirar
+                logger.warning("no se pudo ver si la página %s está anulada", filas[indice].pagina_inicial, exc_info=True)
+                continue
+            if anulada is not True:
+                continue
+            fila = filas[indice]
+            nota = (
+                f"acta anulada: la hoja {fila.pagina_inicial} va tachada a mano con «Anulada» encima "
+                "(lo vio la IA); revísela en el papel"
+            )
+            hechas[indice] = replace(
+                fila, anulada=True, observaciones="; ".join(p for p in (nota, fila.observaciones) if p)
+            )
+    return hechas
+
+
 def _con_el_numero_de_la_serie(filas: list[FilaDeActa]) -> list[FilaDeActa]:
     """Las filas de un libro con el número truncado deducido de sus vecinas, ya en el trabajo.
 
@@ -5687,19 +6153,37 @@ def _con_el_numero_de_la_serie(filas: list[FilaDeActa]) -> list[FilaDeActa]:
     el PDF dividido ya se había escrito «04_ACTA-EXTRAORDINARIA-NO-01…»
     (UPD3859789, 2026-10-31). Ahora se hace antes de nombrar las sesiones.
     """
+    # La anulada no cuenta en la serie: repite el número de su copia en limpio.
+    vivas = [fila for fila in filas if not fila.anulada]
     datos = [
         {"archivo": "", "numero": fila.numero, "fecha": fila.fecha, "observaciones": fila.observaciones}
-        for fila in filas
+        for fila in vivas
     ]
+    _anio_por_las_vecinas(datos)
     _numero_por_la_serie(datos)
+    _numero_por_la_serie_del_anio(datos)
+    corregidas = {id(fila): dato for fila, dato in zip(vivas, datos, strict=True)}
     hechas = []
-    for fila, dato in zip(filas, datos, strict=True):
+    for fila in filas:
+        dato = corregidas.get(id(fila))
+        if dato is None:
+            hechas.append(fila)
+            continue
+        if dato["fecha"] != fila.fecha:
+            fila = replace(fila, fecha=str(dato["fecha"]), observaciones=str(dato["observaciones"]))
         numero = str(dato["numero"])
         if numero != fila.numero and fila.numero:
             fila = replace(
                 fila,
                 numero=numero,
                 acta=re.sub(rf"No\. {re.escape(fila.numero)}\b", f"No. {numero}", fila.acta),
+                observaciones=str(dato["observaciones"]),
+            )
+        elif numero != fila.numero:
+            fila = replace(
+                fila,
+                numero=numero,
+                acta=f"ACTA No. {numero}" if fila.acta in ("", NO_APLICA) else fila.acta,
                 observaciones=str(dato["observaciones"]),
             )
         hechas.append(fila)
@@ -6021,15 +6505,19 @@ def _fila_de_grado(
             lecturas=lectura.lecturas_del_manuscrito,
             mirado=lectura.nombre_mirado,
         )
-        de_un_solo_alumno = es_nombre_de_persona(nombre) and _es_de_un_solo_alumno(lectura)
-        if not seguro and de_un_solo_alumno:
-            # El acta de un solo alumno lleva su nombre en el PDF, siempre (el
+        if not seguro and es_nombre_de_persona(nombre):
+            # El acta lleva el nombre de su alumno en el PDF, siempre (el
             # operador, 2026-12-01: «cuando esté dedicado a un solo estudiante,
             # asegúrate de que el nombre del PDF lleve el nombre del
-            # estudiante»). Lo que no está confirmado va a la Revisión de
-            # nombres, donde una persona lo corrige, y el PDF con él.
+            # estudiante»; y 2026-12-03, ante «ACTA DE GRADO - DOCTOR EN
+            # MEDICINA Y CIRUGIA - 25-01-1974 - PAGINAS 126-126»: «no necesito
+            # nombres genéricos»). También la que no se reconoció como de un
+            # solo alumno: el número y las páginas no dicen de quién es. Lo que
+            # no está confirmado va a la Revisión de nombres, donde una persona
+            # lo corrige, y el PDF con él.
             seguro = True
-            motivo = f"acta de un solo alumno: el nombre leído «{nombre}» no está confirmado"
+            de_quien = "acta de un solo alumno" if _es_de_un_solo_alumno(lectura) else "acta de grado"
+            motivo = f"{de_quien}: el nombre leído «{nombre}» no está confirmado"
             avisos.append(f"{motivo}; el PDF lo lleva igual: revíselo en el papel")
             lectura.revision_del_nombre = {
                 **(lectura.revision_del_nombre or {"pagina_de_la_ficha": tramo.desde, "leido": nombre, "lecturas": [nombre]}),
@@ -6070,7 +6558,45 @@ def _fila_de_grado(
         nombre=nombre,
         titulo=titulo_limpio(titulo_del_vocabulario(titulo_separado)) or "",
         cedula=acta.cedula or "",
+        acta_colectiva=_rotulo_del_examen_sin_nombrarlos(lectura) or _rotulo_si_se_imprime_colectiva(lectura),
     )
+
+
+def _rotulo_si_se_imprime_colectiva(lectura: _Lectura) -> str:
+    """«ACTA DE GRADO No. 0003» si el papel imprime «ACTA DE GRADO COLECTIVO» aunque gradúe a uno solo; «» si no.
+
+    El operador, 2026-12-03, con el «ACTA DE GRADO COLECTIVO Nº 0003» de
+    UPD3859700 (hoja 119), que gradúa a un solo alumno: «consecutivo - acta de
+    grado colectivo Nº, y el nombre del primer estudiante», nunca «ACTA DE
+    GRADO - DOCTOR EN MEDICINA - 20-12-1974 - PAGINAS 119-119». Con el rótulo,
+    ``nombre_de_la_sesion`` la nombra como al acta de varios. La que imprime
+    «ACTA DE GRADO» a secas y gradúa a uno sigue «NOMBRE - TÍTULO».
+    """
+    if lectura.acta.examen is not None or lectura.acta.rotulo != ROTULO_DE_GRADO or lectura.tramo.ceremonia:
+        return ""
+    textos = [texto for texto, _peso in sorted(lectura.textos, key=lambda par: (-par[1], capa_sucia(par[0])))]
+    if not any(ficha_de_la_hoja(lectura.tramo.desde, texto).titulo == TITULO_COLECTIVO for texto in textos[:2]):
+        return ""
+    return rotulo_del_acta_colectiva(lectura.acta.numero, None)
+
+
+#: El título impreso del acta de grado colectiva, como lo reconoce la ficha de la hoja.
+TITULO_COLECTIVO = f"{ROTULO_DE_GRADO} COLECTIVO"
+
+
+def _rotulo_del_examen_sin_nombrarlos(lectura: _Lectura) -> str:
+    """«EXAMEN SUPLETORIO»: el rótulo del examen de varios alumnos que no los nombra, o «» si no lo es.
+
+    «El examen supletorio de los alumnos de Biología», sin una lista legible
+    (UPD3859689 págs. 17 y 179): su PDF salía «EXAMEN SUPLETORIO - fecha -
+    PAGINAS», como el de un alumno sin nombre. Con el rótulo, ``nombre_de_la_sesion``
+    le da el bloque del examen de varios, «EXAMEN SUPLETORIO VARIOS ESTUDIANTES
+    - fecha» (el operador, 2026-12-03: «no necesito nombres genéricos»).
+    """
+    if lectura.varios_alumnos != (SIN_NOMBRARLOS,) or lectura.acta.examen is None:
+        return ""
+    # Sin el tipo leído, el del libro (``tipo_del_documento_de_varios``).
+    return especialidad_del_examen(lectura.acta.titulo) or "EXAMEN"
 
 
 def _lectura_del_libro_colectivo(tramo: TramoDeActa, parte: ActaDelLibro, foliadas: Sequence[int]) -> _Lectura:
@@ -6272,6 +6798,13 @@ def _filas_de_la_colectiva(
     trae_cedulas = any(g.cedula for g in lectura.graduados)
     filas: list[FilaDeActa] = []
     primero = ""
+    # El segundo graduado también nombra el PDF del acta: los dos primeros
+    # (el operador, 2026-12-03, «límite siempre 2 estudiantes»).
+    segundo = (
+        _nombre_de_la_lista(graduados[1].nombre, _titulo_del_graduado(graduados[1].titulo, acta.titulo), conocidas)[0]
+        if len(lectura.graduados) >= 2
+        else ""
+    )
     for puesto, (graduado_, numero) in enumerate(zip(graduados, numeros, strict=True)):
         nombre, titulo_separado = _nombre_de_la_lista(
             graduado_.nombre, _titulo_del_graduado(graduado_.titulo, acta.titulo), conocidas
@@ -6314,8 +6847,8 @@ def _filas_de_la_colectiva(
                 cedula=graduado_.cedula or "",
                 acta_colectiva=rotulo,
                 folios_en=primero if puesto else "",
+                segundo_alumno=segundo,
                 revision_del_nombre=lectura.revision_de_los_graduados.get(graduado_.orden),
-                tipo_del_papel=lectura.tipo_del_papel or "",
             )
         )
     return filas
@@ -6595,6 +7128,57 @@ def _numero_por_la_serie(filas: list[dict[str, object]]) -> None:
                 f"va entre la {leidos[0]} y la {leidos[2]}"
             )
             fila["observaciones"] = "; ".join(parte for parte in (nota, str(fila.get("observaciones") or "")) if parte)
+
+
+def _anio_por_las_vecinas(filas: list[dict[str, object]]) -> None:
+    """La fecha de una sesión con el año mal leído, corregida por las sesiones vecinas del libro.
+
+    «30-01-1968» entre la 3 del 23-01-1961 y la 5 del 04-02-1961 es el
+    30-01-1961: la mano escribe «Enero 30/61» y el 1 sale 8 (UPD3859712). La
+    regla es la de grado: la fecha tiene que estar lejos de las de sus vecinas
+    (``fechas_fuera_de_lugar``) y el año corregido, a una cifra del leído, caer
+    entre ellas (``corregir_anio``). En el libro manuscrito la fecha la lee la
+    IA y no se descarta: aquí se corrige si se ve claro, y se anota.
+    """
+    fechas = [_fecha_de_la_fila(fila.get("fecha")) for fila in filas]
+    for indice in sorted(fechas_fuera_de_lugar(fechas)):
+        leida = fechas[indice]
+        if leida is None:
+            continue
+        corregida = corregir_anio(leida, vecinas_de(fechas, indice))
+        if corregida is None:
+            continue
+        fechas[indice] = corregida
+        fila = filas[indice]
+        fila["fecha"] = corregida.strftime("%d-%m-%Y")
+        nota = (
+            f"en el papel se leyó {leida.strftime('%d-%m-%Y')}; la fecha se corrigió a "
+            f"{fila['fecha']} por las actas vecinas: revísela en el papel"
+        )
+        fila["observaciones"] = "; ".join(parte for parte in (nota, str(fila.get("observaciones") or "")) if parte)
+
+
+def _numero_por_la_serie_del_anio(filas: list[dict[str, object]]) -> None:
+    """El número de cada sesión de un libro que numera desde 1 cada año, por la serie de su año.
+
+    UPD3859712 (Consejo Directivo de Medicina, 1960-1963, a mano): «Acta # 4»
+    leído «44», «Acta f 6» sin número, la 27 leída «24». La regla es
+    ``numeros_por_series_anuales``: sólo cambia el acta que cabe justa entre
+    dos números de su serie, o la que no se leyó. Se anota lo leído.
+    """
+    leidos = [str(fila.get("numero") or "") for fila in filas]
+    anios = [fecha.year if (fecha := _fecha_de_la_fila(fila.get("fecha"))) else None for fila in filas]
+    ancho = max((len(leido) for leido in leidos if leido.startswith("0") and leido.isdigit()), default=0)
+    for fila, leido, corregido in zip(filas, leidos, numeros_por_series_anuales(leidos, anios), strict=True):
+        if corregido is None:
+            continue
+        fila["numero"] = corregido.zfill(ancho)
+        nota = (
+            f"el número del acta se leyó «{leido}» y es el {fila['numero']} de la serie de su año"
+            if leido
+            else f"el número del acta no se leyó y es el {fila['numero']} de la serie de su año"
+        )
+        fila["observaciones"] = "; ".join(parte for parte in (nota, str(fila.get("observaciones") or "")) if parte)
 
 
 def _deducir_en(filas: list[dict[str, object]]) -> None:

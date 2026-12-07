@@ -33,6 +33,10 @@ from .turnos import turno
 
 logger = logging.getLogger(__name__)
 
+#: Una respuesta que tarda más que esto se anota en el registro, con quién la
+#: pidió: es la medida para ajustar el plazo de cada consulta (2026-12-04).
+SEGUNDOS_DE_UNA_RESPUESTA_LENTA = 30
+
 ENDPOINT = "https://api.mistral.ai/v1/chat/completions"
 
 #: Con qué nombre aparece en el consumo del trabajo, aparte del OCR de pago:
@@ -354,11 +358,18 @@ class MistralResumidor:
             # Mientras la respuesta no vuelve -- de 7 a 60 s una consulta de
             # chat --, el trabajo late: la pantalla decía «parece bloqueado»
             # con la petición en el aire (2026-11-28). Hasta su tiempo límite.
+            inicio = time.monotonic()
             with (
                 latido.en_vuelo(tope=self._config.timeout_seconds, sigue=self._antes_de_pedir),
                 urllib.request.urlopen(request, timeout=self._config.timeout_seconds) as respuesta,
             ):
-                return json.load(respuesta)
+                payload = json.load(respuesta)
+            tardo = time.monotonic() - inicio
+            if tardo > SEGUNDOS_DE_UNA_RESPUESTA_LENTA:
+                logger.info(
+                    "%s contestó en %.0f s (plazo %d s)", self._proveedor, tardo, self._config.timeout_seconds
+                )
+            return payload
 
     def _espera(self, intento: int) -> float:
         esperas = self._config.esperas or (1.0,)

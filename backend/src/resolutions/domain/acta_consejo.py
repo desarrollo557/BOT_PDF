@@ -459,7 +459,43 @@ def encabezados_de_acta(paginas: Sequence[str]) -> list[EncabezadoDeActa]:
             )
         if not any(e.pagina == numero_de_pagina for e in encontrados):
             encontrados.extend(_encabezados_con_su_fecha(plano, mayusculas, numero_de_pagina))
+        if not any(e.pagina == numero_de_pagina for e in encontrados):
+            encontrados.extend(_encabezado_del_anio(mayusculas, numero_de_pagina))
     return encontrados
+
+
+#: El rótulo del año que encabeza la primera sesión de un libro que numera
+#: desde 1 cada enero: «Año de 1.962», solo en su renglón, arriba de la hoja.
+_ROTULO_DEL_ANIO = re.compile(r"^[^\w\n]{0,6}A[ÑN]O\s+DE\s+1\s*[.,]?\s*9\s*\d\s*\d\s*[^\w\n]{0,4}$", re.MULTILINE)
+#: Hasta dónde de la hoja puede ir ese rótulo: tras el folio y la signatura.
+ALTURA_DEL_ROTULO_DEL_ANIO = 120
+
+
+def _encabezado_del_anio(mayusculas: str, pagina: int) -> list[EncabezadoDeActa]:
+    """La primera sesión del año que abre con el rótulo del año en lugar de «Acta Nº 1».
+
+    UPD3859712 (Consejo Directivo de Medicina, 1960-1963): el secretario
+    escribe «Año de 1.961» y debajo «Acta Nº 1 (De Enero 12/61)», y lo mismo
+    en 1963; en 1962, «Año de 1.962» y directamente «En la ciudad de Cartagena
+    a los 9 días del mes de Enero de 1.962 se reunieron…», sin el «Acta Nº 1».
+    Esa hoja abre la sesión 1 del año: con la apertura narrada detrás. Sin
+    ella, el Acta 1 de 1962 iba pegada a la 31 de 1961 (2026-12-03).
+    """
+    rotulo = _ROTULO_DEL_ANIO.search(mayusculas, 0, ALTURA_DEL_ROTULO_DEL_ANIO)
+    if rotulo is None or not _APERTURA_NARRADA.search(
+        mayusculas, rotulo.end(), rotulo.end() + VENTANA_DE_LA_APERTURA_NARRADA
+    ):
+        return []
+    return [
+        EncabezadoDeActa(
+            pagina=pagina,
+            numero="1",
+            sesion=None,
+            fuerte=True,
+            organo=_organo(mayusculas, rotulo.start(), rotulo.end()),
+            fin=rotulo.end(),
+        )
+    ]
 
 
 #: El encabezado manuscrito con su fecha en el renglón de abajo, que es como

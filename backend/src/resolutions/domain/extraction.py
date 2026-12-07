@@ -24,6 +24,26 @@ _SEPARATOR_TOKENS = frozenset(
 #: (UPD3859716, 1945-1946). Sólo cuenta como partícula si detrás va el número:
 #: la lectura se para en la primera palabra que no es ni partícula ni número.
 _PARTICULA_DEL_OCR = re.compile(r"^[N8D2O0]\.?[º°]\.?$")
+#: El mismo «Nº» leído como dos cifras o una letra con su signo detrás --
+#: «Resolución 16° 25», «86º 131», «26º 107», «9: 5», «H° 16», «Rº 138» --, o
+#: pegado a su número: «16:137», «8º.147=:», «17:38.», «16-59» (UPD3859716,
+#: 2026-12-04: cuarenta encabezados así en la caché de lecturas). El «16» se
+#: tomaba por el número: la 059, la 080 y la 140 salían «016», y la 059 con un
+#: año «2059». Sólo justo detrás de «Resolución», sin otra partícula, y con el
+#: número detrás: «Resolución 16º» sola es la 016, y «Nº 151º:» la 151.
+#: Nunca con un cero delante -- «03-», «03:» son un número --, y con guion
+#: sólo la letra o el «16», «26», «86» que deja la mano: «RESOLUCION 12-14» es
+#: la 012 de 2014, no la 014 (revisión del 2026-12-04).
+_PARTICULA_DESFIGURADA = re.compile(r"^(?:(?!0)[A-Z0-9]{1,2}\.?[º°:]|(?:[A-Z]{1,2}|[128]6)\.?[\-–])\.?$")
+_PEGADA_A_SU_NUMERO = re.compile(r"^(?!0)[A-Z0-9]{1,2}\.?[º°:]\.?(\d{1,3}\D{0,3})$")
+_PEGADA_CON_GUION = re.compile(r"^[128]6[-–](\d{2,3})$")
+#: El número de detrás de la partícula, limpio: «25», «137.», «29:-», «9bis».
+#: No «1/2», «1.9.2», «11h» ni el año «1.946»: con ellos la partícula era el
+#: número, y la hoja se quedaba sin candidata oficial y se unía en silencio a
+#: la anterior (revisión del 2026-12-04).
+_NUMERO_LIMPIO = re.compile(r"^\d{1,3}(?:[.:=\-–]*|[\-–]?BIS)$")
+#: Los meses, por sus tres primeras letras: «FEB.», «MARZO», «SET».
+_MESES = frozenset({"ENE", "FEB", "MAR", "ABR", "MAY", "JUN", "JUL", "AGO", "SEP", "SET", "OCT", "NOV", "DIC"})
 #: Lo que la mano o el OCR dejan pegado detrás del número: «N° 150:», «Nº
 #: 173=.», «151º:» (UPD3859716). Con ello, el número no parecía un número.
 _COLA_DEL_NUMERO = re.compile(r"(?<=\d)[º°:=]+\.?$")
@@ -49,7 +69,9 @@ _MIN_DIGITS = 2
 # la Facultad de Ciencias Sociales y Educación, que ocupa los folios 118 a 122
 # del libro 00072-00094 con su encabezado, su CONSIDERANDO y su RESUELVE, se
 # archivaba entera dentro de la resolución de rectoría 00087.
-_OFFICIAL_NUMBER = re.compile(r"^\d{3,6}(?:[-/]\d{4})?$")
+#
+# La BIS («010 BIS», ``con_su_bis``) tiene la forma oficial de su número.
+_OFFICIAL_NUMBER = re.compile(r"^\d{3,6}(?: BIS)?(?:[-/]\d{4})?$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,6 +163,22 @@ def _first_code(segment: str, *, admite_una_cifra: bool = False) -> tuple[Resolu
         ):
             numbered = True
             continue
+        if not numbered:
+            # Antes de la partícula sólo puede haber pasado un calificativo
+            # («INTERNA»): una palabra cualquiera ya habría parado la lectura.
+            if _PARTICULA_DESFIGURADA.match(cleaned) and _numero_detras(tokens[indice + 1 :]):
+                numbered = True
+                continue
+            if not _PARTICULA_PEGADA.match(cleaned) and (
+                pegada := _PEGADA_A_SU_NUMERO.match(cleaned) or _PEGADA_CON_GUION.match(cleaned)
+            ):
+                cleaned, numbered = pegada.group(1), True
+        # La BIS pegada al número, «10BIS», «10-BIS», se quita antes de mirar
+        # las cifras: sus letras pasaban por cifras del OCR (B, I y S) y
+        # «10BIS» se leía 10815.
+        bis = False
+        if pegada := _BIS_PEGADA.match(cleaned):
+            cleaned, bis = pegada.group(1), True
         cleaned = _COLA_DEL_NUMERO.sub("", cleaned)
         cleaned = _cifras_del_ocr(cleaned)
         if admite_una_cifra and numbered and (sola := _UNA_CIFRA.match(cleaned)):
@@ -151,7 +189,15 @@ def _first_code(segment: str, *, admite_una_cifra: bool = False) -> tuple[Resolu
         # "No.00086" glues the token to the number; the prefix is stripped
         # while parsing, so the announcement still counts.
         pegado = bool(_PARTICULA_PEGADA.match(cleaned))
-        cleaned = _con_su_anio(cleaned, tokens[indice + 1 : indice + 3], interna=interna)
+        detras = tokens[indice + 1 :]
+        if not bis and (ocupa := _bis_detras(detras)):
+            # «Resolución Número 10 bis», «10 (BIS)», «10 - BIS»: el año, si lo
+            # lleva, va detrás de la BIS.
+            bis, detras = True, detras[ocupa:]
+        if bis:
+            # «19. bis»: el punto de la mano entre el número y su BIS.
+            cleaned = cleaned.rstrip(".")
+        cleaned = _con_su_anio(cleaned, detras[:2], interna=interna)
         if interna and re.fullmatch(r"(?:19|20)\d{2}", cleaned):
             # «Resolución Interna N“ — 2012»: el número en blanco y el año
             # solo. El año no es el número de nadie.
@@ -161,9 +207,63 @@ def _first_code(segment: str, *, admite_una_cifra: bool = False) -> tuple[Resolu
             if code is None:
                 return None
             announced = numbered or pegado or len(cleaned) > len(code.value)
-            return code, announced
+            return (con_su_bis(code) if bis else code), announced
         return None
     return None
+
+
+def _numero_detras(tokens: list[str]) -> bool:
+    """Si lo siguiente es un número de hasta tres cifras, limpio y que no es el día de una fecha: lo de delante era la partícula.
+
+    «RESOLUCION 45: 12 de marzo de 2003» es la 045: el 12 es el día.
+    """
+    return (
+        bool(tokens)
+        and bool(_NUMERO_LIMPIO.match(tokens[0].strip(",;()[]\"'_*?“”")))
+        and not _es_el_dia(tokens[1:3])
+    )
+
+
+def _es_el_dia(detras: Sequence[str]) -> bool:
+    """Si lo que sigue a un número es «de <mes>»: el número es el día de una fecha."""
+    palabras = [t.strip(".,;:()") for t in detras[:2]]
+    return len(palabras) == 2 and palabras[0] in ("DE", "DEL") and palabras[1][:3] in _MESES
+
+
+#: La BIS de una resolución: otra resolución con el número de la anterior,
+#: expedida detrás de ella -- «Resolución Número 10 bis», «Resolución N 10
+#: (BIS)», «Nº 9 Bis» -- (UPD3859705 y UPD3859716). Se leía como la del número
+#: solo y su PDF se juntaba con el de ella, o la regla del consecutivo la
+#: anexaba a la anterior (2026-12-04). Su código lleva la BIS entre el número y
+#: el año: «010 BIS», «010 BIS-1925», como el del FUID de las actas de grado.
+BIS = "BIS"
+#: Con lo que la mano deja detrás: «Nº 9. Bis=:» (UPD3859705).
+_BIS_SOLA = re.compile(r"^[-–(]?BIS[.,:;=)]*$")
+_BIS_PEGADA = re.compile(r"^(.*\d)[-–(]?BIS[.,:;=)]*$")
+_GUIONES = frozenset({"-", "–", "—"})
+#: El código de una BIS, con su año o sin él: «010 BIS», «010 BIS-1925».
+_CODIGO_BIS = re.compile(r"^(\d{1,6}) BIS(?:-(\d{4}))?$")
+
+
+def _bis_detras(tokens: list[str]) -> int:
+    """Cuántos tokens de ``tokens`` son la BIS del número de delante: 0 si no la lleva."""
+    if tokens and _BIS_SOLA.match(tokens[0].strip(",;()[]\"'_*?“”") or tokens[0]):
+        return 1
+    if len(tokens) > 1 and tokens[0] in _GUIONES and _BIS_SOLA.match(tokens[1]):
+        return 2
+    return 0
+
+
+def con_su_bis(code: ResolutionCode) -> ResolutionCode:
+    """El código de la BIS de ``code``: «010» da «010 BIS», y «030-2010», «030 BIS-2010»."""
+    numero, guion, anio = code.value.partition("-")
+    return ResolutionCode(value=f"{numero} {BIS}{guion}{anio}", raw=f"{code.raw} {BIS}".strip())
+
+
+def numero_de_la_bis(valor: str) -> tuple[str, str | None] | None:
+    """El número y el año de una BIS -- «010 BIS-1925» da («010», «1925») --, o ``None`` si no lo es."""
+    hallado = _CODIGO_BIS.match(valor)
+    return (hallado.group(1), hallado.group(2)) if hallado else None
 
 
 #: Lo que una facultad escribe entre «RESOLUCIÓN» y el número y no es ni la
@@ -175,7 +275,11 @@ _PARTICULA_PEGADA = re.compile(r"^(?:NRO|NUM|N[º°O.]|#)\.?\d")
 #: El consecutivo de una facultad, con su año pegado o sin él: «030-», «N°030»,
 #: «020-2011», «011-14», «002--2023». Hasta tres cifras: rectoría escribe cinco
 #: («00086») y esas no se tocan.
-_DE_FACULTAD = re.compile(r"^(?:NRO|NUM|N[º°O.]*|#)?(\d{1,3})(?:[-–]{1,2}(\d{4}|\d{2}))?[-–]?$")
+#: Y con la puntuación que la mano deja detrás del número: «Nº 25.», «Nº
+#: 26.-», «Nº 29:-» (UPD3859716, 2026-12-04). Con ella el número no se
+#: rellenaba, no tenía la forma oficial y su resolución no abría: la 025, la
+#: 026 y la 027 de 1946 se archivaban dentro de la anterior.
+_DE_FACULTAD = re.compile(r"^(?:NRO|NUM|N[º°O.]*|#)?(\d{1,3})(?:[-–]{1,2}(\d{4}|\d{2}))?[-–.:=]*$")
 #: El año que va detrás, en el token siguiente: «- 2010», «-2011», «2011», «-14».
 _ANIO_DETRAS = re.compile(r"^(?:[-–]{0,2}((?:19|20)\d{2})|[-–]{1,2}(\d{2}))$")
 
@@ -493,12 +597,91 @@ def siguiente_en_la_cabecera(texto: str, abierta: ResolutionCode) -> ResolutionC
 
     Exigir el número exacto y la palabra parecida es lo que lo hace seguro: un
     número cualquiera en la cabecera no abre nada.
+
+    Desde el 2026-12-04 también en un libro de facultad, con el número sin su
+    año («037» → «Resolución Número 38.»). En el libro de la Presidencia de
+    1924-1928 (UPD3859705) cada hoja trae arriba el número escrito a mano, sin
+    rellenar con ceros: no tiene la forma oficial y el contexto le dejaba el
+    número de la anterior, porque el peldaño sólo sabía de los cinco dígitos de
+    rectoría. Ahí el encabezado tiene que estar en su renglón -- la palabra en
+    las dos primeras y el número a lo sumo cuatro palabras después --: «según
+    Resolución Nº 38» en un párrafo es una cita, y «38 bis» es otra resolución.
+    Detrás de una BIS sigue el número de la suya: tras la «010 BIS», la 11.
     """
-    if not (abierta.value.isdigit() and len(abierta.value) == 5):
+    valor = abierta.value
+    if (de_la_bis := numero_de_la_bis(valor)) is not None and de_la_bis[1] is None:
+        valor = de_la_bis[0]
+    if valor.isdigit() and len(valor) == 5:
+        esperado = f"{int(valor) + 1:05d}"
+        numero = re.compile(rf"(?<!\d){esperado}(?!\d)")
+        for renglon in normalized_lines(texto)[:RENGLONES_DE_LA_CABECERA]:
+            if numero.search(renglon) and _parece_resolucion(renglon):
+                return ResolutionCode.try_parse(esperado)
         return None
-    esperado = f"{int(abierta.value) + 1:05d}"
-    numero = re.compile(rf"(?<!\d){esperado}(?!\d)")
+    if not _DE_FACULTAD_SIN_ANIO.match(valor):
+        return None
+    siguiente = int(valor) + 1
+    numero = re.compile(rf"(?<!\d)0*{siguiente}(?!\d)(?![\s\-–(]*BIS\b)")
     for renglon in normalized_lines(texto)[:RENGLONES_DE_LA_CABECERA]:
-        if numero.search(renglon) and _parece_resolucion(renglon):
-            return ResolutionCode.try_parse(esperado)
+        if _encabeza_con(renglon, numero):
+            return ResolutionCode.try_parse(f"{siguiente:0{max(3, len(valor))}d}")
     return None
+
+
+#: Un número de resolución de facultad, sin su año: «037», «38», «0425».
+_DE_FACULTAD_SIN_ANIO = re.compile(r"^\d{1,4}$")
+#: Cuántas palabras puede haber delante del número en un encabezado: «#
+#: RESOLUCION NUMERO 38.» trae tres.
+PALABRAS_ANTES_DEL_NUMERO = 4
+
+
+#: Lo que puede seguir al número en un encabezado manuscrito: «Nº 1 de 1.942»,
+#: «Número 10 bis.», «Nº 159= de 2 de Octubre.», «Nº 16. 26 de Feb. 1946.»
+#: (UPD3859705 y UPD3859716). Los meses van por sus tres letras (``_MESES``).
+_DETRAS_DEL_NUMERO = frozenset({"DE", "DEL", "BIS"})
+
+
+def _encabeza_con(renglon: str, numero: re.Pattern[str]) -> bool:
+    """Si el renglón es el encabezado con ese número, y no una cita en medio de un párrafo.
+
+    Delante, la palabra en las dos primeras y ningún otro número, salvo el
+    «Nº» desfigurado: en «Resolución 03 · 4 de febrero de 1995 · Hoja 2» el 4
+    es el día, y la hoja 2 de la 003 abría la 004. Detrás, sólo la fecha: ni
+    el día de una fecha («4 de febrero»), ni una frase -- «Resolución Nº 38 de
+    1924, y los alumnos que no…» es una cita, y «Designación de 5 internos» no
+    es la 005 -- (revisión del 2026-12-04; en los dos libros manuscritos de la
+    carpeta 13 lo que sigue al número de un encabezado es nada, «de 1.942», la
+    BIS o la fecha).
+    """
+    hallado = numero.search(renglon)
+    if hallado is None:
+        return False
+    antes = renglon[: hallado.start()].split()
+    if not antes or len(antes) > PALABRAS_ANTES_DEL_NUMERO:
+        return False
+    palabra = next((i for i, token in enumerate(antes[:2]) if _parece_resolucion(token)), None)
+    if palabra is None:
+        return False
+    # Delante de la palabra, nada que sea una palabra: «según Resolución Nº 38»
+    # y «la Resolución de fecha 5» son citas; «# Resolución» es el encabezado.
+    if any(caracter.isalpha() for token in antes[:palabra] for caracter in token):
+        return False
+    if any(_es_otro_numero(token) for token in antes):
+        return False
+    detras = [token for token in renglon[hallado.end() :].split() if re.search(r"\w", token)]
+    if _es_el_dia(detras):
+        return False
+    return all(
+        len(palabra) <= 2 or palabra in _DETRAS_DEL_NUMERO or palabra[:3] in _MESES
+        for palabra in re.findall(r"[A-ZÑ]+", " ".join(detras))
+    )
+
+
+def _es_otro_numero(palabra: str) -> bool:
+    """Si la palabra es un número, y no el «Nº» que la mano dejó como cifras («16°»)."""
+    limpia = palabra.strip(",;()[]\"'_*?“”#")
+    return (
+        bool(limpia[:1].isdigit())
+        and not _PARTICULA_DESFIGURADA.match(limpia)
+        and not _PARTICULA_DEL_OCR.match(limpia)
+    )

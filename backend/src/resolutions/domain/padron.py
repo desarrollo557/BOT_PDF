@@ -24,9 +24,10 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
+from difflib import SequenceMatcher
 
 from .historia_academica import plano
-from .historia_medicina import mismo_estudiante, nombre_mirado
+from .historia_medicina import comparte_los_apellidos, mismo_estudiante, nombre_mirado
 
 #: Las personas que una persona miró en el papel: con la misma cédula, mandan.
 CORREGIDO_POR_EL_OPERADOR = "corregido por el operador"
@@ -233,6 +234,26 @@ class IndiceDelPadron:
         palabras = set(nombre.split())
         parecidas.sort(key=lambda persona: (-len(palabras & set(persona.nombre.split())), not persona.del_operador))
         return parecidas[:cuantos]
+
+    def con_sus_apellidos(self, nombre: str | None, cuantos: int = CANDIDATOS_PARA_LA_IA) -> list[Persona]:
+        """Las personas que traen los apellidos del nombre leído, aunque su nombre de pila no se parezca; una por estudiante.
+
+        Para el nombre que se quedó en duda con el de pila ilegible
+        (``comparte_los_apellidos``): «ISFATEZ J DE LA BARRIONEVO» encuentra a
+        MATEO J DE LA BARRIONUEVO y a PLACIDO DE LA BARRIONUEVO, y la IA, con
+        la hoja delante, dice cuál es (2026-12-04; nombres inventados). Recorre el padrón entero: es
+        para el del libro, que es corto, y sólo para lo dudoso. Primero la más
+        parecida a lo leído, y de cada estudiante una sola grafía.
+        """
+        if not nombre:
+            return []
+        suyas = [persona for persona in self.personas if comparte_los_apellidos(nombre, persona.nombre)]
+        suyas.sort(key=lambda persona: (-SequenceMatcher(None, nombre, persona.nombre).ratio(), not persona.del_operador))
+        elegidas: list[Persona] = []
+        for persona in suyas:
+            if not any(mismo_estudiante(persona.nombre, elegida.nombre) for elegida in elegidas):
+                elegidas.append(persona)
+        return elegidas[:cuantos]
 
 
 def con_la_grafia_de(nombre: str, persona: Persona) -> str | None:

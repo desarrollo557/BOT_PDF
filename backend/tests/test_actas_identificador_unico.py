@@ -236,9 +236,24 @@ class TestElActaColectiva:
                 "tipo": "ACTA DE GRADO", "pagina_inicial": 190, "pagina_final": 192}
         con_numero = FilaDeActa(acta="ACTA DE GRADO", acta_colectiva="ACTA DE GRADO 05412321 A 05412348", fecha="29-03-2012",
                                 **base)
-        assert nombre_de_la_sesion(con_numero) == "ACTA DE GRADO 05412321 A 05412348 - 29-03-2012"
+        # Con su tipo delante, el de toda acta de varios (2026-12-03).
+        assert nombre_de_la_sesion(con_numero) == "ACTA DE GRADO COLECTIVA No. 05412321 A 05412348 - 29-03-2012"
         sin_nada = FilaDeActa(acta="ACTA DE GRADO", acta_colectiva="ACTA DE GRADO", fecha="N/A", **base)
-        assert nombre_de_la_sesion(sin_nada) == "ACTA DE GRADO - PAGINAS 190-192"
+        assert nombre_de_la_sesion(sin_nada) == "ACTA DE GRADO COLECTIVA - PAGINAS 190-192"
+
+    def test_el_examen_de_varios_sin_alumno_legible(self):
+        """El examen de varios con el bloque estándar (2026-12-03): su tipo, VARIOS ESTUDIANTES y lo que lo identifica."""
+        base = {"archivo": "UPD0000003 EXAMENES SUPLETORIOS 1926-1946.pdf", "folio_inicial": 1, "folio_final": 1,
+                "folios": 1, "resumen": "N/A", "tipo": "ACTA DE GRADO", "pagina_inicial": 15, "pagina_final": 16,
+                "titulo": "EXAMEN SUPLETORIO"}
+        con_folio = FilaDeActa(acta="N/A", acta_colectiva="ACTA FOLIO 8 - EXAMEN SUPLETORIO", fecha="30-01-1943", **base)
+        assert nombre_de_la_sesion(con_folio) == "EXAMEN SUPLETORIO VARIOS ESTUDIANTES - FOLIO 8 - 30-01-1943"
+        con_numero = FilaDeActa(acta="N/A", acta_colectiva="ACTA No. 2 - EXAMEN SUPLETORIO", fecha="N/A", **base)
+        assert nombre_de_la_sesion(con_numero) == "EXAMEN SUPLETORIO VARIOS ESTUDIANTES - No. 2"
+        sin_nada = FilaDeActa(acta="N/A", acta_colectiva="EXAMEN SUPLETORIO", fecha="N/A", **base)
+        assert nombre_de_la_sesion(sin_nada) == "EXAMEN SUPLETORIO VARIOS ESTUDIANTES - PAGINAS 15-16"
+        con_alumno = FilaDeActa(acta="N/A", acta_colectiva="EXAMEN SUPLETORIO", fecha="N/A", nombre="TOMAS LARA", **base)
+        assert nombre_de_la_sesion(con_alumno) == "EXAMEN SUPLETORIO VARIOS ESTUDIANTES - TOMAS LARA"
 
 
 class TestElIdentificador:

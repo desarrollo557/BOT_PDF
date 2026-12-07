@@ -61,12 +61,6 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-#: Que nadie ha preguntado todavía qué documento es. Distinto de `None`, que es
-#: el reconocedor diciendo que no pudo, y de `DESCONOCIDO`, que es el papel
-#: diciendo que no es nada de lo que este sistema sabe partir.
-_SIN_RECONOCER = object()
-
-
 class ErrorDelWorker(RuntimeError):
     """Un fallo del worker que no podía viajar tal cual al proceso principal.
 
@@ -497,12 +491,17 @@ def _despachar(payload: dict) -> dict:
     # operador sí necesita saber si eligió mal. Un legajo de resoluciones
     # separado por continuidad devuelve el doble de unidades y media caja en
     # revisión, porque lo único que distingue una resolución de la siguiente es
-    # justo el número impreso que esta ruta no lee. Se reconoce, se avisa, y se
-    # hace lo que pidió: la elección es suya.
+    # justo el número impreso que esta ruta no lee. Se avisa, y se hace lo que
+    # pidió: la elección es suya.
+    #
+    # Con lo que ya se sabe gratis -- lo declarado, o el patrón de la capa de
+    # texto y del nombre (`parece`) --, nunca con OCR. Reconocer aquí costaba
+    # el orquestador entero, doce hojas de Tesseract, en cada PDF de una caja
+    # de correspondencia, sólo para un aviso que no cambia la ruta (análisis de
+    # cuellos de botella, 2026-12-04). Un escaneo sin capa de texto no avisa.
     if task is TaskKind.SEGMENT:
-        return _segment_job(
-            payload, task, avisos=_aviso_de_ruta(payload, declarado or _SIN_RECONOCER)
-        )
+        sabido = declarado or (parece.tipo if parece is not None else None)
+        return _segment_job(payload, task, avisos=_aviso_de_ruta(payload, sabido))
 
     # Un libro de folios no se parte por herencia sino uno a uno, y un legajo
     # de matrículas se parte por persona, así que hay que saber qué documento es
@@ -962,27 +961,20 @@ def _a_su_habilidad(payload: dict, task, tipo, *, declarado) -> dict:
     return report
 
 
-def _aviso_de_ruta(payload: dict, recognised: object) -> list[str]:
+def _aviso_de_ruta(payload: dict, recognised) -> list[str]:
     """Si el papel dice ser otra cosa de la que el operador pidió separar.
 
     Avisa y no impide nada. Elegir la acción es del operador y hay motivos para
     separar por continuidad un legajo que se reconoce -- un lote mal armado, una
     tanda de pruebas -- pero no hay ninguno para enterarse veinte minutos después
     y por el resultado.
+
+    ``recognised`` es lo que ya se sabe: un `DocumentType`, o ``None`` si nadie
+    pudo decirlo sin gastar. Esta función no reconoce nada por su cuenta.
     """
     from ...application.inventory_document import SAMPLE_PAGES
     from ...domain.doctype import DocumentType
 
-    if recognised is _SIN_RECONOCER:
-        try:
-            recognised = _recognise(payload)
-        except Exception:  # noqa: BLE001 - un aviso que se cae no cancela el trabajo
-            # `_recognise` protege la lectura pero no la apertura del archivo, y
-            # esta ruta no dependía del reconocedor hasta que este aviso llegó.
-            # Que un PDF ilegible por él impidiera separar la caja sería cambiar
-            # una comodidad por una avería.
-            logger.warning("no se pudo avisar de la ruta elegida", exc_info=True)
-            return []
     if recognised is None or recognised is DocumentType.DESCONOCIDO:
         return []
 

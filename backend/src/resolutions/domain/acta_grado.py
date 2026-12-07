@@ -75,7 +75,9 @@ _FECHA = re.compile(
     # «14( ) días»: el día a máquina delante del paréntesis vacío del formulario
     # (UPD3859808, 2000).
     r"(?<![/\d])\(?\s*(?P<dia>\d{1,2})\s*\(?\s*\)?\s*D\S{0,2}AS?\s+DEL?\s+MES\s+DE\s+(?P<mes>[A-Z]{4,11})\W+"
-    r"(?:DEL?\s+)?(?:A\S?O\s+)?(?:[A-Z ]{0,70}?)\(?\s*(?P<anio>(?:19|20)\d\d|[12]\s*[.,]\s*\d\s*\d\s*\d)\b"
+    # El punto de los miles, también como lo deja la capa sucia: «1*967»
+    # (UPD3859700 hoja 92, 2026-12-04).
+    r"(?:DEL?\s+)?(?:A\S?O\s+)?(?:[A-Z ]{0,70}?)\(?\s*(?P<anio>(?:19|20)\d\d|[12]\s*[.,*']\s*\d\s*\d\s*\d)\b"
 )
 #: Para cuando el OCR desordenó la frase: el día entre paréntesis, un mes en
 #: algún sitio y un año.
@@ -86,7 +88,11 @@ PARECIDO_DEL_MES = 0.7
 
 
 def _plano(texto: str) -> str:
-    sin_tildes = unicodedata.normalize("NFD", texto).encode("ascii", "ignore").decode()
+    # El guion blando (U+00AD) con que la capa del escáner parte una palabra al
+    # final del renglón la deja entera: «Oc­\ntubre» es «OCTUBRE», no «OC
+    # TUBRE», que ya no es un mes (UPD3859700 hoja 92, 2026-12-04). Sólo parte
+    # palabras: el apellido compuesto lleva el guion de siempre.
+    sin_tildes = unicodedata.normalize("NFD", re.sub(r"\xad\s*", "", texto)).encode("ascii", "ignore").decode()
     return re.sub(r"\s+", " ", sin_tildes.upper())
 
 
@@ -442,10 +448,23 @@ ROTULO_DE_CEREMONIA = "CEREMONIA DE GRADO"
 _EXAMEN_ANTIGUO = re.compile(
     # «En la ciudad de Cartagena», «En la cuidad…», «En la unidad…» (la IA, 1960) o, desde 1935, «En Cartagena, a…»;
     # desde 1943, «En el Paraninfo de la Universidad de Cartagena, a…» y el «Jurado Examinador».
-    r"EN\s+(?:LA\s+[CU]\w{3,5}D\s+DE\s+|EL\s+\w{6,10}\s+DE\s+LA\s+UNIVERSIDAD\s+DE\s+)?CARTAGENA"
+    r"(?:EN\s+(?:LA\s+[CU]\w{3,5}D\s+DE\s+|EL\s+\w{6,10}\s+DE\s+LA\s+UNIVERSIDAD\s+DE\s+)?CARTAGENA"
+    # «En la ciudad a los veintiún días…», sin «de Cartagena» (UPD3859689 pág. 30, 1945).
+    r"|EN\s+LA\s+[CU]\w{3,5}D\s+A\s+L[OA]S\b"
+    # Y la fórmula sola, «…, a los seis (6) días del mes de…», cuando el OCR se
+    # come la ciudad o la lee «En Cátedra» (págs. 143 y 148, 1940-1941): el
+    # operador, 2026-12-03, «cada vez que diga… a los… días de…, es un acta».
+    r"|\bA\s+L[OA]S?\s+(?:\w+\s+){0,3}(?:\(\s*\d{1,2}\s*\)\s+)?DIAS\s+DE(?:L\s+MES\s+DE)?\b)"
     r".{0,900}?(?:EXAMEN.{0,40}?(?:PREPARATORI|GRADO)"
+    # El supletorio, la habilitación, la revalidación y la revisión, como los
+    # escribe la IA: «exámenes supletorios», «supletivo», «ha- bilitación»
+    # (UPD3859689, 2026-12-03).
+    r"|EXAMEN(?:ES)?\W{1,3}(?:DE\W{1,3})?(?:SU[PF]L\w{3,8}|HA\W{0,3}BIL\w{0,4}CI\w*|(?:R[EI])?VALIDACI\w*|REVISION|ADMISION)"
     # «el Jurado examinados para verificar el máximo de Grado» (la IA, 1960).
-    r"|CONSEJO\s+EXAMINAD\w*|JURADO\s+(?:DE\s+)?EXAMINAD\w*"
+    # «el Concejo Examinador», con C, como lo escribe el papel de 1940, y «el
+    # Tribunal Examinador» (1946), también como lo deja el OCR: «el Tribunal
+    # Era- minador» (UPD3859689 pág. 78, 1927).
+    r"|CON[CS]EJO\s+EXAMINAD\w*|(?:JURADO|TRIBUNAL)\s+(?:DE\s+)?(?:EXA|E[RS]A)MINAD\w*"
     # Desde 1965, sin examen ni tesis: «… con el fin de conferirse el grado de
     # Doctor en Odontología … al alumno de esta Facultad Sr. …» (2026-11-28).
     r"|CONFERIR\w*\s+EL\s+GRADO"
@@ -556,6 +575,25 @@ def abre_el_acta_a_maquina(plano: str) -> bool:
     return not re.search(r"\bDAD[AO]\b|\bFIRM|EXPEDID|HECHO\s+EN", antes) and not _CONSTANCIA_QUE_COPIA.search(plano)
 
 
+#: La resolución que el acta cita como la que autorizó el grado: «…
+#: debidamente autorizada por el Decanato, mediante Resolución Nº 17 de
+#: Octubre 23/67». No es la hoja de la resolución.
+_RESOLUCION_CITADA = re.compile(r"\b(?:MEDIANTE|SEGUN)\s+(?:LA\s+|SUS?\s+)?RESOLUCI\w*")
+
+
+def _cita_su_resolucion(plano: str) -> bool:
+    """Si la hoja es un acta a máquina y lo único que la haría de la ceremonia es la resolución que cita.
+
+    El «ACTA DE GRADO ESPECIAL» de 1965-1969 se reconoce por su título. Cuando
+    la capa del escáner lo destroza -- «APTA T)E ftljATin ESPECIALt» --, la
+    hoja seguía abriendo su acta («En la ciudad … del mes de … se instaló»),
+    pero «mediante Resolución Nº 17» la hacía pasar por la hoja de la
+    resolución: salía sin fila en el FUID, sin nombre y sin fecha (UPD3859700
+    hoja 92, 2026-12-04).
+    """
+    return abre_el_acta_a_maquina(plano) and not _DE_LA_CEREMONIA.search(_RESOLUCION_CITADA.sub(" ", plano))
+
+
 #: La cabeza de la hoja que sigue a la primera de su acta: «Acta de Grado.- Promoción
 #: 1.972.- Graduación Feb.9/73.- Pág. Nº 3» (UPD3859700 pág. 107), «Acta de Grado- Dr.
 #: N. N. - Abril 16 de 1.962 - Pág. #2» (pág. 32), 2026-12-02.
@@ -604,7 +642,7 @@ def clase_de_hoja(texto: str) -> str:
         # de Grado N° 2» (1952-1959, págs. 259-281). «Actas de Grado» la hacía
         # pasar por la ceremonia; va con su acta (2026-11-28).
         return SIGUE
-    if _DE_LA_CEREMONIA.search(plano):
+    if _DE_LA_CEREMONIA.search(plano) and not _cita_su_resolucion(plano):
         return CEREMONIA
     # Lo que la capa revuelta o el OCR de la letra antigua no dejan ver con las
     # reglas de arriba (2026-12-01). Van al final: sólo vuelven acta lo que iba
@@ -1886,7 +1924,27 @@ def _es_portada_del_libro(texto: str) -> bool:
     if es_portada(texto):
         return True
     plano = _plano(texto)
+    if _es_rotulo_del_lomo(plano):
+        return True
     return bool(re.search(r"(?m)^\W*ACTAS\W*$", _sin_tildes(texto or "").upper())) and not _CUERPO.search(plano)
+
+
+#: El rótulo del lomo que abre el libro escaneado: lo que guarda y sus años,
+#: «Supletorios 1927 Al 1946 5/2/1927 - 20/2/1946 F.118» (UPD3859689 hoja 1,
+#: 2026-12-03). Su PDF salía «<libro> - PAGINAS 1-1»: es su portada.
+_LOS_ANIOS_DEL_LOMO = re.compile(r"\b(1[89]\d\d|20\d\d)\s*(?:AL?|-|–|Y|HASTA)\s*(1[89]\d\d|20\d\d)\b")
+
+
+def _es_rotulo_del_lomo(plano: str) -> bool:
+    """Si la hoja es el rótulo del lomo: pocas letras, un rango de años y ningún cuerpo de acta."""
+    letras = sum(1 for letra in plano if letra.isalpha())
+    rango = _LOS_ANIOS_DEL_LOMO.search(plano)
+    return (
+        letras <= LETRAS_DE_LA_PORTADA_DEL_LIBRO
+        and rango is not None
+        and int(rango.group(1)) < int(rango.group(2))
+        and not _CUERPO.search(plano)
+    )
 
 
 def _fecha_de_la_ceremonia(paginas: Sequence[str]) -> date | None:
@@ -1958,6 +2016,10 @@ class Constancia:
 _CARGO_EN_PALABRA = re.compile(r"DECAN|DIRECT|SECRETAR|PROFESOR|PRESIDE|RECTOR")
 
 
+#: Lo que va tras el apellido y no es del nombre: «Jr.».
+_SUFIJOS_DEL_NOMBRE = frozenset({"JR", "JUNIOR"})
+
+
 def _nombre_tras(texto: str) -> str | None:
     """El nombre que sigue a «Señorita», o ``None`` si es el de quien firma.
 
@@ -1968,6 +2030,11 @@ def _nombre_tras(texto: str) -> str | None:
     palabras: list[str] = []
     tras_inicial = False
     for token in texto[:90].split():
+        # «DIAZ,QUIEN finalizó»: la coma pegada acaba el nombre en su palabra
+        # (UPD3859700 hoja 128, 2026-12-03).
+        pegada = re.match(r"^([A-ZÑ]{2,})[,;:]+[A-ZÑ]", token)
+        if pegada:
+            token = pegada.group(1) + ","
         limpio = re.sub(r"[^A-Z]", "", token)
         # «… DE MOYA c.c.#32'617.274»: la cédula pegada acaba el nombre.
         if limpio in _NO_ES_NOMBRE or token.startswith("(") or re.search(r"\d", token) or limpio == "CC":
@@ -1975,6 +2042,10 @@ def _nombre_tras(texto: str) -> str | None:
         # «a las ocho (8) señoritas»: un nombre no empieza por un artículo.
         if not palabras and limpio in _ENLACES_DEL_NOMBRE - {"DE", "DEL"}:
             return None
+        # «<NOMBRE> <APELLIDO> Jr.»: el «Jr.» cierra el nombre y no va en él, como
+        # la inicial suelta del final (UPD3859702 pág. 206, 2026-12-03).
+        if limpio in _SUFIJOS_DEL_NOMBRE and len(palabras) >= 2:
+            break
         if _CARGO_EN_PALABRA.search(limpio):
             # «DIDIA QUINTERO BUELVAS y la Secretaria»: el «y» dice que ella
             # también firma (es la decana), y no se gradúa (UPD3859800 pág. 22).
@@ -2000,7 +2071,9 @@ def _nombre_tras(texto: str) -> str | None:
         if re.fullmatch(r"[A-Z]\.", token) and palabras:
             tras_inicial = True
             continue
-        if token == "-" or re.search(r"[.,;:]$", token):
+        # La raya suelta acaba el nombre si ya lo tiene; tras la primera palabra
+        # es una mancha que el OCR leyó: «TOMAS —- RUIZ VEGA» (hoja 128).
+        if (token == "-" and len(palabras) >= 2) or re.search(r"[.,;:]$", token):
             break
     while palabras and palabras[-1] in _ENLACES_DEL_NOMBRE:
         palabras.pop()
@@ -2095,13 +2168,16 @@ _PREPARATORIO = re.compile(
 #: El de arriba de la hoja: «(3er Preparatorio)», «4º Preparatorio», «(3ª preparatoria)».
 #: Y en la frase, con «examen» por medio: «en el 1er examen preparatorio de
 #: Grado» (UPD3859683, 2026-12-02).
-_PREPARATORIO_DE_ARRIBA = re.compile(r"\b0?([1-8])\s*(?:ER|O|A)?\W{0,2}(?:EXAMEN\s+)?PREPARATORI")
+#: El «1er» que el OCR lee «Ier» o «ler»: la I o la L delante de «er»
+#: (UPD3859702 pág. 206, 2026-12-03).
+_CIFRA_DEL_ORDINAL = r"(?:[1-8]|[IL](?=\s?ER\b))"
+_PREPARATORIO_DE_ARRIBA = re.compile(rf"\b0?({_CIFRA_DEL_ORDINAL})\s*(?:ER|O|A)?\W{{0,2}}(?:EXAMEN\s+)?PREPARATORI")
 #: En la frase, sólo con «examen»: un número suelto antes de «preparatorio» no.
-_PREPARATORIO_EN_LA_FRASE = re.compile(r"\b0?([1-8])\s*(?:ER|O|A)?\W{0,2}EXAMEN\s+PREPARATORI")
+_PREPARATORIO_EN_LA_FRASE = re.compile(rf"\b0?({_CIFRA_DEL_ORDINAL})\s*(?:ER|O|A)?\W{{0,2}}EXAMEN\s+PREPARATORI")
 _ORDINALES = {
     "1": "PRIMER", "2": "SEGUNDO", "3": "TERCER", "4": "CUARTO", "5": "QUINTO", "6": "SEXTO",
-    "7": "SEPTIMO", "8": "OCTAVO",
-}
+    "7": "SEPTIMO", "8": "OCTAVO", "I": "PRIMER", "L": "PRIMER",
+}  # fmt: skip
 #: «le confirió el título de Doctor en Medicina y Cirugía», y en los años
 #: cuarenta «el grado de Doctor en …», que la IA lee «Sr. en …» u «Opción en …».
 _TITULO_ANTIGUO = re.compile(
@@ -2113,12 +2189,56 @@ _TITULO_ANTIGUO = re.compile(
 #: Los otros exámenes de los libros de Medicina: «examen supletorio», «examen de
 #: habilitación», «de revalidación», «de revisión» (UPD3859689, «EXAMENES
 #: SUPLETORIOS, REVISION, HABILITACION Y REVALIDACION», 2026-11-30).
-_OTRO_EXAMEN = re.compile(r"\bEXAMEN(?:ES)?\s+(SUPLETORIOS?|DE\s+(?:REVISION|HABILITACION|REVALIDACION))\b")
+#: Como los escribe la IA en la letra de 1926-1946: «supletorios», «supletivo»,
+#: «suplitorio», «supletario», «Sufletorio», «Supletro»; «ha- bilitación»
+#: (UPD3859689, 2026-12-03).
+#: Y «Suplatorio», «examen. Suplatorio», «Examen de "Habilitación"»,
+#: «Habiltación», «Rivalidación», «vali- dación»; y el examen de suficiencia
+#: (UPD3859689 pág. 34, 1920).
+_OTRO_EXAMEN = re.compile(
+    # «el ser Iexámen Supletorio»: el «1er» pegado al examen (UPD3859689 pág. 23, 1944).
+    r"(?:\b|(?<=[1IL]))EXAMEN(?:ES)?\W{1,3}(SU[PF]L(?:ETORI|ITORI|ATORI|ETARI|ETIV|ETR)\w{0,3}"
+    r"|DE\W{1,3}(?:REVISION|ADMISION|HA\W{0,3}BIL\w{0,4}CION|(?:R[EI])?VALIDACION|SUFICIENCIA))\b"
+)
+#: El examen con su palabra mal leída, sólo tras «practicar el … de»: «el
+#: exequen Supletorio», «el examen de la bilitación», «el elámen de
+#: Habitación», «el Carácter de Habilitación», «el examen de Paralidación»,
+#: «el Examen de Tevalidador» (UPD3859689, 2026-12-03).
+_OTRO_EXAMEN_MAL_LEIDO = re.compile(
+    # «justificar el número de "Habitación"» es «practicar el examen de habilitación» (pág. 178, 1945).
+    r"\b(?:PRACTIC\w{1,2}|VERIFIC\w{1,2}|JUSTIFIC\w{1,2})\W{1,3}(?:EL|LA|LOS)\W{1,3}(?:\w{2,9}\W{1,3}){1,2}?"
+    r"(?:DE\W{1,3}(?:LA\W{1,3})?)?"
+    r"(?P<tipo>SU[PF]LET\w*|\w{0,2}BILI?TACI\w*|HABITACION|\w{1,3}VALIDA\w*|PARALIDACI\w*)"
+)
+
+
+def _el_otro_examen_mal_leido(hallado: re.Match[str]) -> str:
+    """El nombre oficial del examen cuya palabra leyó mal el OCR: «HABITACION» es la habilitación."""
+    tipo = hallado.group("tipo")
+    if tipo.startswith("SU"):
+        return "EXAMEN SUPLETORIO"
+    if "BILI" in tipo or "BILT" in tipo or tipo == "HABITACION":
+        return "EXAMEN DE HABILITACION"
+    return "EXAMEN DE REVALIDACION"
+
+
+#: Los aspirantes a ingresar a la Facultad de 1926-1932: el acta que no dice
+#: cuál examen -- «la prueba oral … a los aspirantes», «las composiciones
+#: propuestas … a los aspirantes a primer año» -- es de los exámenes de revisión
+#: que nombra el libro, nunca un supletorio (UPD3859689 págs. 75 y 78, 1927).
+_DE_LOS_ASPIRANTES = re.compile(r"\b(?:ASPIRANTES?|POSTULANTES)\b")
+EXAMEN_DE_LOS_ASPIRANTES = "EXAMEN DE REVISION"
 
 
 def _el_otro_examen(hallado: re.Match[str]) -> str:
-    cual = " ".join(hallado.group(1).split())
-    return "EXAMEN SUPLETORIO" if cual.startswith("SUPLETORIO") else f"EXAMEN {cual}"
+    """El nombre oficial del otro examen, como lo escriba la IA: «EXAMEN SUPLETORIO», «EXAMEN DE HABILITACION»…"""
+    cual = " ".join(re.sub(r"\W+", " ", hallado.group(1)).split())
+    if cual.startswith("SU"):
+        return "EXAMEN SUPLETORIO"
+    for palabra, oficial in (("BIL", "HABILITACION"), ("VALIDACION", "REVALIDACION"), ("SUFICIENCIA", "SUFICIENCIA")):
+        if palabra in cual:
+            return f"EXAMEN DE {oficial}"
+    return f"EXAMEN {cual}"
 
 
 def examen_del_libro(libro: str | None) -> str | None:
@@ -2143,7 +2263,8 @@ def examen_del_libro(libro: str | None) -> str | None:
 #: 4º preparatorio de grado», «en el 3er examen preparatorio», «del primer
 #: preparatorio» (UPD3859683, actas de calificación de 1914; 2026-12-02).
 _PREPARATORIO_DE_LA_FRASE = re.compile(
-    r"\b(?:EN|DEL|AL|EL)\s+(?:EL\s+)?(?:0?(?P<cifra>[1-8])\s*(?:ER|O|A)?|(?P<ordinal>PRIMER|SEGUNDO|TERCER|CUARTO|QUINTO|SEXTO|SEPTIMO|OCTAVO)O?)"
+    rf"\b(?:EN|DEL|AL|EL)\s+(?:EL\s+)?(?:0?(?P<cifra>{_CIFRA_DEL_ORDINAL})\s*(?:ER|O|A)?"
+    r"|(?P<ordinal>PRIMER|SEGUNDO|TERCER|CUARTO|QUINTO|SEXTO|SEPTIMO|OCTAVO)O?)"
     # «en el 3er se amen preparatorio»: el «examen» mal leído en una o dos palabras.
     r"\W{0,2}(?:[A-Z]{1,8}\s+){0,2}PREPARATORI"
 )
@@ -2151,7 +2272,14 @@ _PREPARATORIO_DE_LA_FRASE = re.compile(
 
 #: Lo que la lista de «los alumnos A, B y C» arrastra y no es un alumno: «DECLARO»,
 #: «DISTRIBUYERONSE ENTRE LOS ALUMNOS», «LAS MATERIAS DE EXAMEN FUERON» (2026-12-02).
-_NO_ES_ALUMNO = frozenset({"DECLARO", "ENTRE", "DR", "DRES", "MATERIAS", "SIGUIENTES", "CUESTIONES", "ALUMNOS", "ALUMNAS"})
+_NO_ES_ALUMNO = frozenset({
+    "DECLARO", "ENTRE", "DR", "DRES", "MATERIAS", "SIGUIENTES", "CUESTIONES", "ALUMNOS", "ALUMNAS",
+    # «Aprobadas las composiciones números 4, 6, 7» y «febrero de 1. 9. 45»
+    # parecen un renglón con su nota (UPD3859689, 2026-12-03). Los meses que
+    # también son nombre o apellido -- Julio, Mayo, Abril -- quedan fuera.
+    "COMPOSICION", "COMPOSICIONES", "NUMERO", "NUMEROS",
+    "ENERO", "FEBRERO", "MARZO", "JUNIO", "AGOSTO", "SEPTIEMBRE", "SETIEMBRE", "OCTUBRE", "NOVIEMBRE", "DICIEMBRE",
+})  # fmt: skip
 _FORMA_DE_VERBO = re.compile(r"(?:ARON|ERON|IERON)(?:SE)?$|(?:ARSE|ERSE|IRSE)$")
 #: Los apellidos y nombres que acaban como un verbo en pretérito y no lo son:
 #: Calderón, Cerón, Barón, Aarón (la revisión del 2026-12-02).
@@ -2214,12 +2342,73 @@ _RENGLON_CON_SU_NOTA = re.compile(
     r"[ \t\-_.|]*(?P<nota>[0-5][.,]\s?\d{1,2})\b",
     re.MULTILINE,
 )
+#: Y el renglón con la nota entera tras su raya, o sin nota: «Lara Tomas - 5 -»,
+#: «Pino Abel - no se examinó -» (el examen supletorio de varios de 1943,
+#: UPD3859689 pág. 15, 2026-12-03). La raya hace falta: sin ella, «Química
+#: general cuatro (4) bien» es una asignatura del acta de un alumno.
+_RENGLON_CON_SU_NOTA_ENTERA = re.compile(
+    r"^\W{0,3}(?P<nombre>[A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñü]+(?:[ \t]+[A-Za-zÁÉÍÓÚÑáéíóúñü.]{1,15}){1,4}?)"
+    r"[ \t]*[-–—]+[ \t]*(?:[0-5](?:[.,]\s?\d{1,2})?(?![\d.,])|(?i:no\s+se\s+examin))",
+    re.MULTILINE,
+)
+#: Y el renglón de la nota final de grado de 1974-1978, a máquina y en
+#: mayúsculas, con la nota en letras y en cifras: «0003-01- ---..."<NOMBRE>--Tres
+#: setenta y uno-(3.71)"...», «---"..<NOMBRE>---- Tres setenta y tres (3.73)»
+#: (UPD3859700 hojas 119 y 122, 2026-12-03). El número delante es el del acta y
+#: el puesto del alumno; la nota detrás, en letras o entre paréntesis, es la
+#: prueba de que el renglón es de un alumno y no del cuerpo.
+_RENGLON_DE_LA_NOTA_FINAL = re.compile(
+    r"(?:\b\d{3,5}\s*-\s*\d{1,2}\s*-+)?[\s\-–—.…'\"“”«»]*"
+    r"(?P<nombre>[A-ZÁÉÍÓÚÑ]{2,}(?:[ \t]+[A-ZÁÉÍÓÚÑ]{1,15}\.?){1,5})"
+    r"[ \t]*(?:[-–—]{2,}|[-–—][ \t])[ \t\-–—.…]*"
+    r"(?=(?i:dos|tres|tros|cuatro|cinco)\b|[^\n]{0,40}\(\s*[0-5][.,]\s?\d)"
+)
+
+
+def alumnos_de_la_nota_final(texto: str | None) -> list[str]:
+    """Los alumnos del renglón de la nota final de grado, en su orden: «0003-01- "<NOMBRE>--Tres setenta y uno-(3.71)"».
+
+    Lo que distingue el acta de uno del acta de varios cuando el título no lo
+    dice: un renglón, un alumno; dos o más, varios (el operador, 2026-12-03:
+    «tengas la capacidad de decidir cuando existan casos así»).
+    """
+    nombres: list[str] = []
+    for hallado in _RENGLON_DE_LA_NOTA_FINAL.finditer(texto or ""):
+        nombre = " ".join(re.sub(r"[^A-ZÁÉÍÓÚÑ ]", " ", hallado.group("nombre")).split())
+        if len(nombre.split()) >= 2 and es_alumno_de_la_lista(nombre) and nombre not in nombres:
+            nombres.append(nombre)
+    return nombres
+
+
+def en_el_orden_del_cuerpo(nombre: str, texto: str | None) -> str:
+    """El nombre del renglón de la nota en el orden en que lo escribe el cuerpo, si lo escribe.
+
+    El renglón de la nota pone primero los apellidos, «<APELLIDOS> <NOMBRE> ----
+    Tres cincuenta y cinco (3.55)»; la frase del acta, el orden natural, «…del
+    alumno: <NOMBRE> <APELLIDOS>, quien finalizó…». Las mismas palabras
+    seguidas en otro orden son el mismo alumno, y manda la frase (2026-12-03).
+    """
+    palabras = nombre.split()
+    plano = re.sub(r"[^A-ZÁÉÍÓÚÑ ]", " ", (texto or "").upper()).split()
+    for i in range(len(plano) - len(palabras) + 1):
+        ventana = plano[i : i + len(palabras)]
+        if ventana != palabras and sorted(ventana) == sorted(palabras):
+            return " ".join(ventana)
+    return nombre
 
 
 def alumnos_de_la_tabla_de_notas(texto: str | None) -> list[str]:
     """Los alumnos de la tabla de notas de un acta colectiva, en su orden: el nombre de cada renglón con su nota."""
     nombres: list[str] = []
-    for hallado in _RENGLON_CON_SU_NOTA.finditer(texto or ""):
+    renglones = sorted(
+        [
+            *_RENGLON_CON_SU_NOTA.finditer(texto or ""),
+            *_RENGLON_CON_SU_NOTA_ENTERA.finditer(texto or ""),
+            *_RENGLON_DE_LA_NOTA_FINAL.finditer(texto or ""),
+        ],
+        key=lambda hallado: hallado.start("nombre"),
+    )
+    for hallado in renglones:
         nombre = " ".join(re.sub(r"[^A-Za-zÁÉÍÓÚÑáéíóúñü ]", " ", hallado.group("nombre")).split()).upper()
         if len(nombre.split()) >= 2 and es_alumno_de_la_lista(nombre) and nombre not in nombres:
             nombres.append(nombre)
@@ -2286,9 +2475,13 @@ def examen_antiguo(texto: str) -> tuple[str | None, str | None]:
     elif de_arriba and de_arriba.group(1) in _ORDINALES:
         titulo = f"{_ORDINALES[de_arriba.group(1)]} EXAMEN PREPARATORIO DE GRADO"
     elif otro:
-        # El supletorio, la habilitación, la revalidación, la revisión: lo que
-        # el acta dice que fue (UPD3859689, 2026-11-30).
+        # El supletorio, la habilitación, la revalidación, la revisión, la
+        # admisión: lo que el acta dice que fue (UPD3859689, 2026-11-30).
         titulo = _el_otro_examen(otro)
+    elif mal_leido := _OTRO_EXAMEN_MAL_LEIDO.search(plano):
+        titulo = _el_otro_examen_mal_leido(mal_leido)
+    elif _DE_LOS_ASPIRANTES.search(plano):
+        titulo = EXAMEN_DE_LOS_ASPIRANTES
     elif grado:
         titulo = grado.group(1).strip()
     else:
@@ -2372,6 +2565,10 @@ _PALABRAS_DEL_PAPEL = frozenset({
     # «…el alumno antes mencionado», «dicho alumno»: lo que sigue a la palabra
     # alumno cuando no es su nombre (UPD3859700 págs. 46-48, 2026-12-02).
     "ANTES", "MENCIONADO", "MENCIONADA", "CITADO", "CITADA", "DICHO", "DICHA", "REFERIDO", "REFERIDA",
+    # Lo que el libro de exámenes supletorios escribe arriba o en la frase y
+    # salía como alumno: «AÑO ESCOLAR 1936», «todos los trabajos propuestos»,
+    # «el Agente Oficial», «ausente» (UPD3859689, 2026-12-03).
+    "ESCOLAR", "TRABAJOS", "PROPUESTOS", "AGENTE", "OFICIAL", "AUSENTE",
 })
 #: JURADO, en cambio, es también un apellido -- «ALVARO JURADO OLIVO» --: el
 #: «Jurado Examinador» lo reconoce la frase del examen, no el nombre.
@@ -2389,6 +2586,10 @@ PARECIDO_AL_MEMBRETE = 0.75
 #: Fa- cultad, «UNIVERSI» de Universi- dad.
 _TROZOS_DEL_MEMBRETE = ("UNIVERSIDAD", "FACULTAD", "BOLIVAR", "REPUBLICA", "DEPARTAMENTO", "ODONTOLOGIA", "CARTAGENA")
 LETRAS_DE_UN_TROZO = 4
+#: Los apellidos que son un trozo del membrete y no lo son: OLIVAR, que acaba
+#: como Bolívar, era el alumno del examen de habilitación de 1928 (UPD3859689
+#: pág. 117, 2026-12-03) y el PDF salía sin nombre.
+_APELLIDOS_COMO_EL_MEMBRETE = frozenset({"OLIVAR"})
 
 
 def es_palabra_del_papel(palabra: str, conocidas: Collection[str] = ()) -> bool:
@@ -2400,7 +2601,7 @@ def es_palabra_del_papel(palabra: str, conocidas: Collection[str] = ()) -> bool:
     palabra = _plano(palabra).strip()
     if palabra in _PALABRAS_DEL_PAPEL:
         return True
-    if palabra in conocidas or len(palabra) < 3:
+    if palabra in conocidas or palabra in _APELLIDOS_COMO_EL_MEMBRETE or len(palabra) < 3:
         return False
     if palabra.endswith(("LOGIA", "SIDAD", "CIEDAD")):
         return True
@@ -2573,12 +2774,15 @@ _EL_EXAMINADO_EN_EL_TEXTO = re.compile(
     # Al lado de la palabra alumno va casi siempre el alumno (el operador,
     # 2026-12-02): también «el alumno N.», «por el alumno N.», y la palabra
     # como la lee la IA en la letra de 1914, «alunno», «alumuo», «del Alumno:».
-    r"|(?:DEL?|AL?|EL|POR\s+EL|DE\s+LA|A\s+LA)\s+AL[UV][MN][NMU][OA])\b\W{0,3}",
+    # Y «dol alumno», la «e» que la máquina de 1976 deja como «o» (UPD3859700
+    # hoja 128, 2026-12-03). Y «del Alumnio señor <NOMBRE>», con la
+    # «i» de más que la IA lee en la letra de 1936 (UPD3859689 hoja 4).
+    r"|(?:D[EO]L?|AL?|EL|POR\s+EL|DE\s+LA|A\s+LA)\s+AL[UV][MN][NMU]I?[OA])\b\W{0,3}",
     re.IGNORECASE,
 )
 #: Las marcas de antes del 2026-12-02, que no necesitan ver la mayúscula del nombre.
 _EL_EXAMINADO_DE_SIEMPRE = re.compile(
-    r"\b(?:DEL\s+ALUMN[OA]|DE\s+LA\s+ALUMNA|AL\s+SENOR|A\s+LA\s+SENORITA|DEL\s+POSTULANTE|DEL\s+SR|DE\s+LA\s+SRTA"
+    r"\b(?:D[EO]L\s+ALUMN[OA]|DE\s+LA\s+ALUMNA|AL\s+SENOR|A\s+LA\s+SENORITA|DEL\s+POSTULANTE|DEL\s+SR|DE\s+LA\s+SRTA"
     r"|AL?\s+(?:LA\s+)?ALUMN[OA](?:\s+DE\s+ESTA\s+FACULTAD)?)\b",
     re.IGNORECASE,
 )
@@ -2643,7 +2847,27 @@ def _alumno_del_texto(texto: str, conocidas: Collection[str] = ()) -> str | None
             nombre = _plano(en_mayusculas.group(0)).strip() if en_mayusculas else None
             if nombre and es_nombre_de_persona(nombre, conocidas):
                 return " ".join(nombre.split())
+        # «… al alumno de esta Facultad, señor:» y el nombre a máquina en su
+        # renglón, en mayúsculas. La capa sucia rompe la Facultad («P^^
+        # cuitad»), lee los dos puntos como una «I» («senorI») y mete por medio
+        # las manchas de la hoja («-t Vt f .»): se toma el primer nombre en
+        # mayúsculas tras el señor (UPD3859700 hoja 92, 2026-12-04).
+        senor = _EL_SENOR_ANTES_DEL_NOMBRE.search(tras[:LETRAS_HASTA_EL_SENOR])
+        if senor is not None:
+            en_mayusculas = _NOMBRE_EN_MAYUSCULAS.search(tras[senor.end() : senor.end() + LETRAS_HASTA_EL_NOMBRE])
+            nombre = _plano(en_mayusculas.group(0)).strip() if en_mayusculas else None
+            if nombre and es_nombre_de_persona(nombre, conocidas):
+                return " ".join(nombre.split())
     return None
+
+
+#: El tratamiento que precede al nombre del alumno, en singular: «señor:»,
+#: «señorita», con los dos puntos leídos como «I». «Señores» no: es el acta de varios.
+_EL_SENOR_ANTES_DEL_NOMBRE = re.compile(r"(?i)\bsen(?:or|ora|orita)I?\b")
+#: Hasta dónde detrás de «alumno» puede ir el señor: «de esta Facultad,».
+LETRAS_HASTA_EL_SENOR = 60
+#: Hasta dónde detrás del señor puede ir el nombre: las manchas de la hoja por medio.
+LETRAS_HASTA_EL_NOMBRE = 160
 
 
 #: Las palabras cortas que son enteras en un nombre: «PAZ- REY», «DE- LA» no se pegan.
@@ -2740,6 +2964,9 @@ def _plano_del_examen(texto: str) -> str:
         palabra = hallado.group(3)
         if (
             palabra.startswith("PREPARATORI")
+            # «SUPLETORIO», «SUPLITORIO», «SUFLETORIO» se parecen a PREPARATORIO
+            # y no lo son: el supletorio salía preparatorio (UPD3859689, 2026-12-03).
+            or re.match(r"SU[PF]L", palabra)
             or "TOR" not in palabra
             or difflib.SequenceMatcher(None, palabra, "PREPARATORIO").ratio() < PARECIDO_DEL_PREPARATORIO
         ):
@@ -2907,6 +3134,20 @@ def _mas_larga_creciente(enteros: Sequence[int | None]) -> list[int]:
     return serie[::-1]
 
 
+def _seguidos_de_una_vecina(enteros: Sequence[int | None]) -> list[int | None]:
+    """Los números que van seguidos de la anterior o de la siguiente acta (la 8 tras la 7, o antes de la 9); los demás, ``None``."""
+    return [
+        valor
+        if valor is not None
+        and (
+            (indice > 0 and enteros[indice - 1] == valor - 1)
+            or (indice + 1 < len(enteros) and enteros[indice + 1] == valor + 1)
+        )
+        else None
+        for indice, valor in enumerate(enteros)
+    ]
+
+
 def _se_parece_al_numero(leido: int | None, esperado: int) -> bool:
     """Si lo leído puede ser ese número mal leído: nada, «1520» que lo lleva dentro (152), o una cifra cambiada (43, 73)."""
     if leido is None:
@@ -2915,7 +3156,7 @@ def _se_parece_al_numero(leido: int | None, esperado: int) -> bool:
     return otro in texto or (len(texto) == len(otro) and sum(a != b for a, b in zip(texto, otro, strict=True)) == 1)
 
 
-def numeros_de_la_serie(numeros: Sequence[str | None]) -> list[str | None]:
+def numeros_de_la_serie(numeros: Sequence[str | None], *, hueco_de_una: bool = False) -> list[str | None]:
     """Los números de las actas de un libro, con el que se leyó mal llevado al de su serie; ``None`` donde no se cambia.
 
     Los exámenes de Odontología van numerados de uno en uno: la 151, la 152, la
@@ -2930,20 +3171,37 @@ def numeros_de_la_serie(numeros: Sequence[str | None]) -> list[str | None]:
     puntas del libro, la serie sigue si sus ``ACTAS_QUE_FIJAN_LA_SERIE`` actas
     van de uno en uno. Lo que no cabe justo se queda: el libro puede repetir
     o saltar un número de verdad («Acta #141» dos veces, 1952-1959).
+
+    Con ``hueco_de_una``, el acta sola entre la 3 y la 5 es la 4 aunque lo
+    leído no se le parezca. Entre dos números fijos que dejan sitio justo para
+    una no cabe otra; ni en un hueco donde otra acta ya trae el suyo: en «3,
+    11, 5, ?, 7» la 5 confirma que la «11» es la 4 («Acta # 4.», UPD3859712,
+    1963). Y la serie
+    la fijan sólo los números que van seguidos de una vecina (la 2 y la 3, la 8
+    y la 9): entre «2, 3, 44, 5, 46, 4, 8, 9» la creciente más larga empata
+    entre «2, 3, 5, 8» y «2, 3, 4, 8», y la segunda deja sin corregir el hueco.
     """
     enteros = [int(n) if n and n.isdigit() else None for n in numeros]
     corregidos: list[str | None] = [None] * len(numeros)
-    fijos = _mas_larga_creciente(enteros)
+    fijos = _mas_larga_creciente(_seguidos_de_una_vecina(enteros) if hueco_de_una else enteros)
 
-    def poner(indice: int, esperado: int) -> None:
-        if esperado > 0 and enteros[indice] != esperado and _se_parece_al_numero(enteros[indice], esperado):
+    def poner(indice: int, esperado: int, *, sin_parecido: bool = False) -> None:
+        if esperado > 0 and enteros[indice] != esperado and (
+            sin_parecido or _se_parece_al_numero(enteros[indice], esperado)
+        ):
             corregidos[indice] = str(esperado)
 
     for antes, despues in zip(fijos, fijos[1:], strict=False):
         huecos = despues - antes - 1
         if huecos and enteros[despues] - enteros[antes] - 1 == huecos:  # type: ignore[operator]
+            # El hueco de una sola, o uno donde otra acta ya trae el número que
+            # le toca («3, 11, 5, ?, 7»: la 5 confirma que la «11» es la 4).
+            confirmado = huecos == 1 or any(
+                enteros[antes + paso] == enteros[antes] + paso  # type: ignore[operator]
+                for paso in range(1, huecos + 1)
+            )
             for paso in range(1, huecos + 1):
-                poner(antes + paso, enteros[antes] + paso)  # type: ignore[operator]
+                poner(antes + paso, enteros[antes] + paso, sin_parecido=hueco_de_una and confirmado)  # type: ignore[operator]
     if len(fijos) > ACTAS_QUE_FIJAN_LA_SERIE:
         primero, segundo = fijos[0], fijos[ACTAS_QUE_FIJAN_LA_SERIE - 1]
         if enteros[segundo] - enteros[primero] == segundo - primero:  # type: ignore[operator]
@@ -2954,6 +3212,79 @@ def numeros_de_la_serie(numeros: Sequence[str | None]) -> list[str | None]:
             for indice in range(ultimo + 1, len(enteros)):
                 poner(indice, enteros[ultimo] + (indice - ultimo))  # type: ignore[operator]
     return corregidos
+
+
+#: El número con que empieza la serie de un año: el libro que numera sus
+#: sesiones desde 1 cada enero puede no traer legible la 1 («Año de 1.962» la
+#: reemplaza), y empieza en la 2.
+PRIMERAS_DEL_ANIO = 2
+
+
+def numeros_por_series_anuales(
+    numeros: Sequence[str | None], anios: Sequence[int | None]
+) -> list[str | None]:
+    """Los números de las sesiones de un libro de consejo llevados a su serie, que empieza otra vez cada año.
+
+    UPD3859712, Consejo Directivo de Medicina 1960-1963, a mano: el secretario
+    numera desde 1 cada enero, escribe «Acta # 4» y el «#» se lee como cifra
+    («44», «46») o como letra («Acta f 4», «A 6»), y su 7 parece un 4 (la 27
+    sale «24», la 24 «21»). La IA y el OCR dicen lo mismo y se equivocan juntos.
+
+    El libro se parte en series donde el número baja -- a la 1 o la 2, o con el
+    año de la fecha que sube --, y cada serie se corrige con
+    ``numeros_de_la_serie`` (con ``hueco_de_una``): el acta entre dos números
+    que dejan sitio justo para ella es la que falta. Lo que no cabe justo se
+    queda como se leyó. ``None`` donde no se cambia.
+    """
+    corregidos: list[str | None] = []
+    for desde, hasta in _series_del_libro(numeros, anios):
+        corregidos.extend(numeros_de_la_serie(numeros[desde:hasta], hueco_de_una=True))
+    return corregidos
+
+
+def _series_del_libro(numeros: Sequence[str | None], anios: Sequence[int | None]) -> list[tuple[int, int]]:
+    """Dónde empieza y acaba cada serie del libro: donde la numeración vuelve a empezar."""
+    enteros = [int(n) if n and n.isdigit() else None for n in numeros]
+    cortes = [0]
+    previo: int | None = None
+    anio_previo: int | None = None
+    for indice, (numero, anio) in enumerate(zip(enteros, anios, strict=True)):
+        sube_el_anio = anio is not None and anio_previo is not None and anio > anio_previo
+        if previo is not None and indice > cortes[-1]:
+            # Baja a la 1 o la 2, o baja con el año que sube; o, con el año que
+            # sube, no se leyó o repite la anterior («Lectura del Acta #31»).
+            baja = numero is not None and numero < previo and (numero <= PRIMERAS_DEL_ANIO or sube_el_anio)
+            if baja or (sube_el_anio and (numero is None or numero <= previo)):
+                cortes.append(indice)
+        if numero is not None:
+            previo = numero
+        if anio is not None:
+            anio_previo = anio
+    cortes.append(len(numeros))
+    return list(zip(cortes, cortes[1:], strict=False))
+
+
+def sospechosas_de_anuladas(numeros: Sequence[str | None], anios: Sequence[int | None]) -> list[int]:
+    """Las sesiones que pueden estar anuladas a mano: las que repiten número en su serie y la anterior a cada una.
+
+    El secretario de UPD3859712 tachó con una X el Acta 7 y el Acta 8 de 1961
+    (págs. 74-81), escribió «Anulada» en diagonal y las reescribió en limpio
+    (82-90): el libro trae «6, 7, 8, 7, 8». El OCR no ve la palabra y leyó «6,
+    7, 8, 6, 8». Con el número ya corregido por su serie
+    (``numeros_por_series_anuales``), lo que sigue repitiendo número es la
+    anulada o su copia, y la anulada puede ir justo antes de la repetida (la 7,
+    antes de la 8). Sólo esas se miran enteras, con la IA: en el libro de 76
+    actas, seis hojas.
+    """
+    corregidos = [c or n for c, n in zip(numeros_por_series_anuales(numeros, anios), numeros, strict=True)]
+    sospechosas: set[int] = set()
+    for desde, hasta in _series_del_libro(numeros, anios):
+        vistas = Counter(n for n in corregidos[desde:hasta] if n and n.isdigit())
+        for indice in range(desde, hasta):
+            numero = corregidos[indice]
+            if numero and vistas[numero] > 1:
+                sospechosas.update(i for i in (indice - 1, indice) if i >= desde)
+    return sorted(sospechosas)
 
 
 #: «QUINTO EXAMEN PREPARATORIO DE GRADO» en el asunto: «QUINTO PREPARATORIO».
@@ -3629,14 +3960,32 @@ def completar_acta(acta: ActaDeConsejo, texto: str) -> ActaDeConsejo:
     # Del examen, la lectura general sólo vale si es el nombre de una persona:
     # toma el membrete, «SIDAD DE CARTAGENA» (2026-11-28).
     general = leido.nombre if examen is None or es_nombre_de_persona(leido.nombre) else None
+    # El acta de nota final de 1974-1978 nombra a su alumno en el renglón de la
+    # nota, «"<NOMBRE>--Tres setenta y uno-(3.71)"»; si es uno solo, es el suyo.
+    # Y su número va tras el título impreso: «ACTA DE GRADO COLECTIVO Nº 0003»,
+    # «ACTA DE GRADO - Nº 0004» (UPD3859700 hojas 119, 122 y 132, 2026-12-03).
+    de_la_nota = alumnos_de_la_nota_final(texto) if examen is None else []
     nuevo = replace(
         acta,
         # El acta de examen de Odontología sí lo trae arriba: «Acta No 132» (2026-11-27).
-        numero=acta.numero or numero_del_consejo or (numero_del_examen(texto) if examen is not None else None) or leido.numero,
+        numero=acta.numero
+        or numero_del_consejo
+        or (numero_del_examen(texto) if examen is not None else None)
+        or leido.numero
+        or (numero_y_rango(texto)[0] if examen is None else None),
         fecha=acta.fecha or fecha_de_grado(texto),
         # En el acta antigua el lector moderno toma pedazos del texto corrido
         # («HICHO LO QUE ANTECEDE» por nombre): manda lo que lee el formato antiguo.
-        nombre=acta.nombre or del_examen or alumno_del_consejo or general,
+        # El renglón de la nota antes que una lectura general que no es de
+        # persona, que toma frases del cuerpo: «PARA CONSTANCIA DE TODO LO
+        # EXPUESTO». Si la general es una persona («alumno: <NOMBRE>»), manda
+        # ella: viene en el orden natural y la nota en el de la lista.
+        nombre=acta.nombre
+        or del_examen
+        or alumno_del_consejo
+        or (general if general and es_nombre_de_persona(general) else None)
+        or (en_el_orden_del_cuerpo(de_la_nota[0], texto) if len(de_la_nota) == 1 else None)
+        or general,
         # El de un examen, completo: un preparatorio sin el ordinal no lo es.
         titulo=next(
             (
@@ -3821,8 +4170,9 @@ _DEL_GRADO = re.compile(
     r"FARMACEUT|INGENIER|ABOGAD|ADMINISTRAD|ECONOMIST|CONTADOR|PSICOLOG|TRABAJADOR|TECNOLOG|TECNIC|"
     r"NUTRICION|FONOAUDIOLOG|BIOLOG|MATEMATIC|FISIC|HISTORIADOR|FILOSOF|COMUNICADOR|ARQUITECT|"
     r"PROFESIONAL|NORMALISTA|SOCIOLOG|ANTROPOLOG|LINGUIST|ESTADISTIC|ZOOTECNIST|AGRONOM|VETERINARI|PREPARATORIO|"
-    # Los otros exámenes de Medicina (UPD3859689, 2026-11-30).
-    r"SUPLETORIO|HABILITACION|REVALIDACION|EXAMEN DE REVISION|EXAMEN FINAL"
+    # Los otros exámenes de Medicina (UPD3859689, 2026-11-30), y la suficiencia
+    # y la admisión, que el PDF perdía: «NOMBRE.pdf» (2026-12-03).
+    r"SUPLETORIO|HABILITACION|REVALIDACION|EXAMEN DE REVISION|EXAMEN FINAL|EXAMEN DE SUFICIENCIA|EXAMEN DE ADMISION"
 )
 
 
@@ -4149,7 +4499,13 @@ _ENCABEZADO_DEL_LIBRO = re.compile(
 #: Las cifras de un número del encabezado, con los puntos y las barras que les
 #: pone la IA: «12.008.001.», «05409.169», «054/11254».
 _CIFRAS_DEL_NUMERO = r"\d(?:\d|[./](?=\d))*"
-_NUMERO_DEL_ENCABEZADO = re.compile(rf"\W{{0,4}}(?:(?:N[O0]?(?![A-Z])\.?|#)\W{{0,4}})?(?P<numero>{_CIFRAS_DEL_NUMERO})")
+# «N2 0003»: así lee el OCR «Nº 0003»; sin esa alternativa delante, el número era el 2.
+_NUMERO_DEL_ENCABEZADO = re.compile(
+    rf"\W{{0,4}}(?:(?:N2(?=\s+\d)|N[O0]?(?![A-Z])\.?|#)\W{{0,4}})?(?P<numero>{_CIFRAS_DEL_NUMERO})"
+)
+#: Lo que el título imprime entre «Acta de Grado» y su número: «ACTA DE GRADO
+#: COLECTIVO Nº 0003» (UPD3859700 hoja 119, 2026-12-03).
+_CALIFICATIVO_DEL_ENCABEZADO = re.compile(r"\W{0,3}(?:COLECTIV[OA]S?|ESPECIAL|INDIVIDUAL|EXTRAORDINARI[OA])\b")
 #: «… Nº 05408120 a 05408124», «05412351 - 05412353», «054/1289-a 054/1320»,
 #: «2007001, 2007002»: el rango de los números de la promoción. El separador es
 #: obligatorio: el «7» suelto debajo de «Acta N° 04» es el folio de la hoja.
@@ -4194,12 +4550,61 @@ LETRAS_DE_LA_CABEZA = 40
 LETRAS_DE_UN_CIERRE = 20
 #: «al estudiante x x x portador», «al estudiante _______, portador», «al
 #: estudiante ……. portador»: el formulario sin el nombre, porque son varios.
+#: Posesivos: la racha de rayas no se devuelve (3000 puntos sin «PORTA» detrás
+#: tardaban 1,4 s; 2026-12-04).
 _ESTUDIANTE_EN_BLANCO = re.compile(
-    r"\bESTUDIANTE\W{0,3}(?:(?:X\W{0,3}){2,}|[\\_.\-]{3,}[\s\\_.,\-]*)\W{0,3}PORTA"
+    r"\bESTUDIANTE\W{0,3}(?:(?:X\W{0,3}){2,}|[\\_.\-]{3,}+[\s\\_.,\-]*+)\W{0,3}PORTA"
 )
-#: «… el título de Especialista a - - - - - Portador», «a ……… portador(a)»: el
-#: graduado en blanco sin la palabra «estudiante».
-_GRADUADO_EN_BLANCO = re.compile(r"\bA\W{0,3}(?:[\\_.\-]\W{0,2}){3,}\W{0,3}PORTA")
+#: Lo que hay entre la «a» y «Portador» cuando el graduado está en blanco: sólo
+#: signos y rayas. Posesivo: no hay letras dentro, así que el tramo es uno solo.
+_TRAMO_DEL_GRADUADO = re.compile(r"\bA([\W_]*+)PORTA")
+#: Las rayas del renglón en blanco.
+_RAYAS = frozenset("\\_.-")
+
+
+def _graduado_en_blanco(letras: str) -> bool:
+    """«… el título de Especialista a - - - - - Portador», «a ……… portador(a)»: el graduado en blanco sin «estudiante».
+
+    Dice lo mismo que la expresión que había -- hasta tres signos tras la «a»,
+    tres rayas o más (``\\ _ . -``) con hasta dos signos tras cada una, y hasta
+    tres signos antes de «Portador» --, pero recorre el tramo una sola vez. La
+    expresión probaba todas las maneras de repartir una racha de puntos entre
+    rayas y signos, porque un punto es las dos cosas: 22 puntos sin «PORTA»
+    detrás tardaban 0,2 s, y cada dos más, el triple; con cuarenta, horas, y el
+    trabajo colgado sin latido (2026-12-04, «Ningún texto puede atascar al
+    bot»). Aquí se lleva a la vez cada reparto posible, que son pocos: en qué
+    parte va y cuántos signos lleva seguidos. Comparada con la expresión sobre
+    120.000 tramos al azar: ninguna diferencia.
+    """
+    for tramo in _TRAMO_DEL_GRADUADO.finditer(letras):
+        # («antes», signos) · («rayas», rayas hasta 3, signos) · («despues», signos)
+        estados: set[tuple] = {("antes", 0)}
+        for letra in tramo.group(1):
+            signo = letra != "_"  # el tramo sólo tiene signos (\W) y la raya baja
+            raya = letra in _RAYAS
+            siguientes: set[tuple] = set()
+            for parte, *cuenta in estados:
+                if parte == "antes":
+                    if signo and cuenta[0] < 3:
+                        siguientes.add(("antes", cuenta[0] + 1))
+                    if raya:
+                        siguientes.add(("rayas", 1, 0))
+                elif parte == "rayas":
+                    rayas, signos = cuenta
+                    if signo and signos < 2:
+                        siguientes.add(("rayas", rayas, signos + 1))
+                    if raya:
+                        siguientes.add(("rayas", min(rayas + 1, 3), 0))
+                    if signo and rayas >= 3:
+                        siguientes.add(("despues", 1))
+                elif signo and cuenta[0] < 3:
+                    siguientes.add(("despues", cuenta[0] + 1))
+            estados = siguientes
+            if not estados:
+                break
+        if any(parte == "despues" or (parte == "rayas" and cuenta[0] >= 3) for parte, *cuenta in estados):
+            return True
+    return False
 #: «a los siguientes estudiantes», «a las estudiantes»: la frase que nombra a varios.
 _A_LOS_ESTUDIANTES = re.compile(r"\bA\W+L[AO]S\W+(?:SIGUIENTES\W+)?ESTUDIANTES\b")
 #: Un renglón de la lista de graduados: «1. Karolay Acevedo Jiménez 45.521.842
@@ -4423,7 +4828,10 @@ def numero_y_rango(texto: str) -> tuple[str | None, str | None]:
     encabezado = _ENCABEZADO_DEL_LIBRO.search(letras)
     if encabezado is None:
         return None, None
-    numero = _NUMERO_DEL_ENCABEZADO.match(letras, encabezado.end())
+    desde_aqui = encabezado.end()
+    if calificativo := _CALIFICATIVO_DEL_ENCABEZADO.match(letras, desde_aqui):
+        desde_aqui = calificativo.end()
+    numero = _NUMERO_DEL_ENCABEZADO.match(letras, desde_aqui)
     if numero is None:
         return None, None
     desde = re.sub(r"\D", "", numero.group("numero"))
@@ -4783,7 +5191,7 @@ def acta_sin_terminar(texto: str) -> str | None:
     el papel la trajera (2026-11-13).
     """
     letras = _por_letra(texto or "")
-    if not (_GRADUADO_EN_BLANCO.search(letras) or _ESTUDIANTE_EN_BLANCO.search(letras)):
+    if not (_graduado_en_blanco(letras) or _ESTUDIANTE_EN_BLANCO.search(letras)):
         return None
     if graduados_de_la_lista(texto) or puestos_de_la_lista(texto) or estudiantes_declarados(texto):
         return None
@@ -4809,7 +5217,7 @@ def es_acta_colectiva(texto: str) -> bool:
         # El formulario con el graduado en blanco y su nombre en la lista de
         # abajo: «… en Salud Ocupacional a - - - - Portador …» y «1- Edgardo
         # José Niño Osorio» (hoja 35: la fila salía sin nombre; 2026-11-13).
-        or (lista and _GRADUADO_EN_BLANCO.search(letras))
+        or (lista and _graduado_en_blanco(letras))
         # «… a cuatro (4) estudiantes … Las graduandas son:» (hoja 60).
         or (estudiantes_declarados(texto or "") or 0) >= 2
     )

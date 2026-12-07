@@ -241,3 +241,143 @@ class TestLaVelocidad:
         lector = LectorDeManuscritos(OcrPorHoja(), ChatFalso(), ChatFalso())
         franjas = [_imagen(1200, alto) for alto in (100, 200, 300, 400, 500)]
         assert lector.read_many(franjas) == [f"hoja de {len(f)} bytes" for f in franjas]
+
+
+class TestCualquierLibroManuscrito:
+    """El libro escrito a mano que su capa no delata se reconoce por sus primeras hojas (2026-12-04).
+
+    Un libro sin capa de texto se leía en fila hoja por hoja: Tesseract en la
+    franja, el de pago, Tesseract en la hoja entera y el lector de manuscritos.
+    Pasadas unas hojas manuscritas, las demás van directo al lector de pago.
+    """
+
+    ENCABEZADO = "Resolución Número 7."
+    CUERPO = "El Decano de la Facultad, Resuelve:\nConcédese la licencia.\nDada en Cartagena a los dos días de Mayo de 1941."
+
+    class CascadaFalsa:
+        """``read`` es la cascada: Tesseract no puede y la lee el de pago, con confianza cero."""
+
+        def __init__(self, confianza_de_la_franja: float = 0.0, texto_impreso: str | None = None) -> None:
+            self.en_cascada = self.de_pago = 0
+            self._confianza = confianza_de_la_franja
+            self._impreso = texto_impreso
+
+        def read(self, image_png: bytes) -> OcrResult:
+            self.en_cascada += 1
+            if self._impreso is not None:
+                return OcrResult(text=self._impreso, mean_confidence=0.9)
+            return OcrResult(text=image_png.decode(), mean_confidence=self._confianza)
+
+        def read_remote(self, image_png: bytes) -> OcrResult:
+            self.de_pago += 1
+            return OcrResult(text=image_png.decode(), mean_confidence=0.0)
+
+    def _libro(self, hojas: int):
+        from fakes import FakePage, FakePageSource
+
+        return FakePageSource([FakePage(text="", header=self.ENCABEZADO, body=self.CUERPO) for _ in range(hojas)])
+
+    def test_la_regla_del_libro(self):
+        from resolutions.domain.lectura_de_manuscritos import es_un_libro_manuscrito
+
+        assert not es_un_libro_manuscrito(2, 0)
+        assert es_un_libro_manuscrito(3, 0)
+        # Un libro mezclado sigue probando primero con el OCR de casa.
+        assert not es_un_libro_manuscrito(3, 1)
+        assert es_un_libro_manuscrito(8, 2)
+
+    def test_sin_capa_las_primeras_hojas_lo_revelan_y_las_demas_van_directo(self):
+        from resolutions.application.pipeline import PageAnalyzer
+
+        fuente, ocr = self._libro(5), self.CascadaFalsa()
+        analizador = PageAnalyzer(ocr)
+        primeras = [analizador.analyse(fuente, n) for n in (1, 2, 3)]
+        # Las tres primeras, por el camino largo: la franja y la hoja por la cascada.
+        assert (ocr.en_cascada, ocr.de_pago) == (6, 0)
+        demas = [analizador.analyse(fuente, n) for n in (4, 5)]
+        # Las demás, directo al lector de pago: la franja y la hoja, sin Tesseract.
+        assert (ocr.en_cascada, ocr.de_pago) == (6, 4)
+        # La misma lectura por los dos caminos: el número de la cabeza, la fecha del pie.
+        for analisis in primeras + demas:
+            assert [c.code.value for c in analisis.candidates] == ["007"]
+            assert "Dada en Cartagena" in analisis.text
+        # Sin capa no hay capa mal decodificada que contar.
+        assert not any(a.mis_decoded for a in demas)
+
+    def test_un_libro_impreso_sin_capa_no_cambia(self):
+        from resolutions.application.pipeline import PageAnalyzer
+
+        fuente = self._libro(5)
+        ocr = self.CascadaFalsa(texto_impreso="RESOLUCIÓN No. 007 DE 1999\nEl Decano de la Facultad de Medicina")
+        analizador = PageAnalyzer(ocr)
+        for n in range(1, 6):
+            analizador.analyse(fuente, n)
+        assert ocr.de_pago == 0
+
+    def test_lo_aprendido_de_un_libro_no_pasa_al_siguiente(self):
+        from resolutions.application.pipeline import PageAnalyzer
+
+        ocr = self.CascadaFalsa()
+        analizador = PageAnalyzer(ocr)
+        uno, otro = self._libro(3), self._libro(1)
+        for n in (1, 2, 3):
+            analizador.analyse(uno, n)
+        analizador.analyse(otro, 1)
+        assert ocr.de_pago == 0
+
+    def test_el_pipeline_olvida_el_libro_al_terminar(self):
+        from resolutions.application.pipeline import (
+            ClassificationPipeline,
+            PipelineConfig,
+        )
+
+        ocr = self.CascadaFalsa()
+        pipeline = ClassificationPipeline(ocr, config=PipelineConfig(max_workers=1, verify_declarations=False))
+        pipeline.classify(self._libro(5))
+        assert ocr.de_pago == 4
+        assert pipeline._analyzer._libro is None
+
+
+class TestElPlazoDeLasConsultas:
+    """El paleógrafo y el conciliador esperan 75 s, no 120, y la respuesta lenta queda medida (2026-12-04)."""
+
+    def test_el_plazo_del_paleografo_y_del_conciliador(self, tmp_path):
+        from resolutions.adapters.lector_de_manuscritos import PLAZO_DE_UNA_CONSULTA
+        from resolutions.api.worker.taller import Taller
+
+        taller = Taller.desde(
+            {"job_id": "t", "source": str(tmp_path / "l.pdf"), "settings": {"output_dir": str(tmp_path)}}
+        )
+        lector = taller.lector_de_manuscritos(object(), "llave")
+        assert lector._paleografo._config.timeout_seconds == PLAZO_DE_UNA_CONSULTA
+        assert lector._conciliador._config.timeout_seconds == PLAZO_DE_UNA_CONSULTA
+        assert 60 < PLAZO_DE_UNA_CONSULTA < 120
+
+    def test_la_respuesta_lenta_queda_en_el_registro(self, monkeypatch, caplog):
+        import io
+        import json
+        import logging
+
+        from resolutions.adapters import mistral_resumen
+        from resolutions.adapters.mistral_resumen import MistralResumidor
+
+        class Respuesta(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+        cuerpo = {"choices": [{"message": {"content": "Resolución Número 7"}, "finish_reason": "stop"}]}
+        monkeypatch.setattr("urllib.request.urlopen", lambda *_, **__: Respuesta(json.dumps(cuerpo).encode()))
+        lector = MistralResumidor("llave", proveedor="mistral-paleografo")
+
+        monkeypatch.setattr(mistral_resumen, "SEGUNDOS_DE_UNA_RESPUESTA_LENTA", 3600)
+        with caplog.at_level(logging.INFO, logger=mistral_resumen.__name__):
+            lector.resumir("hoja")
+        assert "contestó en" not in caplog.text
+
+        monkeypatch.setattr(mistral_resumen, "SEGUNDOS_DE_UNA_RESPUESTA_LENTA", -1)
+        with caplog.at_level(logging.INFO, logger=mistral_resumen.__name__):
+            lector.resumir("hoja")
+        assert "mistral-paleografo contestó en" in caplog.text

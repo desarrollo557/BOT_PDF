@@ -210,6 +210,21 @@ def wilson_superior(errores: int, casos: int, z: float = Z_95) -> float:
     return min(1.0, (centro + margen) / (1 + z * z / casos))
 
 
+def wilson_inferior(errores: int, casos: int, z: float = Z_95) -> float:
+    """La cota inferior de Wilson de la tasa de error: lo menos que puede ser, con 95 % de confianza.
+
+    Sirve para decir «hay pruebas de que se equivoca más de tanto»: con un
+    error en diez casos es 0,018; con tres, 0,108 (2026-12-04, la auditoría del
+    consenso en ``application/aprendizaje_automatico.py``).
+    """
+    if casos <= 0:
+        return 0.0
+    p = errores / casos
+    centro = p + z * z / (2 * casos)
+    margen = z * math.sqrt(p * (1 - p) / casos + z * z / (4 * casos * casos))
+    return max(0.0, (centro - margen) / (1 + z * z / casos))
+
+
 def _beta_incompleta(x: float, a: float, b: float) -> float:
     """La beta incompleta regularizada I_x(a, b), por fracción continua (Numerical Recipes)."""
     if x <= 0.0:

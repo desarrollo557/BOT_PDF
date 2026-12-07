@@ -80,12 +80,37 @@ class TestLoQueElPapelDiceSerMandaSobreLaAccion:
     def test_separar_por_documento_no_pasa_por_el_reconocedor(
         self, rutas, monkeypatch
     ):
-        """Y no debe: reconocer cuesta doce pasadas de OCR que este camino no usa."""
-        def explota(_p):
-            raise AssertionError("no había que reconocer nada")
-        monkeypatch.setattr(worker, "_recognise", explota)
+        """Y no debe: reconocer cuesta doce pasadas de OCR que este camino no usa.
+
+        Se cuentan las llamadas en vez de reventar en ellas: la versión que
+        lanzaba un `AssertionError` pasaba en verde aunque el aviso de la ruta
+        sí reconocía, porque el aviso se traga cualquier excepción -- y así se
+        coló el OCR de doce hojas en cada PDF de correspondencia (2026-12-04).
+        """
+        llamadas = []
+        monkeypatch.setattr(worker, "_recognise", lambda _p: llamadas.append(1))
         worker.process_document_job(payload(TaskKind.SEGMENT))
         assert rutas == [("_segment_job", TaskKind.SEGMENT)]
+        assert llamadas == []
+
+    def test_el_aviso_de_separar_sale_del_patron_gratis(self, monkeypatch):
+        """Lo que la capa de texto ya dice basta para avisar, sin OCR."""
+        from types import SimpleNamespace
+
+        recibidos = []
+        monkeypatch.setattr(worker, "_anunciar", lambda *a, **k: None)
+        monkeypatch.setattr(worker, "_segment_job", lambda _p, _t, avisos: recibidos.append(avisos) or {})
+        monkeypatch.setattr(
+            worker,
+            "_reconocimiento_gratis",
+            lambda _p: SimpleNamespace(tipo=DocumentType.RESOLUCION, por="contenido", motivo="marcadores"),
+        )
+        llamadas = []
+        monkeypatch.setattr(worker, "_recognise", lambda _p: llamadas.append(1))
+        worker.process_document_job(payload(TaskKind.SEGMENT))
+        assert llamadas == []
+        assert len(recibidos) == 1 and len(recibidos[0]) == 1
+        assert "resoluciones" in recibidos[0][0]
 
 
 class TestLoQueElDesvioNoSeLleva:
@@ -144,9 +169,8 @@ class TestElAvisoDeQueLaAccionNoPega:
     """
 
     def test_avisa_cuando_el_papel_dice_ser_otra_cosa(self, monkeypatch):
-        monkeypatch.setattr(worker, "_recognise", lambda _p: DocumentType.RESOLUCION)
         monkeypatch.setattr(worker, "_anunciar", lambda *a, **k: None)
-        avisos = worker._aviso_de_ruta(payload(TaskKind.SEGMENT), worker._SIN_RECONOCER)
+        avisos = worker._aviso_de_ruta(payload(TaskKind.SEGMENT), DocumentType.RESOLUCION)
         assert len(avisos) == 1
         assert "resoluciones" in avisos[0]
         assert "Dividir en documentos" in avisos[0]
@@ -198,18 +222,6 @@ class TestElAvisoDeQueLaAccionNoPega:
             avisos=["las páginas dicen ser un legajo de resoluciones"],
         )
         assert informe["notices"] == ["las páginas dicen ser un legajo de resoluciones"]
-
-    def test_un_reconocedor_que_revienta_no_cancela_la_separacion(self, monkeypatch):
-        """El aviso es una comodidad; la separación es el trabajo.
-
-        Esta ruta no dependía del reconocedor hasta que llegó el aviso, y un PDF
-        que él no pueda abrir no puede impedir que la caja se separe.
-        """
-        def revienta(_p):
-            raise RuntimeError("no such file")
-        monkeypatch.setattr(worker, "_recognise", revienta)
-        monkeypatch.setattr(worker, "_anunciar", lambda *a, **k: None)
-        assert worker._aviso_de_ruta(payload(TaskKind.SEGMENT), worker._SIN_RECONOCER) == []
 
     def test_si_se_pide_por_tramite_se_usa_la_agrupacion_por_tramite(self, monkeypatch, tmp_path):
         """La opción elegida debe cambiar el agrupador, no sólo el nombre."""

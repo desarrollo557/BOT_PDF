@@ -180,7 +180,22 @@ def anotar_en_el_informe(report: dict, documento: str, pagina: int | None, revis
     if revisadas.estado == CORREGIDA:
         report.setdefault("notices", []).append(f"Fecha corregida en {documento}: {revisadas.nota}")
     if revisadas.estado in (CORREGIDA, A_REVISION):
-        resumen["detalle"].append({"documento": documento, "pagina": pagina, "estado": revisadas.estado, "nota": revisadas.nota})
+        detalle = {"documento": documento, "pagina": pagina, "estado": revisadas.estado, "nota": revisadas.nota}
+        if revisadas.estado == CORREGIDA:
+            # Cada corrección también por partes, no sólo en la nota: «lo que
+            # decía la fila → lo que dice el papel» es lo que enseña al modelo de
+            # fechas (``domain/aprendizaje.verdades_de_lo_confirmado``, 2026-12-04).
+            detalle["correcciones"] = [
+                {
+                    "campo": correccion.campo,
+                    "fila": correccion.dice_la_fila.strftime("%d/%m/%Y") if correccion.dice_la_fila else None,
+                    "papel": correccion.dice_el_papel.strftime("%d/%m/%Y"),
+                    "precision": revisadas.precision,
+                    "prueba": correccion.prueba,
+                }
+                for correccion in revisadas.correcciones
+            ]
+        resumen["detalle"].append(detalle)
     if revisadas.estado == A_REVISION:
         report.setdefault("review_queue", []).append(
             {"page": pagina or 1, "reason": f"revisor de fechas, {documento}: {revisadas.nota}"}

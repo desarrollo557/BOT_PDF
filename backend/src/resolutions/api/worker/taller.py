@@ -157,6 +157,7 @@ class Taller:
             ENCABEZADO_DEL_PALEOGRAFO,
             INSTRUCCIONES_DEL_CONCILIADOR,
             INSTRUCCIONES_DEL_PALEOGRAFO,
+            PLAZO_DE_UNA_CONSULTA,
             LectorDeManuscritos,
         )
         from ...adapters.mistral_resumen import MistralResumenConfig, MistralResumidor
@@ -164,7 +165,12 @@ class Taller:
         def chat(instrucciones: str, encabezado: str, proveedor: str) -> MistralResumidor:
             return MistralResumidor(
                 llave,
-                config=MistralResumenConfig(model="mistral-medium-latest", max_tokens=2200, temperatura=0.0),
+                config=MistralResumenConfig(
+                    model="mistral-medium-latest",
+                    max_tokens=2200,
+                    temperatura=0.0,
+                    timeout_seconds=PLAZO_DE_UNA_CONSULTA,
+                ),
                 consumo=self.consumo,
                 turnos=self.turnos_de_ia,
                 instrucciones=instrucciones,
@@ -839,6 +845,36 @@ class Taller:
             proveedor="mistral-marcas-de-la-esquina",
         )
         return LectorDeMarcasConVision(chat)
+
+    def lector_de_anuladas(self):
+        """Quien mira una hoja entera para ver si está anulada a mano, si se pidió la IA (2026-12-03).
+
+        El mismo chat mediano con visión que mira la esquina, con otra pregunta
+        (``adapters/marcas_de_la_esquina.py``). Sólo se le enseñan las hojas
+        sospechosas de un libro de consejo: las que repiten número en su serie y
+        la anterior a cada una. Con «Solo OCR», o sin llave, nadie.
+        """
+        if not self._con_ia():
+            return None
+        llave = self.settings.get("mistral_api_key")
+        if not llave:
+            return None
+
+        from ...adapters.marcas_de_la_esquina import LectorDeAnuladasConVision
+        from ...adapters.mistral_resumen import MistralResumenConfig, MistralResumidor
+        from ...domain.ficha_de_la_hoja import INSTRUCCIONES_PARA_VER_SI_ESTA_ANULADA
+
+        chat = MistralResumidor(
+            api_key=llave,
+            config=MistralResumenConfig(model="mistral-medium-latest", max_tokens=100, temperatura=0.0),
+            consumo=self.consumo,
+            turnos=self.turnos_de_ia,
+            instrucciones=INSTRUCCIONES_PARA_VER_SI_ESTA_ANULADA,
+            encabezado="Etiqueta de la hoja",
+            antes_de_pedir=self.control.check,
+            proveedor="mistral-acta-anulada",
+        )
+        return LectorDeAnuladasConVision(chat)
 
     def lector_de_pago(self):
         """Quien relee con la IA una hoja entera, si se pidió la IA.

@@ -169,15 +169,17 @@ class PyMuPDFPageSource:
         #: nombre --, de modo que MuPDF reconstruía la misma página tres o
         #: cuatro veces por cara.
         self._renglones: dict[int, tuple[list[TextLine], list[LineBox]]] = {}
-        #: Las páginas escaneadas al revés, que se rasterizan derechas.
-        self._al_reves: set[int] = set()
+        #: Las páginas escaneadas giradas -- de cabeza o acostadas -- y el giro
+        #: que las endereza, en grados como los aplica MuPDF: se rasterizan
+        #: derechas (``enderezar``, ``orientar_las_hojas``).
+        self._giros: dict[int, int] = {}
 
     @property
     def page_count(self) -> int:
         return self._document.page_count
 
-    def enderezar(self, page_number: int) -> None:
-        """Rasteriza esta página girada media vuelta: se escaneó al revés.
+    def enderezar(self, page_number: int, giro: int = 180) -> None:
+        """Rasteriza esta página girada ``giro`` grados: media vuelta si se escaneó al revés.
 
         La hoja de notas de Medicina va a veces cabeza abajo (INTERNADOS
         ROTATORIO 1978-1984, págs. 30, 59, 65): su pie, con el nombre, queda
@@ -186,8 +188,51 @@ class PyMuPDFPageSource:
         derecha. Su capa de texto, leída al revés, no dice dónde está nada:
         ``boxes_of`` no devuelve renglones y quien recorte usa la altura de las
         demás.
+
+        Un cuarto de vuelta -- 90 o 270 -- es la hoja que entró acostada
+        (``orientar_las_hojas``). Con 0 vuelve a rasterizarse como está.
         """
-        self._al_reves.add(page_number)
+        giro %= 360
+        if giro not in (0, 90, 180, 270):
+            raise ValueError(f"giro de {giro} grados: sólo 0, 90, 180 o 270")
+        if giro:
+            self._giros[page_number] = giro
+        else:
+            self._giros.pop(page_number, None)
+
+    def orientar_las_hojas(self) -> dict[int, int]:
+        """Endereza cada hoja que se escaneó girada, mirada en su tinta; devuelve las que giró y cuánto.
+
+        La de cabeza da media vuelta; la acostada -- el libro de lado en el
+        escáner --, un cuarto. Ante la duda se deja como vino
+        (``adapters.orientacion_de_la_hoja``). Las que ya se enderezaron a mano
+        no se tocan. Cuesta unos 25 ms por hoja: el libro de 300 hojas de
+        UPD3859712, siete segundos (2026-12-03).
+        """
+        from .orientacion_de_la_hoja import orientacion_de
+
+        giradas: dict[int, int] = {}
+        for numero in range(1, self.page_count + 1):
+            if numero in self._giros:
+                continue
+            latido.pulso()
+            try:
+                giro = orientacion_de(self._document[numero - 1]).giro
+            except Exception:  # noqa: BLE001 - una hoja que no se deja mirar se lee como vino
+                continue
+            if giro:
+                self.enderezar(numero, giro)
+                giradas[numero] = giro
+        return giradas
+
+    @property
+    def giros(self) -> dict[int, int]:
+        """Las páginas enderezadas y su giro: lo que el ensamblador aplica a sus PDF para que salgan derechas."""
+        return dict(self._giros)
+
+    def giro_de(self, page_number: int) -> int:
+        """Cuántos grados se gira esta página al rasterizarla: 0 si se escaneó derecha."""
+        return self._giros.get(page_number, 0)
 
     @property
     def clave_de_lo_leido(self) -> str:
@@ -253,13 +298,20 @@ class PyMuPDFPageSource:
         descartaría encabezados de verdad y perder una resolución en silencio es
         exactamente lo que esto viene a evitar.
         """
-        if page_number in self._al_reves:
+        # La capa de una hoja girada, leída de lado o de cabeza, no dice dónde
+        # está nada en la hoja derecha.
+        if page_number in self._giros:
             return []
         return list(self._renglones_de(page_number)[1])
 
     def size_of(self, page_number: int) -> tuple[float, float]:
-        """El ancho y el alto de la página, en puntos: para pasar cajas a fracciones."""
+        """El ancho y el alto de la página derecha, en puntos: para pasar cajas a fracciones.
+
+        La acostada que se endereza un cuarto de vuelta cambia el ancho por el alto.
+        """
         rect = self._document[page_number - 1].rect
+        if self._giros.get(page_number) in (90, 270):
+            return rect.height, rect.width
         return rect.width, rect.height
 
     def trozos_of(self, page_number: int) -> list[Trozo]:
@@ -340,16 +392,11 @@ class PyMuPDFPageSource:
         """
         latido.pulso()
         page = self._document[page_number - 1]
-        rect = page.rect
-        clip = pymupdf.Rect(
-            rect.x0 + band.x0 * rect.width,
-            rect.y0 + band.y0 * rect.height,
-            rect.x0 + band.x1 * rect.width,
-            rect.y0 + band.y1 * rect.height,
-        )
+        giro = self._giros.get(page_number, 0)
+        clip = _recorte(page.rect, _banda_sin_girar(band, giro))
         zoom = _INK_DPI / _PDF_DPI
         pixmap = page.get_pixmap(
-            matrix=pymupdf.Matrix(zoom, zoom),
+            matrix=pymupdf.Matrix(zoom, zoom).prerotate(giro),
             clip=clip,
             colorspace=pymupdf.csGRAY,
             alpha=False,
@@ -415,25 +462,25 @@ class PyMuPDFPageSource:
 
         ``girar`` da la banda tal cual, girada media vuelta: el renglón de un
         acta escaneada de cabeza (``render_girada``).
+
+        La banda se pide en la hoja derecha: en la que se enderezó
+        (``enderezar``) es la misma zona de la hoja que se ve derecha, y la
+        imagen sale derecha.
         """
         page = self._document[page_number - 1]
-        al_reves = (page_number in self._al_reves) != girar
+        giro = self._giros.get(page_number, 0)
         clip = None
         if band is not None:
-            if al_reves and not girar:
-                band = Band(1 - band.x1, 1 - band.y1, 1 - band.x0, 1 - band.y0)
-            rect = page.rect
-            clip = pymupdf.Rect(
-                rect.x0 + band.x0 * rect.width,
-                rect.y0 + band.y0 * rect.height,
-                rect.x0 + band.x1 * rect.width,
-                rect.y0 + band.y1 * rect.height,
-            )
+            # ``girar`` es la media vuelta de la banda tal cual está en la
+            # página: la que se tomaría sin enderezar, volteada.
+            clip = _recorte(page.rect, band if girar else _banda_sin_girar(band, giro))
+        if girar:
+            giro = (giro + 180) % 360
 
         zoom = dpi / _PDF_DPI
         matriz = pymupdf.Matrix(zoom, zoom)
         pixmap = page.get_pixmap(
-            matrix=matriz.prerotate(180) if al_reves else matriz,
+            matrix=matriz.prerotate(giro) if giro else matriz,
             clip=clip,
             # Greyscale: Tesseract binarises anyway, and it is a third of the
             # bytes to move around per page.
@@ -480,7 +527,7 @@ class PyMuPDFPageSource:
         megas -- devuelve ``None`` y quien pregunta rasteriza como siempre.
         """
         page = self._document[page_number - 1]
-        if page.rotation or page_number in self._al_reves:
+        if page.rotation or page_number in self._giros:
             return None
         imagenes = page.get_images(full=True)
         if len(imagenes) != 1:
@@ -535,6 +582,33 @@ class PyMuPDFPageSource:
 
     def __exit__(self, *_: object) -> None:
         self.close()
+
+
+def _banda_sin_girar(band: Band, giro: int) -> Band:
+    """La zona de la página sin girar que se ve en ``band`` de la página girada ``giro`` grados.
+
+    MuPDF, al girar con ``prerotate``, lleva la fracción (u, v) de la página a
+    (1 - v, u) con 90, a (1 - u, 1 - v) con 180 y a (v, 1 - u) con 270. Aquí se
+    deshace: en la acostada de UPD3859712 que se endereza con 270, la franja de
+    arriba de la hoja derecha es el borde derecho de la página escaneada.
+    """
+    if giro == 90:
+        return Band(band.y0, 1 - band.x1, band.y1, 1 - band.x0)
+    if giro == 180:
+        return Band(1 - band.x1, 1 - band.y1, 1 - band.x0, 1 - band.y0)
+    if giro == 270:
+        return Band(1 - band.y1, band.x0, 1 - band.y0, band.x1)
+    return band
+
+
+def _recorte(rect: pymupdf.Rect, band: Band) -> pymupdf.Rect:
+    """La banda, en fracciones de la página, en puntos de la página."""
+    return pymupdf.Rect(
+        rect.x0 + band.x0 * rect.width,
+        rect.y0 + band.y0 * rect.height,
+        rect.x0 + band.x1 * rect.width,
+        rect.y0 + band.y1 * rect.height,
+    )
 
 
 def _mediana(muestras: bytes, ancho: int, alto: int) -> int:

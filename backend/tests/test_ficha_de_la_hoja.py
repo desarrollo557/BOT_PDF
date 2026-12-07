@@ -30,7 +30,6 @@ from resolutions.domain.ficha_de_la_hoja import (
     marcas_de_la_respuesta,
     numera_sus_actas,
     razonar_las_hojas,
-    tipo_impreso,
 )
 
 _MEMBRETE = (
@@ -128,10 +127,6 @@ class TestLaFicha:
         assert apertura_en("UNIVERSIDAD DE CARTAGENA, A LAS 8 P.M. DEL DIA 15") is None
         assert apertura_en("SN LA CIUCLARL DE CARTAJENA, A LOE 15 DIAS") is not None
         assert apertura_en("JTTIN 1Q CIUDAD DE CARTAGENA, A LOS 27 DIAS") is not None
-
-    def test_el_tipo_impreso_solo_si_lo_califica(self):
-        assert tipo_impreso(_ESPECIAL_1967) == "ACTA DE GRADO ESPECIAL"
-        assert tipo_impreso(_PROMOCION_1971) is None
 
 
 class TestElRazonamiento:
@@ -301,7 +296,8 @@ class TestLasMarcasDeLaEsquina:
         hojas = [_COLECTIVA_1966, _SUCIA, _SUCIA]
         assert _razonado_hoja_por_hoja(reparto, hojas).reparto is reparto
         razonado = _razonado_hoja_por_hoja(reparto, hojas, {3: _numerada(45)})
-        assert [(t.en_el_pdf, t.ceremonia) for t in razonado.reparto.tramos] == [((1,), False), ((2,), True), ((3,), True)]
+        # Lo que abre el número es un acta, y se lee como acta (2026-12-03).
+        assert [(t.en_el_pdf, t.ceremonia) for t in razonado.reparto.tramos] == [((1,), False), ((2,), True), ((3,), False)]
         assert 3 in razonado.abren
 
 
@@ -495,3 +491,140 @@ class TestLasActasATintaGastada:
         hojas = [_COLECTIVA_1965, _GRADO_MARZO_1977, _GRADO_MAYO_1977, _GRADO_ENERO_1978]
         razonado = _razonado_hoja_por_hoja(reparto, hojas)
         assert [t.en_el_pdf for t in razonado.reparto.tramos] == [(1,), (2,), (3,), (4,)]
+
+
+# -- Cada «En la ciudad de…, a los… días» es otra acta (2026-12-03) ---------------
+
+#: Diciembre de 1974: abre, y su hoja no cierra.
+_SIN_CERRAR_1974 = _MEMBRETE + (
+    "ACTA DE GRADO COLECTIVO No 0002.-\nPromoción - 1.974.-\nGraduación - Dic. 20/74.-\nCeremonia - privada.-\n"
+    "\"En la ciudad de Cartagena, a los 20 días del mes de Diciembre de 1.974, se instaló en el Decanato de la "
+    "Facultad de Medicina el Honorable Consejo Directivo, con el fin de acordar la nota final de grado de los alumnos:\n"
+    + "".join(f"{n}-PAZ ROMERO LUIS NUMERO {n}------------ 3,70\n" for n in range(1, 12))
+)
+#: Noviembre de 1965: el título no se lee y de la apertura queda «a los 26 días»;
+#: el OCR perdió el mes, el año y «se instaló» (UPD3859700 hoja 85).
+_ESPECIAL_1965 = _MEMBRETE + (
+    "hc'^h to;: grado especial;\nEn la ciudad de Cartagena, a los 26 días\n"
+    "integrada por los doctores PEDRO MORA RUIZ, Decano; LUIS RIVAS PAZ, Decano Asociado, con el fin de conferir el "
+    "grado de doctor en Medicina y Cirugía, a los alumnos de esta Facultad, señores:\nTOMAS LARA REY\nABEL PINTO VEGA.-\n"
+)
+#: Febrero de 1975: la ciudad partida, «En Iboiada l do Cartagena, a loo 14 días» (hoja 121).
+_COLECTIVA_1975 = _MEMBRETE + (
+    "ACTA DlGRADO COLECTIVO Ns OOO3.-.\nPromocltn 1.974.-\nCraduQ^ón : Pob. 14/75#-\nCGrcmorj-c : Solomno.-\n"
+    "\"En Iboiada l do Cartagena, a loo 14 días dol mos do Pobfo-\nro do .975, so instalé on ol Decanato de la "
+    "Facultad do Me\ndicina el Honorable Consejo Directivo, integrado por los doctores: PEDRO MORA RUIZ, Decano\n"
+)
+#: Marzo de 1975: el OCR desordenó los renglones, y «a los 17 días… se instaló» va
+#: delante de la ciudad (hoja 122).
+_GRADO_MARZO_1975 = _MEMBRETE + (
+    "Ng 104.-\n*’ ACTA J)S CtRACO - KS 0004.-\nProTnoción - 1,974.-\nGrclaaci'n - Marzo 17/75.-\nCorcmonia - Privada.-\n"
+    "a los 17 días dol eíos do Marso-“'->\ninstalé en el Pecan to do la Facultad de Medici\n\"En la ciudad do Cartagena\n"
+    "de 1.975, so\nna el Honorable Consejo Directivo, integrado por los doctores: PEDRO MORA RUIZ, Decano; LUIS RIVAS PAZ\n"
+)
+#: Abril de 1976, a tinta gastada: «ciudad da Oartagons», sin el día, y debajo un
+#: renglón con «Universidad de» que no es el membrete (hoja 127).
+_GRADO_ABRIL_1976 = _MEMBRETE + (
+    "Secretaría\nACTA\nPr oaíQ ci í n-1,97C.-\n, Gradúa ció p -\"30\ndo .Abril/76,1- Cc'rosionia:\n"
+    "—ciudad da Oartagons.\n1.976, sir;instalI\nde la Universidad de 0srta4'ena, el Hancr^bio n-\n"
+    "V® de esta l'oeultad, inte-radc oor ]©n ©i\nPEDRO MORA RUIZ, Uocans; LUIS RIVAS PAZ DCT- Ri'o\n"
+)
+#: La hoja de las firmas: la fórmula del cierre lleva su «en la ciudad de…, a los… días».
+_FIRMAS_DE_1974 = _MEMBRETE + (
+    "y para constancia de todo lo expuesto se firma la presente acta en la ciudad de Cartagena, a los 20 días del mes "
+    "de Diciembre de 1.974.-\nPEDRO MORA RUIZ\nDecano\nLUIS RIVAS PAZ\nSecretario\n"
+)
+
+
+class TestCadaAperturaEsOtraActa:
+    """El operador, 2026-12-03: «cada vez que diga En la ciudad de…, a los… días de…, es un acta diferente, ya sea colectiva».
+
+    UPD3859700: las hojas 85, 121, 122, 124, 127 y 128 abren cada una su acta
+    con su apertura, y salían pegadas a la de delante porque el OCR se comió su
+    título.
+    """
+
+    def test_la_apertura_sola_abre_aunque_la_de_delante_no_cierre(self):
+        decisiones = razonar_las_hojas([ficha_de_la_hoja(1, _SIN_CERRAR_1974), ficha_de_la_hoja(2, _ESPECIAL_1965)])
+        assert decisiones[1].decision == ABRE and decisiones[1].segura
+        assert "cada «En la ciudad de…, a los… días» es otra acta" in decisiones[1].razones
+        assert actas_razonadas(decisiones) == [(1,), (2,)]
+
+    def test_a_los_dias_sin_mes_ni_anio(self):
+        from resolutions.domain.ficha_de_la_hoja import dice_a_los_dias
+
+        ficha = ficha_de_la_hoja(85, _ESPECIAL_1965)
+        assert ficha.titulo is None and ficha.apertura and ficha.fecha_de_apertura is None
+        assert dice_a_los_dias(", A LOS 26 DIAS INTEGRADA POR")
+        assert dice_a_los_dias(", A LOO 14 DIAS DOL MOS DO")
+        assert dice_a_los_dias(" A LOS DIEZ Y SEIS (16) D^AS DEL MES")
+        assert not dice_a_los_dias(", A LOS ALUMNOS DE ESTA FACULTAD")
+        # «DA» es «de», no «días».
+        assert not dice_a_los_dias(" A LOS 3 DA LA FACULTAD")
+
+    def test_la_ciudad_partida_y_el_de_mal_leido(self):
+        assert apertura_en("EN IBOIADA L DO CARTAGENA, A LOO 14 DIAS") is not None
+        assert ficha_de_la_hoja(121, _COLECTIVA_1975).apertura
+        # «CIUDAD DA OARTAGONS» abre el cuerpo: el «Universidad de» de debajo no
+        # la deja en el membrete.
+        ficha = ficha_de_la_hoja(127, _GRADO_ABRIL_1976)
+        assert ficha.apertura and ficha.titulo is None
+
+    def test_los_renglones_desordenados_por_el_ocr(self):
+        ficha = ficha_de_la_hoja(122, _GRADO_MARZO_1975)
+        assert ficha.apertura and ficha.titulo is None and ficha.pagina_del_acta is None
+
+    def test_la_formula_del_cierre_no_abre(self):
+        ficha = ficha_de_la_hoja(2, _FIRMAS_DE_1974)
+        assert not ficha.apertura and ficha.cierre
+        decisiones = razonar_las_hojas([ficha_de_la_hoja(1, _SIN_CERRAR_1974), ficha])
+        assert actas_razonadas(decisiones) == [(1, 2)]
+
+    def test_la_hoja_2_no_abre_aunque_traiga_la_formula(self):
+        hoja_2 = _MEMBRETE + (
+            "Pág. Nº 2.-\nEn la ciudad de Cartagena, a los 20 días del mes de Diciembre de 1.974, firman los que "
+            "en ella intervinieron.\n"
+        )
+        decisiones = razonar_las_hojas([ficha_de_la_hoja(1, _SIN_CERRAR_1974), ficha_de_la_hoja(2, hoja_2)])
+        assert decisiones[1].decision != ABRE
+        assert actas_razonadas(decisiones) == [(1, 2)]
+
+    def test_la_franja_entera_no_se_mira_si_la_apertura_ya_abre(self):
+        from resolutions.domain.ficha_de_la_hoja import pide_otra_mirada
+
+        assert not pide_otra_mirada(ficha_de_la_hoja(2, _ESPECIAL_1965, _SIN_NUMERO))
+
+    def test_parte_tambien_lo_que_las_reglas_dejaron_como_ceremonia(self):
+        from resolutions.application.acta_consejo import _razonado_hoja_por_hoja
+        from resolutions.domain.acta_consejo import ActasDelPdf, TramoDeActa
+
+        reparto = ActasDelPdf(tramos=(TramoDeActa(1, 1), TramoDeActa(2, 3, ceremonia=True)))
+        razonado = _razonado_hoja_por_hoja(reparto, [_SIN_CERRAR_1974, _SUCIA, _ESPECIAL_1965])
+        # Lo que abre la apertura es un acta, y deja de ser de la ceremonia.
+        assert [(t.en_el_pdf, t.ceremonia) for t in razonado.reparto.tramos] == [((1,), False), ((2,), True), ((3,), False)]
+        assert 3 in razonado.abren
+
+    def test_la_hoja_2_escaneada_antes_va_con_el_acta_que_abre_en_la_ceremonia(self):
+        """UPD3859700 hojas 120-121: la «Pág. Nº 2» de la promoción de 1974 va delante de su hoja 1, el acta Nº 0003."""
+        from resolutions.application.acta_consejo import _razonado_hoja_por_hoja
+        from resolutions.domain.acta_consejo import ActasDelPdf, TramoDeActa
+
+        hoja_2 = _MEMBRETE + (
+            "Acta de Grado.- Promoción - 1.974 - Pág. Nº 2.-\n"
+            + "".join(f"{n}-GIL SOTO ANA NUMERO {n}------------ 3,60\n" for n in range(25, 37))
+            + "Para constancia de todo lo expuesto se firma la presente acta.\n"
+        )
+        # La lista de su hoja 1, con renglones que el OCR rompió en medio.
+        rotos = {5: "3^5-GIL SOTO ANA NUMERO 5", 9: "^^9-GIL SOTO ANA NUMERO 9", 14: "1^4-GIL SOTO ANA NUMERO 14"}
+        hoja_1 = _MEMBRETE + (
+            "ACTA DE GRADO COLECTIVO Nº 0003.-\nPromoción 1.974.-\nGraduación: Feb. 14/75.-\n"
+            "\"En la ciudad de Cartagena, a los 14 días del mes de Febrero de 1.975, se instaló en el Decanato de la "
+            "Facultad de Medicina el Honorable Consejo Directivo, con el fin de acordar la nota final de grado de los "
+            "alumnos que finalizaron su Internado Rotatorio:\n"
+            + "".join(rotos.get(n, f"{n}-PAZ ROMERO LUIS NUMERO {n}------------ 3,80") + "\n" for n in range(1, 25))
+        )
+        assert ficha_de_la_hoja(3, hoja_1).lista == (1, 24)
+        reparto = ActasDelPdf(tramos=(TramoDeActa(1, 1), TramoDeActa(2, 3, ceremonia=True)))
+        razonado = _razonado_hoja_por_hoja(reparto, [_COLECTIVA_1965, hoja_2, hoja_1])
+        assert razonado.anotado[1]["decision"] == VA_CON_OTRA and razonado.anotado[1]["con"] == 3
+        assert [(t.en_el_pdf, t.ceremonia) for t in razonado.reparto.tramos] == [((1,), False), ((3, 2), False)]

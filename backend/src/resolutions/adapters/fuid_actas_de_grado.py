@@ -242,7 +242,12 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
         # es la del acta, que lo dice, y no la de un graduado en blanco. Con el
         # nombre de su PDF, que es el del acta con su fecha, para encontrarlo.
         rotulo = (nombre_del_pdf(fila) if fila.get("acta_colectiva") else None) or acta
-        asunto = " - ".join(parte for parte in (rotulo, _leido(fila.get("titulo"))) if parte)
+        titulo = _leido(fila.get("titulo"))
+        if titulo and _plano(titulo) in _plano(rotulo):
+            # El PDF del acta de varios ya lleva su título: «ACTA DE GRADO
+            # VARIOS ESTUDIANTES - <primero> - ENFERMERA - ANULADA» (2026-12-03).
+            titulo = None
+        asunto = " - ".join(parte for parte in (rotulo, titulo) if parte)
         desde_hasta = (_numero_del_acta(fila).removesuffix(f" {ANULADA}"), NO_LEIDO)
     else:
         # El graduado (2026-11-05): el asunto es el nombre y la especialidad,

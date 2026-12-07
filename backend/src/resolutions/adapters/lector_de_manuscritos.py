@@ -97,6 +97,13 @@ ANCHO_PARA_EL_CHAT = 1600
 #: o tres consultas, y el tope común de la IA reparte los turnos. 8 desde el
 #: 2026-11-30: con 4, el libro de actas 3714 leía 2,2 hojas por minuto.
 HOJAS_A_LA_VEZ = 8
+#: Segundos que se le esperan al paleógrafo y al conciliador antes de repetir
+#: la consulta. Una respuesta normal tarda de 7 a 60 s; con 120 s, cada
+#: consulta que Mistral dejaba colgada paraba la hoja dos minutos, y el
+#: reintento siempre contestaba: 34 así en 41 minutos de la carpeta 13, que
+#: triplicaban lo que tardaba cada hoja (2026-12-04). 75 deja margen a la
+#: respuesta lenta pero buena.
+PLAZO_DE_UNA_CONSULTA = 75
 
 
 def _palabras(texto: str) -> list[str]:

@@ -59,6 +59,11 @@ _PALABRAS_DE_ENCABEZADO = frozenset(
         # la escriben las de decanatura de 2003 a 2010 (el OCR lee «Hola»).
         # Desde la hoja 2 la página sigue y no abre (``opens_a_resolution``).
         "HOJA", "HOLA",
+        # «Resolución Número 13 bis»: la BIS es otra resolución con el número
+        # de la anterior (``extraction.con_su_bis``). Sin ella, la 13 bis que va
+        # detrás de la 37 no abría y se archivaba dentro de la 37 (UPD3859705,
+        # 2026-12-04).
+        "BIS",
     }
 )
 

@@ -30,6 +30,7 @@ from collections.abc import Sequence
 from datetime import date
 
 from .fechas import fecha_de_expedicion
+from .text_distance import damerau_levenshtein
 
 #: Cuánto puede saltar la serie entre una resolución y la siguiente.
 SALTO_DE_LA_SERIE = 150
@@ -379,3 +380,281 @@ def copias_fuera_de_la_serie(codigos: Sequence[str | None]) -> set[str]:
         for codigo in codigos
         if codigo is not None and _DE_RECTORIA.match(codigo) and codigo not in serie
     }
+
+
+# -- el consecutivo de las resoluciones de la UdeC (2026-12-02) -----------------------------------------------
+#
+# El operador: «las resoluciones en UdeC de ahora en adelante, la idea es que
+# vayan los PDF en un orden consecutivo: si llevamos la resolución 23, y la
+# siguiente es 98, anexarás la resolución 98 a la 23». Y la excepción: «si no
+# vienen los números en consecutivo, no apliques la regla; sólo si desde el
+# primero o hay un seguimiento de más de 3 resoluciones en consecutivo». El
+# salto que rompe el orden es el lejano -- más de ``SALTO_QUE_SIGUE`` hacia
+# adelante -- o hacia atrás, también cuando cambia el año. Un número que abre
+# él mismo una racha de más de 3 seguidas es una serie nueva, no un anexo: si
+# no, un año entero quedaría pegado a la última del anterior.
+
+#: Cuánto puede saltar hacia adelante una resolución sin romper el orden: en el
+#: libro puede faltar alguna (23 → 25).
+SALTO_QUE_SIGUE = 5
+#: Cuántas resoluciones seguidas hacen que el libro «vaya en consecutivo»: más de 3.
+SEGUIDAS_PARA_EL_CONSECUTIVO = 4
+
+
+def _sigue(anterior: int | None, siguiente: int | None) -> bool:
+    return anterior is not None and siguiente is not None and 1 <= siguiente - anterior <= SALTO_QUE_SIGUE
+
+
+def _llena_su_hueco(huecos: set[int], ultimo: int, numero: int) -> bool:
+    """Si ``numero`` es uno que la cuenta acaba de saltar, a menos de ``SALTO_QUE_SIGUE`` de la última."""
+    return numero in huecos and ultimo - numero <= SALTO_QUE_SIGUE
+
+
+def _abre_su_racha(numeros: Sequence[int | None], desde: int) -> bool:
+    """Si la resolución ``desde`` abre una racha de más de 3 seguidas: es una serie nueva, no un anexo.
+
+    La que llena el hueco que la racha acaba de saltar también cuenta: el año
+    que empieza con la 001, la 002, la 004 y la 003 abre su serie igual que en
+    orden, y no se anexa entero a la última del año anterior (2026-12-04).
+    """
+    cuenta, previo = 1, numeros[desde]
+    huecos: set[int] = set()
+    for numero in numeros[desde + 1 :]:
+        if numero is None:
+            continue
+        if _sigue(previo, numero):
+            huecos.update(range(previo + 1, numero))
+            cuenta, previo = cuenta + 1, numero
+        elif previo is not None and _llena_su_hueco(huecos, previo, numero):
+            huecos.discard(numero)
+            cuenta += 1
+        else:
+            break
+        if cuenta >= SEGUIDAS_PARA_EL_CONSECUTIVO:
+            return True
+    return cuenta >= SEGUIDAS_PARA_EL_CONSECUTIVO
+
+
+def _el_consecutivo(numeros: Sequence[int | None]) -> tuple[dict[int, int], dict[int, int]]:
+    """Las anexas, con la anterior a la que van, y las que llenan su hueco, con la que las precede en la serie."""
+    anexas: dict[int, int] = {}
+    llenan: dict[int, int] = {}
+    ultima: int | None = None
+    racha = 0
+    huecos: set[int] = set()
+    for posicion, numero in enumerate(numeros):
+        if numero is None:
+            continue
+        if ultima is None:
+            ultima, racha = posicion, 1
+            continue
+        if _sigue(numeros[ultima], numero):
+            huecos.update(range(numeros[ultima] + 1, numero))
+            ultima, racha = posicion, racha + 1
+            continue
+        if _llena_su_hueco(huecos, numeros[ultima], numero):
+            # La que faltaba también es del libro: cuenta en la racha.
+            huecos.discard(numero)
+            llenan[posicion] = ultima
+            racha += 1
+            continue
+        if racha >= SEGUIDAS_PARA_EL_CONSECUTIVO and not _abre_su_racha(numeros, posicion):
+            anexas[posicion] = ultima
+            continue
+        ultima, racha, huecos = posicion, 1, set()
+    return anexas, llenan
+
+
+def anexas_por_el_consecutivo(numeros: Sequence[int | None]) -> dict[int, int]:
+    """Las resoluciones que rompen el consecutivo del libro y la anterior a la que van anexas, por su posición.
+
+    Sólo cuando el libro va en consecutivo: la racha que lleva tiene más de 3
+    resoluciones seguidas. Tras un anexo la cuenta sigue desde la última buena
+    -- 23, 98, 24: la 98 va anexa a la 23 y la 24 sigue a la 23 --. Las que no
+    tienen número no cuentan.
+
+    La que llena un hueco que la cuenta acaba de saltar no es un anexo: es la
+    que faltaba, encuadernada una hoja más allá -- la 023, la 025 y luego la
+    024 (UPD3859716, 1942; 2026-12-04) --. Sólo si el hueco quedó a menos de
+    ``SALTO_QUE_SIGUE`` de la última: una copia lejana sigue siendo un anexo.
+    Cuenta en la racha, y en la de la serie que empieza (``_abre_su_racha``).
+    Va a Revisión con su motivo (``llenan_su_hueco``).
+    """
+    return _el_consecutivo(numeros)[0]
+
+
+def llenan_su_hueco(numeros: Sequence[int | None]) -> dict[int, int]:
+    """Las que llenan el hueco que la cuenta acaba de saltar, con la posición de la que las precede en el papel.
+
+    No se anexan (``anexas_por_el_consecutivo``), pero no es la regla que dictó
+    el operador -- «rompe el orden el número que va hacia atrás» --: la hoja
+    va a Revisión con su motivo, y el revisor mira en el papel que sea la que
+    faltaba y no un anexo de la anterior (2026-12-04).
+    """
+    return _el_consecutivo(numeros)[1]
+
+
+# -- el número leído con una cifra de más, de menos o cambiada (2026-12-04) ----------------------------------------
+#
+# En el libro manuscrito del Decano de Medicina de 1939-1946 (UPD3859716) la
+# mano se lee con una cifra cambiada: «345» entre la 342 y la 344, «112» entre
+# la 411 y la 413, «083» entre la 052 y la 054, «096» y «097» entre la 024 y
+# la 028. Cada una salía con el nombre de otra: la «345» se juntaba con la 345
+# de verdad, dos hojas más allá, y la regla del consecutivo anexaba la «112» a
+# la 411.
+
+#: Cuántas resoluciones puede haber entre las dos que encierran el hueco.
+RACHA_QUE_SE_REPARA = 4
+#: Cuántas cifras puede cambiar una mala lectura: una sola.
+CIFRAS_DE_UNA_MALA_LECTURA = 1
+
+
+def numeros_reparados_por_la_serie(
+    numeros: Sequence[int | None],
+    ultimos: Sequence[int | None] | None = None,
+    dudosos: Sequence[bool] | None = None,
+) -> dict[int, int]:
+    """Las resoluciones cuyo número leído no es el que les da la serie: ``{posición: número}``.
+
+    Dos resoluciones encierran un hueco cuando entre ellas hay justo tantas
+    como números libres dejan: cada una tiene el suyo, en orden. Si lo leído
+    difiere de él en una sola cifra -- cambiada, de más, de menos, o dos
+    vecinas trocadas --, es una mala lectura y vale el de la serie. Lo que
+    difiere en más se respeta: puede ser otro papel, y lo juzga la regla del
+    consecutivo.
+
+    Salvo la única de un hueco de un solo número, leída hacia atrás: entre la
+    414 y la 416 sólo cabe la 415, y la mano se leyó «112» y «442»; entre la 035
+    y la 037, «024», y la hoja se iba al PDF de la 024, doce hojas antes
+    (UPD3859716, 2026-12-04). Lo leído hacia adelante -- la 98 entre la 23 y la
+    25 -- sigue siendo de la regla del consecutivo, como lo dictó el operador.
+
+    Libres son los números del hueco que no aparecen cerca: dos resoluciones
+    encuadernadas al revés -- la 025 antes de la 024 -- no le quitan su sitio a
+    la 026 y la 027 que siguen. Y no encierra nada un número que aparece dos
+    veces cerca: uno de los dos es el mal leído.
+
+    Lo leído que cabe en la serie tal cual no se toca, y el hueco no se
+    repara: en 40, 41, 44, 43, 45 la 44 encuadernada antes de la 43, con la 42
+    que falta, lo explica igual que una 42 mal leída, y ante la duda vale lo
+    leído. Cabe tal cual el número que queda entre las vecinas sin repetirse;
+    no cabe el que se repite cerca (la «345» con la 345 dos hojas más allá) ni
+    el que cae fuera de ellas (la «112» entre la 414 y la 416). Sin esto, un
+    hueco de verdad junto a dos al revés renombraba tres bien leídas, y la
+    serie del Consejo intercalada en la de la Presidencia, cuatro (revisión del
+    2026-12-04).
+
+    ``numeros``: el de cada resolución, en orden (``None`` la que no cuenta: la
+    BIS, la que trae su año, la de rectoría). ``ultimos``: el último que abre
+    su primera hoja, si trae varias (``hoja_compartida``). ``dudosos``: las
+    leídas de la imagen; el número de la capa de texto es el del papel y nunca
+    se toca.
+    """
+    if ultimos is None:
+        ultimos = numeros
+    presentes = [i for i, numero in enumerate(numeros) if numero is not None]
+    reparados: dict[int, int] = {}
+    k = 0
+    while k < len(presentes):
+        desde = presentes[k]
+        ultimo = ultimos[desde] if ultimos[desde] is not None else numeros[desde]
+        cierra = None
+        for m in range(k + 1, min(k + 2 + RACHA_QUE_SE_REPARA, len(presentes))):
+            hasta = presentes[m]
+            entre = presentes[k + 1 : m]
+            hueco = numeros[hasta] - ultimo - 1
+            if hueco < 0 or hueco > len(entre) + 2 * RACHA_QUE_SE_REPARA:
+                continue
+            if any(ultimos[s] not in (None, numeros[s]) for s in entre):
+                # Una hoja del hueco abre varias: no se sabe cuántos números gasta.
+                break
+            ventana = [i for i in presentes[max(0, k - RACHA_QUE_SE_REPARA) : m + 1 + RACHA_QUE_SE_REPARA] if i != hasta]
+            if any(numeros[i] == numeros[hasta] for i in ventana):
+                continue
+            vecinas = {numeros[i] for i in ventana if i not in entre}
+            libres = [n for n in range(ultimo + 1, numeros[hasta]) if n not in vecinas]
+            if len(libres) == len(entre):
+                if any(
+                    _cabe_como_se_leyo(numeros, posicion, esperado, ventana, entre, numeros[hasta])
+                    for posicion, esperado in zip(entre, libres, strict=True)
+                ):
+                    continue
+                cierra = m
+                # La única de un hueco de un solo número: entre la 414 y la 416
+                # sólo cabe la 415, aunque la mano se lea «112» (UPD3859716).
+                sola = hueco == 1 and len(entre) == 1
+                for posicion, esperado in zip(entre, libres, strict=True):
+                    leido = numeros[posicion]
+                    if leido == esperado or not (dudosos is None or dudosos[posicion]):
+                        continue
+                    if _una_mala_lectura(leido, esperado) or (sola and leido < esperado):
+                        reparados[posicion] = esperado
+                break
+        k = cierra if cierra is not None else k + 1
+    _la_de_un_hueco_de_varios(numeros, ultimos, dudosos, presentes, reparados)
+    return reparados
+
+
+def _la_de_un_hueco_de_varios(
+    numeros: Sequence[int | None],
+    ultimos: Sequence[int | None],
+    dudosos: Sequence[bool] | None,
+    presentes: Sequence[int],
+    reparados: dict[int, int],
+) -> None:
+    """La que quedó fuera de la serie en un hueco de varios números, si uno solo de los libres está a una cifra de lo leído.
+
+    «1469» entre la 144 y la 147, con la 145 sin leer en el papel, es la 146
+    (UPD3859716, pág. 308): el hueco tiene dos números y una sola leída, y la
+    cuenta no lo encierra. Sólo lo leído con una cifra de más que las de su
+    serie -- no puede ser de ella tal cual --, y con un único candidato: con
+    dos, se respeta. Lo demás de un hueco de varios lo juzga la regla del
+    consecutivo: sin saber qué hoja abre dos, la «38» entre la 26 y la 29
+    puede ser la 28 o no.
+    """
+    for indice in range(1, len(presentes) - 1):
+        posicion = presentes[indice]
+        leido = numeros[posicion]
+        if leido is None or posicion in reparados or not (dudosos is None or dudosos[posicion]):
+            continue
+        anterior, siguiente = presentes[indice - 1], presentes[indice + 1]
+        desde = reparados.get(anterior, ultimos[anterior] if ultimos[anterior] is not None else numeros[anterior])
+        hasta = reparados.get(siguiente, numeros[siguiente])
+        if desde is None or hasta is None or not 2 <= hasta - desde <= RACHA_QUE_SE_REPARA + 1:
+            continue
+        if len(str(leido)) <= len(str(hasta)):
+            continue
+        ventana = presentes[max(0, indice - RACHA_QUE_SE_REPARA) : indice + 1 + RACHA_QUE_SE_REPARA]
+        otras = {numeros[i] for i in ventana if i != posicion}
+        cerca = [n for n in range(desde + 1, hasta) if n not in otras and _una_mala_lectura(leido, n)]
+        if len(cerca) == 1:
+            reparados[posicion] = cerca[0]
+
+
+def _cabe_como_se_leyo(
+    numeros: Sequence[int | None],
+    posicion: int,
+    esperado: int,
+    ventana: Sequence[int],
+    entre: Sequence[int],
+    cierre: int,
+) -> bool:
+    """Si lo leído en ``posicion`` puede ser de la serie tal cual: queda entre sus vecinas y no se repite cerca.
+
+    Las vecinas son las de fuera del hueco: en 072, «013», «014», 075 la 013 no
+    deja dentro a la 014.
+    """
+    leido = numeros[posicion]
+    if leido is None or leido == esperado:
+        return False
+    if leido == cierre or any(numeros[i] == leido for i in ventana if i != posicion):
+        return False
+    vecinas = [n for n in (*(numeros[i] for i in ventana if i not in entre), cierre) if n is not None]
+    return min(vecinas) < leido < max(vecinas)
+
+
+def _una_mala_lectura(leido: int, esperado: int) -> bool:
+    """Si ``leido`` es ``esperado`` con una cifra cambiada, de más, de menos o dos vecinas trocadas."""
+    return damerau_levenshtein(f"{leido:03d}", f"{esperado:03d}", ceiling=CIFRAS_DE_UNA_MALA_LECTURA) <= (
+        CIFRAS_DE_UNA_MALA_LECTURA
+    )

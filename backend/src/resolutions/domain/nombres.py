@@ -340,28 +340,42 @@ _UN_SOLO_ALUMNO = re.compile(r"\b(?:ALUMN[OA]|ESTUDIANTE|POSTULANTE|EXAMINANDO|G
 #: la lista, la promoción, «los siguientes estudiantes». «Los alumnos» suelto
 #: no: el acta de uno dice «fueron distribuidas entre los alumnos las
 #: cuestiones» o «en presencia de los alumnos» (UPD3859683 pág. 57, 2026-12-02).
+#: La lista, la de alumnos: «LISTA» suelta era la firma de un profesor mal
+#: leída en el formulario de un solo alumno, «AL Lista. Mirozo» (UPD3859702
+#: pág. 367, 2026-12-03).
 _VARIOS_ALUMNOS = re.compile(
-    r"\b(?:LISTA|PROMOCION|GRADUANDOS|EGRESADOS|SIGUIENTES\s+(?:ALUMN[OA]S|ESTUDIANTES|GRADUANDOS))\b"
+    r"\b(?:LISTA\s+(?:DE\s+)?(?:L[OA]S\s+)?(?:ALUMN|ESTUDIANT|GRADUAND|GRADUAD|EGRESAD|BACHILLER)\w*"
+    r"|SIGUIENTE\s+LISTA|LISTA\s+SIGUIENTE"
+    r"|PROMOCION|GRADUANDOS|EGRESADOS|SIGUIENTES\s+(?:ALUMN[OA]S|ESTUDIANTES|GRADUANDOS))\b"
 )
 #: Lo que sigue al «Sr.» de un profesor: «el Sr. Dr. N., Presidente de la Facultad».
 _DE_UN_PROFESOR = frozenset({"DR", "DOCTOR", "DRES", "DRA", "PROFESOR", "PROF"})
 
 
+#: A quiénes examina el acta de varios: los alumnos, y en los exámenes de
+#: revisión y de admisión de 1926-1932 los aspirantes a ingresar (UPD3859689).
+_QUIENES_SE_EXAMINAN = (
+    r"alumn[oa]s|estudiantes|aspirantes|postulantes|bachilleres|j[óo]venes|candidatos|examinandos"
+)
 #: «… presentados por los alumnos A, B, C y D, en el 1er examen
 #: preparatorio» (UPD3859683, 1913), «… de los Tres alumnos A, B y C»: el
 #: acta de varios. En el texto tal cual, con sus mayúsculas.
 _LOS_ALUMNOS = re.compile(
     # «de -\nlos alumnos»: el guion del renglón entre las dos palabras (UPD3859700 pág. 112).
     r"\b(?:por|de|a)[\s\-–]+l[oa]s\s+(?:(?:dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|\d{1,2})\s+)?"
+    # «de los siguientes alumnos: A, B y C» (UPD3859689 págs. 164-168, 1944).
+    r"(?:siguientes\s+)?"
     # «de los alumnos: Agapito N., Emiliano N., …», con los dos puntos (UPD3859689 pág. 163).
-    r"(?:alumn[oa]s|estudiantes)"
+    # Y los aspirantes a ingresar de 1926-1932: «a los aspirantes N. y N.», «a
+    # los Bachilleres N. y N.», «los postulantes N. y N.» (págs. 68-78).
+    rf"(?:{_QUIENES_SE_EXAMINAN})"
     # «a los alumnos de esta Facultad, señores: A y B» (1967), «de los alumnos
     # que finalizaron su Internado 1.961/1.962 señores: A 3,82 B 4,30» (1962);
     # UPD3859700, 2026-12-02.
     r"(?:\s+de\s+(?:esta|la)\s+Facultad(?:\s+de\s+[a-záéíóúñ]+(?:\s+y\s+[a-záéíóúñ]+)*)?(?=\s*(?:,|:|se[ñn]or|sres)))?"
     r"(?:\s+que\s+[^:;]{0,80}?(?=\s+(?:se[ñn]or|sres)))?"
     r"\W{0,3}(?:se[ñn]or(?:es|itas)|sres\.?|srtas\.?)?"
-    r"\s*:?\s+(?P<lista>(?:(?!\b(?:por|de|a)[\s\-–]+l[oa]s\s+(?:alumn|estudiant))[^;:]){3,300})",
+    rf"\s*:?\s+(?P<lista>(?:(?!\b(?:por|de|a)[\s\-–]+l[oa]s\s+(?:{_QUIENES_SE_EXAMINAN}))[^;:]){{3,300}})",
     re.IGNORECASE,
 )
 #: La nota que va tras cada alumno en la lista del acta: «… PEREZ 3,82 GUTIERREZ …».
@@ -372,6 +386,8 @@ _TRAS_LA_LISTA = re.compile(
     r"\b(?:en\s+el|en\s+la|en\s+los|en\s+las|para|con\s+el|que|quienes|el\s+resultado|el\s+jurado"
     r"|a\s+las?\s+\d|se\s+declar\w*|[dso]eclarad\w*|se[ñn]alad\w*|abiert\w*|presidid\w*|precid\w*"
     r"|las\s+siguientes|los\s+siguientes|fueron\s+llamad\w*"
+    # «… José N. F. El Tribunal Examinador quedó…» (UPD3859689 pág. 189).
+    r"|el\s+tribunal|el\s+c[oa]n?[cs]ejo"
     # «Abierto el acto», como lo deforma el OCR: «Aliento», «Ahiento», «Abirto».
     r"|aliento|ahiento|abirto)\b",
     re.IGNORECASE,
@@ -417,6 +433,26 @@ def alumnos_de_varios(texto: str | None) -> list[str]:
     return []
 
 
+def _tras_su_inicial(parte: str) -> list[str]:
+    """La parte de la lista partida tras la inicial que acaba un alumno: «Jose N. J. Efrain N.».
+
+    La lista sin comas del libro de supletorios (UPD3859689 pág. 45, 1946): la
+    inicial con su punto tras el nombre y un apellido es el segundo apellido y
+    acaba al alumno; en medio -- «Luis J. Torres» -- no.
+    """
+    trozos: list[str] = []
+    actual: list[str] = []
+    for palabra in parte.split():
+        plenas = [p for p in actual if len(p.strip(".,")) >= 3]
+        actual.append(palabra)
+        if re.fullmatch(r"[A-ZÁÉÍÓÚÑ]\.", palabra) and len(plenas) >= 2:
+            trozos.append(" ".join(actual))
+            actual = []
+    if actual:
+        trozos.append(" ".join(actual))
+    return trozos
+
+
 def _los_de_la_lista(hallada: re.Match[str]) -> list[str]:
     """Los alumnos de la lista que sigue a «los alumnos», hasta lo primero que no es un alumno."""
     # La nota tras cada alumno, como una coma: «EFRAIM … PEREZ 3,82 GUTIERREZ …».
@@ -427,7 +463,7 @@ def _los_de_la_lista(hallada: re.Match[str]) -> list[str]:
     # alumno: «el examen supletorio de los alumnos de Biología. El Consejo fue
     # integrado por los Profesores Drs. N. N., …» no nombra a ningún alumno, y
     # los profesores no son la lista (UPD3859689 págs. 15 y 17, 2026-12-02).
-    for parte in _ENTRE_ALUMNOS.split(lista):
+    for parte in (trozo for entre in _ENTRE_ALUMNOS.split(lista) for trozo in _tras_su_inicial(entre)):
         palabras = [palabra for palabra in re.sub(r"[^\wÑñ ]", " ", parte).split() if palabra]
         if not palabras:
             continue
@@ -490,9 +526,25 @@ def habla_de_varios_alumnos(texto: str | None) -> bool:
     «En presencia de los alumnos» no cuenta: lo dice también el acta de uno.
     """
     plano = " ".join(re.sub(r"[^A-Z ]", " ", clave(texto or "")).split())
-    if _VARIOS_ALUMNOS.search(plano) or alumnos_de_varios(texto):
+    if _VARIOS_ALUMNOS.search(plano) or _LOS_ASPIRANTES.search(plano) or alumnos_de_varios(texto):
         return True
     return any("PRESENCIA" not in hallado.group("entre") for hallado in _EXAMEN_DE_LOS_ALUMNOS.finditer(plano))
+
+
+#: Las actas de los exámenes de revisión y de admisión de 1926-1932, siempre de
+#: varios: «practicar los exámenes de revisión», «las composiciones de los
+#: aspirantes», «el examen de los tres candidatos», «verificar los exámenes de
+#: admisión para aspirantes a ingresar» (UPD3859689 págs. 62-113, 2026-12-03).
+#: Y los exámenes de varios alumnos en plural: «practicar los exámenes de
+#: habilitación en los cursos de…», «fueron examinados los alumnos que a
+#: continuación se expresan», «examinados dichos alumnos» (págs. 160 y 179).
+_LOS_ASPIRANTES = re.compile(
+    r"\bLOS\s+(?:\w+\s+)?EXAMENES\s+(?:DE\s+(?:REVISION|ADMISION|HABILITACION|REVALIDACION)|SUPLETORIOS)\b"
+    # «fue un examinador de los alumnos»: así lee el OCR «fueron examinados los alumnos» (pág. 178).
+    r"|\bEXAMINAD\w{0,3}\s+(?:DE\s+|A\s+)?(?:DICH[OA]S|L[OA]S)\s+(?:ALUMN[OA]S|ESTUDIANTES)\b"
+    r"|\b(?:DE|A|POR|PARA)\s+(?:LOS\s+)?(?:(?:DOS|TRES|CUATRO|CINCO|SEIS|SIETE|OCHO|NUEVE|DIEZ)\s+)?"
+    r"(?:ASPIRANTES|POSTULANTES|BACHILLERES|CANDIDATOS|EXAMINANDOS)\b"
+)
 
 
 def habla_de_un_solo_alumno(texto: str | None) -> bool:

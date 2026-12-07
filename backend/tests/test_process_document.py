@@ -316,6 +316,9 @@ class TestLasPuntasDeCadaResolucion:
     CIERRE = "Comuniquese y cumplase.\nDada en Cartagena, a 27 de septiembre de 1945.\nEl Decano.\nEl Secretario."
 
     def test_la_bis_detras_de_las_firmas_va_en_su_pdf(self):
+        # Desde el 2026-12-04 la BIS se lee con su número («00410 BIS»): abre
+        # su PDF por sí misma, con su nombre, y ya no hace falta partirla por
+        # las puntas ni mandarla a Revisión a que le revisen el número.
         assembler = FakeAssembler()
         use_case, _ = build(
             [
@@ -324,9 +327,36 @@ class TestLasPuntasDeCadaResolucion:
             ],
             assembler=assembler,
         )
+        use_case.execute(DOCUMENT, DESTINATION)
+        assert assembler.written == [("00410", [1]), ("00410 BIS", [2])]
+
+    def test_el_mismo_numero_tras_el_cierre_abre_su_pdf(self):
+        # El corte por las puntas, de punta a punta: la hoja que abre tras el
+        # cierre de la anterior, con el número de ella leído otra vez.
+        assembler = FakeAssembler()
+        use_case, _ = build(
+            [
+                FakePage(text=f"RESOLUCION No. 00410\n{BODY}\n{self.CIERRE}"),
+                FakePage(text=f"RESOLUCION No. 00410\n{BODY}\n{self.CIERRE}"),
+            ],
+            assembler=assembler,
+        )
         report = use_case.execute(DOCUMENT, DESTINATION)
         assert [paginas for _, paginas in assembler.written] == [[1], [2]]
         assert any("abre otra resolución" in item.reason for item in report.review_queue if item.page_number == 2)
+
+    def test_el_consecutivo_no_deshace_el_corte_por_las_puntas(self):
+        # La regla del consecutivo devolvía el tramo a la 042 de la que se
+        # partió, con un motivo que se citaba a sí mismo (revisión del 2026-12-04).
+        assembler = FakeAssembler()
+        use_case, _ = build(
+            [FakePage(text=f"RESOLUCION No. {n:03d}-1945\n{BODY}\n{self.CIERRE}") for n in (38, 39, 40, 41, 42, 42)],
+            assembler=assembler,
+        )
+        report = use_case.execute(DOCUMENT, DESTINATION)
+        assert [paginas for _, paginas in assembler.written] == [[1], [2], [3], [4], [5], [6]]
+        assert any("abre otra resolución" in item.reason for item in report.review_queue if item.page_number == 6)
+        assert not any("rompe el orden" in item.reason for item in report.review_queue)
 
     def test_la_hoja_que_sigue_sin_cierre_delante_no_se_parte(self):
         assembler = FakeAssembler()

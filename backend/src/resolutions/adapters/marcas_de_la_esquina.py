@@ -29,11 +29,13 @@ from PIL import Image, ImageDraw, ImageFont
 
 from ..application.ports import Band
 from ..domain.ficha_de_la_hoja import (
+    ESQUEMA_DE_LA_ANULADA,
     ESQUEMA_DE_LA_ESQUINA,
     ESQUINA_DERECHA,
     ESQUINA_IZQUIERDA,
     FRANJA_DE_ARRIBA,
     MarcasDeLaEsquina,
+    anulada_de_la_respuesta,
     marcas_de_la_respuesta,
 )
 
@@ -97,6 +99,54 @@ class LectorDeMarcasConVision:
             validar=lambda texto: marcas_de_la_respuesta(texto, pagina).leida,
         )
         return marcas_de_la_respuesta(respuesta, pagina)
+
+
+#: A cuánto se rasteriza la hoja entera para ver si está anulada: la X y la
+#: palabra «Anulada» cruzan la hoja y se ven a poca resolución; la letra, no hace falta.
+DPI_DE_LA_HOJA = 72
+#: La llave de la caché de la pregunta de la anulada.
+VERSION_DE_LA_ANULADA = "acta-anulada-1"
+
+
+class LectorDeAnuladasConVision:
+    """Mira una hoja entera con el chat con visión para ver si está anulada. Satisface `LectorDeAnuladas`.
+
+    UPD3859712 (2026-12-03): las Actas 7 y 8 de 1961 van tachadas con una X y
+    «Anulada» en diagonal sobre toda la hoja. Ni el OCR ve la palabra ni la
+    ficha la ve, porque sólo mira la franja de arriba. Sólo se pregunta por las
+    hojas sospechosas (``sospechosas_de_anuladas``), una por consulta, con su
+    etiqueta arriba a la izquierda, y cada respuesta queda en la caché.
+    """
+
+    def __init__(self, chat, dpi: int = DPI_DE_LA_HOJA) -> None:
+        self._chat = chat
+        self._dpi = dpi
+
+    def armar_la_hoja(self, source, pagina: int) -> bytes | None:
+        """La hoja entera, en grises, con la etiqueta «P74» encima; ``None`` si no se rasteriza."""
+        try:
+            hoja = Image.open(BytesIO(source.render(pagina, Band(0.0, 0.0, 1.0, 1.0), self._dpi))).convert("L")
+        except Exception:  # noqa: BLE001 - la hoja se queda sin mirar, como sin la IA
+            logger.warning("no se pudo rasterizar la página %s para ver si está anulada", pagina)
+            return None
+        alto_de_etiqueta = 70
+        lienzo = Image.new("L", (hoja.width, hoja.height + alto_de_etiqueta), 255)
+        ImageDraw.Draw(lienzo).text((10, 8), f"P{pagina}", fill=0, font=_fuente_de_etiqueta())
+        lienzo.paste(hoja, (0, alto_de_etiqueta))
+        salida = BytesIO()
+        lienzo.save(salida, "JPEG", quality=_CALIDAD_JPEG)
+        return salida.getvalue()
+
+    def esta_anulada(self, imagen: bytes, pagina: int) -> bool | None:
+        """Si la IA ve la hoja ``pagina`` anulada. Puede ir en otro hilo: no toca el PDF."""
+        respuesta = self._chat.preguntar(
+            f"P{pagina}",
+            imagenes=[imagen],
+            esquema=ESQUEMA_DE_LA_ANULADA,
+            version=VERSION_DE_LA_ANULADA,
+            validar=lambda texto: anulada_de_la_respuesta(texto, pagina) is not None,
+        )
+        return anulada_de_la_respuesta(respuesta, pagina)
 
 
 def _fuente_de_etiqueta():

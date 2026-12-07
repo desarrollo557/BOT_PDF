@@ -203,6 +203,23 @@ def _acta_consejo_job(payload: dict, *, grado: bool = False) -> dict:
     carpeta = taller.source.parent.name if payload.get("destination") else ""
 
     source = PyMuPDFPageSource(taller.source, taller.name)
+    # Las hojas escaneadas giradas -- acostadas o de cabeza -- se enderezan
+    # antes de leer nada: el OCR, la IA y las franjas las reciben derechas, y
+    # sus PDF salen derechos (UPD3859712, el operador, 2026-12-03: «existirán
+    # páginas en horizontal y vertical»). Sin pagar: se mira la tinta.
+    giros: dict[int, int] = {}
+    try:
+        _anunciar(payload, Stage.INVENTORYING, detail="mirando la orientación de cada hoja")
+        giros = source.orientar_las_hojas()
+    except Exception:  # noqa: BLE001 - sin orientar, se lee como vino
+        logger.warning("no se pudo mirar la orientación de las hojas de %s", taller.name, exc_info=True)
+    if giros:
+        logger.info(
+            "%s: %s hojas escaneadas giradas, enderezadas antes de leer: %s",
+            taller.name,
+            len(giros),
+            ", ".join(f"{numero} ({giro}°)" for numero, giro in sorted(giros.items())),
+        )
     try:
         outcome = InventariarActa(
             # El OCR de casa y nada más para leer el texto, elija lo que elija
@@ -216,6 +233,9 @@ def _acta_consejo_job(payload: dict, *, grado: bool = False) -> dict:
             # El número de acta a mano en la esquina de cada hoja, mirado antes
             # de cortar el libro de grados (2026-12-03).
             lector_de_marcas=taller.lector_de_marcas() if grado else None,
+            # El acta de consejo anulada a mano, mirada entera sólo si su número
+            # se repite en la serie del libro (UPD3859712, 2026-12-03).
+            lector_de_anuladas=None if grado else taller.lector_de_anuladas(),
             progress=taller.progress,
             control=taller.control,
             workers=int(taller.settings.get("page_workers") or 8),
@@ -309,6 +329,7 @@ def _acta_consejo_job(payload: dict, *, grado: bool = False) -> dict:
                     naming_prefix=None,
                     mayusculas=True,
                     nombre=taller.name,
+                    giros=giros,
                 ),
                 source=taller.source,
                 # Recortada como la de las demás habilidades: con el nombre

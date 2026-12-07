@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 from collections import Counter
+from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 from datetime import date
 
@@ -11,11 +13,13 @@ from ..domain.doctype import DocumentType, TypeVerdict, classify_pages
 from ..domain.extraction import (
     RENGLONES_DE_LA_CABECERA,
     RENGLONES_DE_LA_HOJA,
+    RENGLONES_DEL_NUMERO_DE_UNA_CIFRA,
     RawCandidate,
     abre_sin_numero,
     encabezado_sin_numero,
     extract_candidates,
     hoja_de,
+    numero_de_la_bis,
     siguiente_en_la_cabecera,
 )
 from ..domain.fechas import fecha_de_expedicion
@@ -24,7 +28,11 @@ from ..domain.hoja_compartida import (
     encabezados_de_la_hoja,
     las_que_siguen,
 )
-from ..domain.lectura_de_manuscritos import es_capa_de_manuscrito
+from ..domain.lectura_de_manuscritos import (
+    es_capa_de_manuscrito,
+    es_lectura_de_manuscrito,
+    es_un_libro_manuscrito,
+)
 from ..domain.legibility import garble_score, is_garbled
 from ..domain.page import PageClassification, Provenance
 from ..domain.plantilla_de_pagina import (
@@ -42,12 +50,22 @@ from ..domain.serie_del_legajo import (
     anios_del_legajo,
     copias_fuera_de_la_serie,
     numeros_por_la_serie,
+    numeros_reparados_por_la_serie,
     rango_de_anios_del_nombre,
 )
 from ..domain.title import extract_title
 from ..domain.titulo_impreso import titulo_impreso
 from . import lo_leido
-from .control import Cancelled, NullRunControl, RunControl, hilos, mapear
+from .control import (
+    Cancelled,
+    NullRunControl,
+    RunControl,
+    alguno_listo,
+    completados,
+    hilos,
+    hilos_que_esperan_turno,
+    mapear,
+)
 from .diagnostico import explicar
 from .ports import HEADER_BAND, Band, Crop, OcrEngine, PageSource, VisionOracle
 from .progress import NullProgressReporter, ProgressEvent, ProgressReporter, Stage
@@ -58,10 +76,15 @@ _DE_RECTORIA = re.compile(r"^\d{5,6}$")
 _CON_SU_ANIO = re.compile(r"^(\d{3})-(\d{4})$")
 #: El de una de facultad sin su año: «016».
 _SIN_SU_ANIO = re.compile(r"^\d{3}$")
+#: El de una BIS de facultad sin su año: «010 BIS» (``con_su_bis``, 2026-12-04).
+_BIS_SIN_SU_ANIO = re.compile(r"^(\d{3}) BIS$")
 #: Lo que puede ser el número de una resolución leído en la banda.
-_FORMA_DE_UN_NUMERO = re.compile(r"^(?:\d{3}(?:-\d{4})?|\d{5,6})$")
+_FORMA_DE_UN_NUMERO = re.compile(r"^(?:\d{3}(?: BIS)?(?:-\d{4})?|\d{5,6})$")
 #: El consecutivo de una de facultad, con su año o sin él.
 _CONSECUTIVO = re.compile(r"^(\d{3})(?:-\d{4})?$")
+#: El número que la serie puede reparar: tres cifras sin año, o cuatro -- una
+#: de más, «1469» por la 146 (UPD3859716, 2026-12-04).
+_REPARABLE_POR_LA_SERIE = re.compile(r"^\d{3,4}$")
 #: Los puntos de la plantilla de rectoría cuando debajo del encabezado firma el
 #: rector (``plantilla_de``): sólo con él es la respuesta de rectoría.
 _CON_EL_RECTOR = 3
@@ -80,6 +103,142 @@ def _legajo_de_facultad(analyses: list[PageAnalysis]) -> bool:
             if opens_a_resolution(candidate):
                 (de_rectoria if _DE_RECTORIA.match(candidate.code.value) else de_facultad).add(candidate.code.value)
     return len(de_facultad) >= 3 and len(de_facultad) > 2 * len(de_rectoria)
+
+
+def _numero_de_la_serie(codigo: ResolutionCode) -> int | None:
+    """El número de ``codigo`` en la serie de un libro de facultad sin año -- «041», o el de su BIS --, o ``None``."""
+    if _SIN_SU_ANIO.match(codigo.value):
+        return int(codigo.value)
+    if bis := _BIS_SIN_SU_ANIO.match(codigo.value):
+        return int(bis.group(1))
+    return None
+
+
+def _la_serie_tras(codigo: ResolutionCode, serie: ResolutionCode | None) -> ResolutionCode | None:
+    """La última de la serie tras abrir ``codigo``: él mismo, salvo una BIS, que no mueve la cuenta."""
+    if _BIS_SIN_SU_ANIO.match(codigo.value):
+        return serie
+    return codigo if _SIN_SU_ANIO.match(codigo.value) else None
+
+
+def _el_anio_de_las_bis(
+    corridas: list[tuple[ResolutionCode, list[int]]],
+    numeros: list[int | None],
+    completos: list[tuple[int | None, bool]],
+) -> list[tuple[int | None, bool]]:
+    """La BIS que no dice su año toma el de la resolución de su número, que la precede; si no está, el de la anterior.
+
+    La BIS se expide detrás de la de su número y no cuenta en la serie
+    (``numeros`` la trae como ``None``), así que la serie no le daba año: la
+    10 bis de 1925 se quedaba en «010 BIS» (UPD3859705, 2026-12-04).
+    """
+    resultado = list(completos)
+    for i, (codigo, _) in enumerate(corridas):
+        bis = _BIS_SIN_SU_ANIO.match(codigo.value)
+        if bis is None or resultado[i][0] is not None:
+            continue
+        anteriores = range(i - 1, -1, -1)
+        anio = next(
+            (resultado[j][0] for j in anteriores if numeros[j] == int(bis.group(1)) and resultado[j][0] is not None),
+            None,
+        ) or next((resultado[j][0] for j in anteriores if resultado[j][0] is not None), None)
+        resultado[i] = (anio, anio is not None)
+    return resultado
+
+
+def _entero(valor: str) -> int | None:
+    return int(valor) if valor.isdigit() and len(valor) <= 4 else None
+
+
+def _encabeza_su_hoja(candidato: RawCandidate) -> bool:
+    """Si la candidata es el encabezado de la hoja: arriba, sin palabras delante y no en una hoja siguiente."""
+    return (
+        candidato.line_index < RENGLONES_DEL_NUMERO_DE_UNA_CIFRA
+        and not any(c.isalpha() for c in candidato.context_before)
+        and (candidato.hoja is None or candidato.hoja < 2)
+    )
+
+
+def _el_que_sigue_en_la_banda(analysis: PageAnalysis, ancla: ResolutionCode) -> ResolutionCode | None:
+    """El número que sigue a ``ancla``, si la banda de la cabecera lo leyó en el encabezado de la hoja.
+
+    La lectura de la hoja entera puede decir otro: «Resolución Número 226»
+    donde la banda y el papel dicen 22 (UPD3859705, pág. 29), y la 22 se
+    quedaba con el número de la 21. La serie y la banda: dos fuentes iguales.
+    """
+    base = _numero_de_la_serie(ancla)
+    if base is None:
+        return None
+    for candidato in analysis.candidates:
+        if _encabeza_su_hoja(candidato) and _entero(candidato.code.value) == base + 1:
+            return ResolutionCode(value=f"{base + 1:03d}", raw=candidato.code.raw)
+    return None
+
+
+def _abre_la_que_sigue(analysis: PageAnalysis, ancla: ResolutionCode) -> bool:
+    """Si la hoja abre, con su encabezado, la resolución que sigue a ``ancla`` en la serie del libro.
+
+    El rector encargado de la Facultad firma también resoluciones del libro,
+    con el número que les toca: la 363, la 364 y la 365 de 1940 tras la 362
+    (UPD3859716, 2026-12-04). Con la plantilla de rectoría y el rector debajo
+    pasaban por la respuesta de rectoría a la abierta y se iban dentro de la
+    362. La serie y su encabezado: dos fuentes.
+    """
+    base = _numero_de_la_serie(ancla)
+    return base is not None and any(
+        opens_a_resolution(c) and _entero(c.code.value) == base + 1 for c in analysis.candidates
+    )
+
+
+def _el_que_sigue_en_otra_lectura(
+    analysis: PageAnalysis, leido: ResolutionCode, ancla: ResolutionCode
+) -> ResolutionCode | None:
+    """El número que sigue a la serie en vez del ``leido`` con que la hoja abrió, si otra lectura de la hoja lo dice.
+
+    La banda del encabezado leyó «425» donde el papel y la lectura de la hoja
+    entera dicen «42» (UPD3859705, pág. 58): la 425 rompía la serie y se
+    llevaba de la 42 a la 53, que la heredaban. Si la lectura de la hoja entera
+    trae el número que sigue -- en sus encabezados o en la cabecera -- y no el
+    leído, es ése: la serie y una lectura contra la otra. Sin ese respaldo el
+    leído se respeta, aunque salte: lo juzga después la regla del consecutivo.
+    Una BIS no rompe la serie y nunca se cambia.
+
+    Sólo con dos lecturas de verdad: el número, de la franja, y la hoja
+    entera manuscrita que vio algún encabezado. En la capa de texto el número
+    es el del papel, y en la franja impresa el texto de la hoja es la misma
+    lectura que dio el número: «RESOLUCION No. 004 DEL 3 DE FEBRERO» pasaba a
+    la 003 por el día de su fecha (revisión del 2026-12-04).
+    """
+    base = _numero_de_la_serie(ancla)
+    if base is None or not _SIN_SU_ANIO.match(leido.value):
+        return None
+    if analysis.provenance is not Provenance.OCR_REGION or analysis.por_la_banda or not analysis.encabezados:
+        return None
+    esperado, numero = base + 1, int(leido.value)
+    if numero == esperado or numero in analysis.encabezados:
+        return None
+    if esperado in analysis.encabezados or siguiente_en_la_cabecera(analysis.text, ancla) is not None:
+        return ResolutionCode(value=f"{esperado:03d}", raw=leido.raw)
+    return None
+
+
+def _la_abierta_en_otra_lectura(analysis: PageAnalysis, leido: ResolutionCode, abierta: ResolutionCode) -> bool:
+    """Si la hoja entera dice el número de la abierta y no el ``leido`` en la franja: la hoja sigue con ella.
+
+    En UPD3859716 (pág. 304) la franja leyó «148» y la hoja entera, como el
+    papel, «Resolución Nº 142»: la segunda hoja con el número de la 142. Con
+    el 148 la hoja se juntaba con la 148 de verdad, diez hojas más allá, y la
+    regla del consecutivo anexaba ese grupo entero a la 142 (revisión del
+    2026-12-04). La hoja que repite el número de la abierta es la resolución
+    misma, que sigue: la abierta y la hoja entera, dos fuentes, contra la franja.
+    Sólo con las dos lecturas de verdad, como ``_el_que_sigue_en_otra_lectura``.
+    """
+    if analysis.provenance is not Provenance.OCR_REGION or analysis.por_la_banda or not analysis.encabezados:
+        return False
+    base = _numero_de_la_serie(abierta)
+    if base is None or not _SIN_SU_ANIO.match(leido.value):
+        return False
+    return base in analysis.encabezados and int(leido.value) not in analysis.encabezados
 
 
 def _un_numero_por_resolucion(classifications: list[PageClassification]) -> list[PageClassification]:
@@ -157,9 +316,17 @@ def _las_que_abren_en_la_misma_hoja(
             resultado.append(clasificacion)
             continue
         numero, anio = int(hallado.group(1)), codigo.value[3:]
+        cabeceras = encabezados[clasificacion.page_number]
+        leido = stats.leido_y_cambiado.get(clasificacion.page_number)
+        if leido is not None and numero not in cabeceras:
+            # El número que la serie cambió no abre otra resolución en su hoja:
+            # el «345» de la hoja de la 343 es la 343 mal leída, y la hoja iba
+            # en dos PDF (UPD3859716, pág. 3; 2026-12-04). Si la hoja trae
+            # también el número nuevo, sí trae las dos.
+            cabeceras = tuple(n for n in cabeceras if n != leido)
         otras = tuple(
             ResolutionCode(value=f"{siguiente:03d}{anio}", raw=str(siguiente))
-            for siguiente in las_que_siguen(encabezados[clasificacion.page_number], numero)
+            for siguiente in las_que_siguen(cabeceras, numero)
         )
         if otras:
             clasificacion = replace(clasificacion, tambien_abre=otras)
@@ -374,6 +541,9 @@ class PipelineStats:
     #: Página -> el número que se leyó en la banda y el que dice la serie,
     #: cuando el leído era el de otra resolución del mismo año.
     numero_por_la_serie: dict[int, str] = field(default_factory=dict)
+    #: Página -> el número que se leyó en ella y la serie cambió. La hoja no abre
+    #: otra resolución con él (``_las_que_abren_en_la_misma_hoja``).
+    leido_y_cambiado: dict[int, int] = field(default_factory=dict)
     #: Las hojas antes de la primera resolución, y qué se hizo con ellas.
     previas: dict[int, str] = field(default_factory=dict)
     #: Páginas que abren una resolución sin número legible, y el que les dio
@@ -474,6 +644,38 @@ class PageAnalyzer:
     def __init__(self, ocr: OcrEngine, config: PipelineConfig | None = None) -> None:
         self._ocr = ocr
         self._config = config or PipelineConfig()
+        # Lo que van diciendo las hojas del libro que se está leyendo: cuántas
+        # salieron escritas a mano y cuántas impresas por el camino largo. Es
+        # del libro, no de la página, y las páginas se leen en varios hilos.
+        self._cerrojo = threading.Lock()
+        self._libro: PageSource | None = None
+        self._manuscritas = 0
+        self._impresas = 0
+
+    def es_libro_manuscrito(self, source: PageSource) -> bool:
+        """Si las hojas ya leídas de ``source`` dicen que el libro va escrito a mano."""
+        with self._cerrojo:
+            return self._libro is source and es_un_libro_manuscrito(self._manuscritas, self._impresas)
+
+    def _anotar_la_hoja(self, source: PageSource, *, manuscrita: bool, impresa: bool) -> None:
+        with self._cerrojo:
+            if self._libro is not source:
+                self._libro, self._manuscritas, self._impresas = source, 0, 0
+            antes = es_un_libro_manuscrito(self._manuscritas, self._impresas)
+            self._manuscritas += manuscrita
+            self._impresas += impresa
+            if not antes and es_un_libro_manuscrito(self._manuscritas, self._impresas):
+                logger.info(
+                    "el libro va escrito a mano (%d hojas manuscritas, %d impresas): "
+                    "las demás hojas van directo al lector de manuscritos",
+                    self._manuscritas,
+                    self._impresas,
+                )
+
+    def olvidar_el_libro(self) -> None:
+        """Suelta el libro leído: el siguiente empieza sin saber cómo está escrito."""
+        with self._cerrojo:
+            self._libro, self._manuscritas, self._impresas = None, 0, 0
 
     def analyse(self, source: PageSource, page_number: int) -> PageAnalysis:
         config = self._config
@@ -519,6 +721,14 @@ class PageAnalyzer:
 
         if es_capa_de_manuscrito(text):
             return self._hoja_manuscrita(source, page_number, text)
+        # Cualquier libro escrito a mano, lo diga su capa o no: sin capa, o con
+        # una que no parece la basura de la letra a mano, el libro se revela
+        # hoja por hoja -- Tesseract falla en la franja y la lee el de pago --.
+        # Pasadas unas cuantas así, las demás van directo al lector de
+        # manuscritos, la franja y la hoja a la vez y sin Tesseract: la misma
+        # lectura, sin la espera en fila (UPD3859716, 2026-12-04).
+        if self.es_libro_manuscrito(source):
+            return self._hoja_manuscrita(source, page_number, text, mis_decoded=mal_decodificada)
 
         band_image = source.render(page_number, config.header_band, config.ocr_dpi)
         band = self._ocr.read(band_image)
@@ -530,6 +740,14 @@ class PageAnalyzer:
         # su capa es la basura de la letra a mano, o si la banda la leyó el
         # lector de pago (su confianza es cero: el de casa no pudo).
         manuscrita = es_capa_de_manuscrito(text) or (bool(band.text.strip()) and band.mean_confidence <= 0)
+        # Impresa: el OCR de casa la leyó con confianza y con forma de palabras.
+        impresa = (
+            not manuscrita
+            and band.mean_confidence > 0
+            and bool(band.text.strip())
+            and not es_lectura_de_manuscrito(band.text, band.mean_confidence)
+        )
+        self._anotar_la_hoja(source, manuscrita=manuscrita, impresa=impresa)
         if candidates and not manuscrita:
             return PageAnalysis(
                 page_number=page_number,
@@ -578,7 +796,9 @@ class PageAnalyzer:
             sin_numero=manuscrita and not candidatos_de_la_hoja and abre_sin_numero_en_el_libro(full.text),
         )
 
-    def _hoja_manuscrita(self, source: PageSource, page_number: int, text: str) -> PageAnalysis:
+    def _hoja_manuscrita(
+        self, source: PageSource, page_number: int, text: str, *, mis_decoded: bool = True
+    ) -> PageAnalysis:
         """La hoja que la capa del escáner ya dice escrita a mano: la franja y la hoja, a la vez y sin Tesseract.
 
         Antes se leía en fila: la franja del encabezado -- Tesseract, que en la
@@ -613,7 +833,7 @@ class PageAnalyzer:
             text=full.text[: config.sample_chars],
             title=(extract_title(band.text, titulo_encima=True) if de_la_banda else None)
             or extract_title(full.text, titulo_encima=True),
-            mis_decoded=True,
+            mis_decoded=mis_decoded,
             plantilla=plantilla_de(full.text),
             encabezados=tuple(n for n, _ in encabezados_de_la_hoja(full.text)),
             sin_numero=not candidatos and abre_sin_numero_en_el_libro(full.text),
@@ -704,6 +924,7 @@ class ClassificationPipeline:
             # de la serie si el hueco lo dice; cada resolución con el año de su
             # papel, y las hojas de antes de la primera, con su dueño.
             classifications = self._los_sin_numero(classifications, analyses, stats)
+            classifications = self._reparados_por_la_serie(classifications, analyses, stats)
             classifications = self._con_su_anio(classifications, analyses, source, stats)
             classifications = self._las_previas(classifications, analyses, stats)
         return _las_que_abren_en_la_misma_hoja(_un_numero_por_resolucion(classifications), analyses, stats), stats
@@ -754,6 +975,54 @@ class ClassificationPipeline:
         return resultado
 
     @staticmethod
+    def _reparados_por_la_serie(
+        classifications: list[PageClassification], analyses: list[PageAnalysis], stats: PipelineStats
+    ) -> list[PageClassification]:
+        """El número leído con una cifra cambiada, por el que le da la serie (``numeros_reparados_por_la_serie``).
+
+        «345» entre la 342 y la 344 es la 343, y «112» entre la 411 y la 413, la
+        412 (UPD3859716, 2026-12-04). Sólo el número leído de la imagen: el de
+        la capa de texto es el del papel. Va a Revisión con lo que se leyó y lo
+        que dice la serie, porque son dos lecturas que no coinciden; el nombre
+        sale con el de la serie, que es la mejor de las dos.
+        """
+        # La hoja que abre otra vez el número abierto es otra resolución: «028»
+        # y «028» seguidas pueden ser la 028 y la 029.
+        corridas = _corridas(classifications, _abre_otra_vez(classifications, analyses))
+        encabezados = {a.page_number: a.encabezados for a in analyses if a.encabezados}
+        numeros: list[int | None] = []
+        ultimos: list[int | None] = []
+        dudosos: list[bool] = []
+        for codigo, indices in corridas:
+            primera = classifications[indices[0]]
+            numero = int(codigo.value) if _REPARABLE_POR_LA_SERIE.match(codigo.value) else None
+            # La hoja del libro que abre varias gasta los números de todas.
+            siguientes = (
+                las_que_siguen(encabezados.get(primera.page_number, ()), numero) if numero is not None else []
+            )
+            numeros.append(numero)
+            ultimos.append(siguientes[-1] if siguientes else numero)
+            dudosos.append(primera.provenance is not Provenance.TEXT_LAYER)
+        reparados = numeros_reparados_por_la_serie(numeros, ultimos, dudosos)
+        if not reparados:
+            return classifications
+        resultado = list(classifications)
+        for posicion, numero in reparados.items():
+            codigo, indices = corridas[posicion]
+            reparado = ResolutionCode(value=f"{numero:03d}", raw=codigo.raw)
+            for indice in indices:
+                if resultado[indice].code == codigo:
+                    resultado[indice] = replace(
+                        resultado[indice],
+                        code=reparado,
+                        ambiguous=resultado[indice].ambiguous or indice == indices[0],
+                    )
+            primera = classifications[indices[0]].page_number
+            stats.numero_por_la_serie[primera] = f"se leyó {codigo.value} y la serie dice {reparado.value}"
+            stats.leido_y_cambiado[primera] = int(codigo.value)
+        return resultado
+
+    @staticmethod
     def _con_su_anio(
         classifications: list[PageClassification],
         analyses: list[PageAnalysis],
@@ -794,14 +1063,17 @@ class ClassificationPipeline:
         fechas: list[date | None] = []
         for codigo, indices in corridas:
             fecha = None
+            bis = _BIS_SIN_SU_ANIO.match(codigo.value)
             if (con_anio := _CON_SU_ANIO.match(codigo.value)) is not None:
                 numeros.append(int(con_anio.group(1)))
                 anios.append(int(con_anio.group(2)))
-            elif _SIN_SU_ANIO.match(codigo.value):
+            elif _SIN_SU_ANIO.match(codigo.value) or bis:
+                suyo = bis.group(1) if bis else codigo.value
                 textos = [texto_de(classifications[i].page_number) for i in indices]
-                fecha = fecha_de_expedicion(textos, numero=codigo.value)
-                numeros.append(int(codigo.value))
-                anios.append(fecha.year if fecha else anio_de_su_papel(textos, numero=codigo.value))
+                fecha = fecha_de_expedicion(textos, numero=suyo)
+                # La BIS no cuenta en la serie: no choca con la de su número ni la renumera.
+                numeros.append(None if bis else int(codigo.value))
+                anios.append(fecha.year if fecha else anio_de_su_papel(textos, numero=suyo))
             else:
                 numeros.append(None)
                 anios.append(None)
@@ -811,7 +1083,7 @@ class ClassificationPipeline:
         # nombre del libro declara, siempre (2026-11-30).
         rango = rango_de_anios_del_nombre(getattr(source, "nombre", "") or "")
         anios = [anio for anio, _ in anios_corregidos_por_la_serie(anios, rango)]
-        completos = anios_del_legajo(numeros, anios, fechas)
+        completos = _el_anio_de_las_bis(corridas, numeros, anios_del_legajo(numeros, anios, fechas))
         # El número leído con OCR en la banda, si choca con otra del mismo año,
         # es el siguiente al de la anterior (``numeros_por_la_serie``).
         de_la_banda = {a.page_number for a in analyses if a.por_la_banda}
@@ -829,7 +1101,8 @@ class ClassificationPipeline:
         for (codigo, indices), (anio, por_la_serie), (numero, renumerado) in zip(
             corridas, completos, renumerados, strict=True
         ):
-            if not _SIN_SU_ANIO.match(codigo.value):
+            bis = _BIS_SIN_SU_ANIO.match(codigo.value)
+            if not (_SIN_SU_ANIO.match(codigo.value) or bis):
                 continue
             primera = classifications[indices[0]].page_number
             if anio is None:
@@ -837,7 +1110,8 @@ class ClassificationPipeline:
                 continue
             if por_la_serie:
                 stats.anio_por_la_serie.append(primera)
-            completo = ResolutionCode(value=f"{numero or int(codigo.value):03d}-{anio}", raw=codigo.raw)
+            valor = f"{bis.group(1)} BIS-{anio}" if bis else f"{numero or int(codigo.value):03d}-{anio}"
+            completo = ResolutionCode(value=valor, raw=codigo.raw)
             for indice in indices:
                 if resultado[indice].code == codigo:
                     resultado[indice] = replace(
@@ -848,6 +1122,8 @@ class ClassificationPipeline:
                     )
             if renumerado:
                 stats.numero_por_la_serie[primera] = f"se leyó {codigo.value} y la serie dice {numero:03d}"
+                if _SIN_SU_ANIO.match(codigo.value):
+                    stats.leido_y_cambiado[primera] = int(codigo.value)
         return resultado
 
     @staticmethod
@@ -949,16 +1225,33 @@ class ClassificationPipeline:
     # -- rungs 0-2, fanned out ------------------------------------------------
 
     def _analyse_all(self, source: PageSource) -> list[PageAnalysis]:
-        pages = range(1, source.page_count + 1)
-        workers = max(1, min(self._config.max_workers, source.page_count))
-        if workers == 1:
-            return [self._analyse_one(source, n) for n in pages]
-
-        # Threads, not processes: the expensive calls are native (MuPDF render,
-        # Tesseract) and release the GIL, so this scales with cores without
-        # paying to serialise page images across a process boundary.
-        with hilos(workers) as pool:
-            return mapear(pool, lambda n: self._analyse_one(source, n), pages, self._control)
+        total = source.page_count
+        workers = max(1, min(self._config.max_workers, total))
+        # La hoja de un libro escrito a mano espera al lector de pago, no a la
+        # CPU: en cuanto se sabe que el libro va a mano, más hojas a la vez, con
+        # el tope global de turnos de la IA. UPD3859716 leía de a una, 14 s por
+        # hoja, porque el reparto le dio un hilo al empezar (2026-12-04).
+        a_mano = max(workers, min(hilos_que_esperan_turno(workers), total))
+        # Cada libro empieza sin saber si va escrito a mano.
+        self._analyzer.olvidar_el_libro()
+        try:
+            # Threads, not processes: the expensive calls are native (MuPDF render,
+            # Tesseract) and release the GIL, so this scales with cores without
+            # paying to serialise page images across a process boundary.
+            hechas: dict[int, PageAnalysis] = {}
+            vuelo: dict[Future, int] = {}
+            with hilos(a_mano) as pool:
+                for numero in range(1, total + 1):
+                    tope = a_mano if self._analyzer.es_libro_manuscrito(source) else workers
+                    while len(vuelo) >= tope:
+                        for futuro in alguno_listo(vuelo, self._control):
+                            hechas[vuelo.pop(futuro)] = futuro.result()
+                    vuelo[pool.submit(self._analyse_one, source, numero)] = numero
+                for futuro in completados(list(vuelo), self._control):
+                    hechas[vuelo.pop(futuro)] = futuro.result()
+            return [hechas[numero] for numero in range(1, total + 1)]
+        finally:
+            self._analyzer.olvidar_el_libro()
 
     def _analyse_one(self, source: PageSource, page_number: int) -> PageAnalysis:
         """Analyse one page, containing any failure to that page.
@@ -1026,6 +1319,11 @@ class ClassificationPipeline:
         #: su encabezado sin decir ya quién la expide, y tampoco abren nada.
         soportes_del_abierto: set[str] = set()
         de_facultad = _legajo_de_facultad(analyses)
+        #: La última resolución de la serie del libro, de la que se espera la
+        #: siguiente: la abierta, salvo que la abierta sea una BIS, que no mueve
+        #: la cuenta -- tras la 13 bis que va detrás de la 37 sigue la 38
+        #: (UPD3859705, 2026-12-04) --.
+        serie: ResolutionCode | None = None
 
         for analysis in analyses:
             stats.by_provenance[str(analysis.provenance)] += 1
@@ -1034,7 +1332,7 @@ class ClassificationPipeline:
             if analysis.por_la_banda:
                 stats.por_la_banda.append(analysis.page_number)
             if previous is not None and self._es_soporte(
-                analysis, previous, soportes_del_abierto, de_facultad=de_facultad
+                analysis, previous, soportes_del_abierto, de_facultad=de_facultad, serie=serie
             ):
                 # Lo que la página trae de «RESOLUCIÓN No.» es la resolución
                 # con que un decano pidió algo, o lo que cita un oficio: es el
@@ -1078,17 +1376,49 @@ class ClassificationPipeline:
                 announced_by_open_unit=anunciados,
             )
 
-            siguiente = self._siguiente_de_la_serie(analysis, selection, previous)
+            if (
+                selection is not None
+                and previous is not None
+                and selection.code != previous
+                and _la_abierta_en_otra_lectura(analysis, selection.code, previous)
+            ):
+                # La franja leyó otro número y la hoja entera dice el de la
+                # abierta: la hoja sigue con ella, a Revisión con su motivo y
+                # sin pagar otra lectura (``_la_abierta_en_otra_lectura``).
+                stats.numero_por_la_serie[analysis.page_number] = (
+                    f"se leyó {selection.code.value} y la hoja entera dice {previous.value}, la abierta: sigue con ella"
+                )
+                classifications.append(
+                    PageClassification(
+                        page_number=analysis.page_number,
+                        code=previous,
+                        provenance=analysis.provenance,
+                        ambiguous=True,
+                        title=analysis.title,
+                        plantilla=str(analysis.plantilla.plantilla) if analysis.plantilla else None,
+                    )
+                )
+                continue
+
+            siguiente = self._siguiente_de_la_serie(analysis, selection, previous, serie)
             if siguiente is not None:
                 # Peldaño de la secuencia: la cabecera trae el número que sigue
                 # al de la abierta junto a lo que fue «resolución», aunque el OCR
                 # destrozara esa palabra. Gratis, y sin preguntarle a nadie.
                 stats.por_secuencia.append(analysis.page_number)
+                # Lo leído contra lo que dicen la hoja y la serie: dos lecturas
+                # que no coinciden van a Revisión con su motivo, sin pagar otra.
+                otra_lectura = selection is not None and selection.code not in (previous, siguiente)
+                if otra_lectura:
+                    stats.numero_por_la_serie[analysis.page_number] = (
+                        f"se leyó {selection.code.value} y la hoja y la serie dicen {siguiente.value}"
+                    )
                 classifications.append(
                     PageClassification(
                         page_number=analysis.page_number,
                         code=siguiente,
                         provenance=analysis.provenance,
+                        ambiguous=otra_lectura,
                         title=analysis.title,
                         plantilla=str(analysis.plantilla.plantilla) if analysis.plantilla else None,
                     )
@@ -1096,6 +1426,7 @@ class ClassificationPipeline:
                 anunciados = set()
                 soportes_del_abierto = set()
                 previous = siguiente
+                serie = _la_serie_tras(siguiente, serie)
                 continue
 
             if selection is None:
@@ -1143,6 +1474,7 @@ class ClassificationPipeline:
                 anunciados = set()
                 soportes_del_abierto = set()
             previous = selection.code
+            serie = _la_serie_tras(selection.code, serie)
             # Y lo que esta página nombra queda anotado a cuenta de la unidad
             # abierta. La página que abre una resolución es la que trae su
             # CONSIDERANDO, así que es aquí donde se recogen sus anexos.
@@ -1157,26 +1489,49 @@ class ClassificationPipeline:
 
     @staticmethod
     def _siguiente_de_la_serie(
-        analysis: PageAnalysis, selection: Selection | None, abierta: ResolutionCode | None
+        analysis: PageAnalysis,
+        selection: Selection | None,
+        abierta: ResolutionCode | None,
+        serie: ResolutionCode | None = None,
     ) -> ResolutionCode | None:
-        """La resolución que sigue a la abierta, si esta página la encabeza y nada más la abrió.
+        """La resolución que sigue a la serie, si esta página la encabeza.
 
-        Sólo cuando la página no abrió nada por sí misma -- o continuaba la
-        abierta --, no es un soporte y su cabecera no repite el número de la
-        abierta, que es lo que llevan sus hojas siguientes.
+        Cuando la página no abrió nada por sí misma -- o continuaba la abierta
+        --, no es un soporte y su cabecera no repite el número de la abierta,
+        que es lo que llevan sus hojas siguientes: el número que sigue, en su
+        encabezado (``siguiente_en_la_cabecera``) o en la banda leída de su
+        cabecera (``_el_que_sigue_en_la_banda``).
+
+        Y cuando abrió con un número que no es el que sigue, si otra lectura de
+        la misma hoja dice justo el que sigue (``_el_que_sigue_en_otra_lectura``,
+        2026-12-04): la banda leyó «425» donde el papel y la lectura de la hoja
+        entera dicen «42», y la 425 se llevaba de la 42 a la 53 (UPD3859705).
+        La serie y una lectura de la hoja, dos fuentes, contra la otra lectura.
+
+        ``serie`` es la última de la serie (``_la_serie_tras``): la abierta,
+        salvo que sea una BIS. Sólo en los libros de facultad numerados sin el
+        año; los de rectoría siguen como siempre.
         """
-        if abierta is None or (selection is not None and selection.code != abierta):
+        if abierta is None:
             return None
+        ancla = serie or abierta
+        if selection is not None and selection.code != abierta:
+            return _el_que_sigue_en_otra_lectura(analysis, selection.code, ancla)
         if analysis.plantilla is not None and analysis.plantilla.es_soporte:
             return None
         cabecera = normalized_lines(analysis.text)[:RENGLONES_DE_LA_CABECERA]
         if any(abierta.value in renglon for renglon in cabecera):
             return None
-        return siguiente_en_la_cabecera(analysis.text, abierta)
+        return siguiente_en_la_cabecera(analysis.text, ancla) or _el_que_sigue_en_la_banda(analysis, ancla)
 
     @staticmethod
     def _es_soporte(
-        analysis: PageAnalysis, abierta: ResolutionCode, soportes: set[str], *, de_facultad: bool = False
+        analysis: PageAnalysis,
+        abierta: ResolutionCode,
+        soportes: set[str],
+        *,
+        de_facultad: bool = False,
+        serie: ResolutionCode | None = None,
     ) -> bool:
         """Si esta página es soporte de la resolución abierta y no puede abrir nada.
 
@@ -1186,6 +1541,9 @@ class ClassificationPipeline:
         resolución misma, que sigue. En un legajo de resoluciones internas
         (``de_facultad``), la copia de una de rectoría es soporte de la interna
         que la trae: «00238» se llevaba 40 páginas de las internas de 2016.
+
+        ``serie`` es la última de la serie del libro (``_la_serie_tras``): la
+        que abre con el número siguiente es del libro aunque la firme el rector.
         """
         numeros = {candidate.code.value for candidate in analysis.candidates}
         if (
@@ -1194,15 +1552,22 @@ class ClassificationPipeline:
             and analysis.plantilla.plantilla is Plantilla.RESOLUCION_DE_RECTORIA
             and analysis.plantilla.puntos >= _CON_EL_RECTOR
             and abierta.value not in {c.code.value for c in analysis.candidates if opens_a_resolution(c)}
+            and not _abre_la_que_sigue(analysis, serie or abierta)
         ):
             # La respuesta del rector con su número de cuatro cifras -- la
             # 3073 de 2009 que exonera la matrícula que pidió la 032 del
             # decano -- también es soporte de la de facultad que la pidió
             # (2026-11-27, 2003-2010 TOMO 2, pág. 61): abría su propio PDF.
             # Aunque nombre a la abierta, que es justo lo que hace al
-            # responderle («mediante Resolución No.032»).
+            # responderle («mediante Resolución No.032»). No la que abre con
+            # el número que sigue en el libro (``_abre_la_que_sigue``).
             return True
         if abierta.value in numeros:
+            return False
+        la_suya = abierta.value.partition("-")[0]
+        if any((bis := numero_de_la_bis(numero)) is not None and bis[0] == la_suya for numero in numeros):
+            # La BIS de la abierta es la resolución que la sigue, con su número:
+            # nunca su soporte, aunque la firme el decano (2026-12-04).
             return False
         if de_facultad and numeros and all(_DE_RECTORIA.match(numero) for numero in numeros):
             return True

@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ..domain.conciliacion import Huella
 from ..domain.fechas import fecha_de_expedicion
-from ..domain.grouping import GroupingEngine, GroupingResult
+from ..domain.grouping import GroupingEngine, GroupingResult, PageGroup
 from ..domain.page import PageClassification
 from ..domain.puntas_del_documento import abre_una_resolucion, tramos_por_las_puntas
 from ..domain.serie_del_legajo import (
@@ -139,6 +140,93 @@ class ProcessingReport:
             "issues": [issue.as_dict() for issue in self.issues],
             "inventory": self.inventory.as_dict() if self.inventory else None,
         }
+
+
+_NUMERO_DE_RESOLUCION = re.compile(r"^0*(\d{1,5})(?:-(?:1[89]|20)\d\d)?$")
+
+
+def anexadas_por_el_consecutivo(result: GroupingResult) -> tuple[GroupingResult, dict[int, str]]:
+    """Las resoluciones que rompen el consecutivo del libro, anexas a la anterior (``anexas_por_el_consecutivo``).
+
+    El operador, 2026-12-02: «si llevamos la resolución 23, y la siguiente es
+    98, anexarás la resolución 98 a la 23», sólo cuando el libro va en
+    consecutivo (más de 3 seguidas). Sus hojas pasan al PDF de la anterior, en
+    su orden, y no lleva fila propia. Cada anexo va a la Revisión con su
+    motivo, en su primera hoja: el operador lo ve.
+
+    El tramo que las puntas partieron con el número de otro grupo no se juzga
+    aquí: ya abrió su PDF, con su motivo (``_partido_por_las_puntas``), y la
+    regla lo devolvía al grupo del que se partió. La hoja que dos anexas
+    compartían va una sola vez en el PDF de destino. Y la que llena el hueco
+    que la serie acaba de saltar no se anexa, pero va a Revisión con su motivo
+    (``llenan_su_hueco``; revisión del 2026-12-04).
+    """
+    from ..domain.serie_del_legajo import anexas_por_el_consecutivo, llenan_su_hueco
+
+    numeros: list[int | None] = []
+    vistos: set[str] = set()
+    for grupo in result.groups:
+        valor = grupo.code.value or ""
+        hallado = _NUMERO_DE_RESOLUCION.match(valor)
+        partido = bool(valor) and valor in vistos
+        vistos.add(valor)
+        numeros.append(int(hallado.group(1)) if hallado and not partido else None)
+    anexas = anexas_por_el_consecutivo(numeros)
+    motivos: dict[int, str] = {
+        result.groups[posicion].page_numbers[0]: (
+            f"la resolución {result.groups[posicion].code.value} va detrás de la "
+            f"{result.groups[anterior].code.value}: llena el hueco que dejó la serie y abre su PDF; "
+            "revise en el papel que no sea un anexo de la anterior"
+        )
+        for posicion, anterior in llenan_su_hueco(numeros).items()
+    }
+    if not anexas:
+        return result, motivos
+    grupos: dict[int, PageGroup] = {}
+    for posicion, grupo in enumerate(result.groups):
+        destino = anexas.get(posicion)
+        if destino is None:
+            grupos[posicion] = grupo
+            continue
+        anterior = grupos[destino]
+        grupos[destino] = _con_su_anexo(anterior, grupo)
+        motivos[grupo.page_numbers[0]] = (
+            f"la resolución {grupo.code.value} rompe el orden consecutivo del libro: "
+            f"va anexa a la {anterior.code.value}"
+        )
+    # La hoja compartida que quedó en un solo PDF ya no es de dos.
+    cuantas = Counter(pagina for grupo in grupos.values() for pagina in grupo.page_numbers)
+    finales = [
+        replace(
+            grupo,
+            compartidas=tuple(p for p in grupo.compartidas if cuantas[p] > 1),
+            contadas_en_otra=tuple(p for p in grupo.contadas_en_otra if cuantas[p] > 1),
+        )
+        for grupo in grupos.values()
+    ]
+    return replace(result, groups=finales), motivos
+
+
+def _con_su_anexo(anterior: PageGroup, anexa: PageGroup) -> PageGroup:
+    """``anterior`` con las hojas de ``anexa`` detrás, sin repetir la que ya lleva."""
+    ya = set(anterior.page_numbers)
+    con_orden = anterior.orden is not None or anexa.orden is not None
+    # La hoja que ``anexa`` contaba deja de contarse en otra: ahora la cuenta ésta.
+    contadas_por_la_anexa = set(anexa.page_numbers) - set(anexa.contadas_en_otra)
+    return replace(
+        anterior,
+        page_numbers=[*anterior.page_numbers, *(p for p in anexa.page_numbers if p not in ya)],
+        orden=tuple([*anterior.en_el_pdf, *(p for p in anexa.en_el_pdf if p not in ya)]) if con_orden else None,
+        compartidas=tuple(dict.fromkeys([*anterior.compartidas, *(p for p in anexa.compartidas if p not in ya)])),
+        contadas_en_otra=tuple(
+            dict.fromkeys(
+                [
+                    *(p for p in anterior.contadas_en_otra if p not in contadas_por_la_anexa),
+                    *(p for p in anexa.contadas_en_otra if p not in ya),
+                ]
+            )
+        ),
+    )
 
 
 def _partido_por_las_puntas(
@@ -284,6 +372,10 @@ class ProcessDocument:
 
             leidas = {p: lo_leido.texto_de_la_hoja(source, p) for p in range(1, source.page_count + 1)}
             result, por_las_puntas = _partido_por_las_puntas(result, leidas, set(stats.soportes))
+            # El consecutivo de las resoluciones (el operador, 2026-12-02): en un
+            # libro que va seguido, la que rompe el orden va anexa a la anterior.
+            result, por_el_consecutivo = anexadas_por_el_consecutivo(result)
+            por_las_puntas = {**por_las_puntas, **por_el_consecutivo}
             result = self._describir_el_legajo(result, source)
             result = self._certeza_del_legajo(result, source)
 
@@ -535,10 +627,15 @@ class ProcessDocument:
         # acusaba de "códigos de resolución en conflicto" cuando no traían ni un
         # número. Una cola llena de anexos correctamente archivados es una cola
         # que nadie mira.
+        #
+        # El número que la serie cambió dice cuál se leyó y cuál le dio la serie
+        # (2026-12-04): quien revisa mira ese número en el papel, no la hoja entera.
         items += [
             ReviewItem(
                 page_number=page.page_number,
-                reason="códigos de resolución en conflicto en la página",
+                reason=stats.numero_por_la_serie.get(
+                    page.page_number, "códigos de resolución en conflicto en la página"
+                ),
             )
             for page in classifications
             if page.ambiguous

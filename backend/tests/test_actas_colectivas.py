@@ -395,11 +395,14 @@ class TestElInventario:
         assert len(lector.leidas) == 3
         # Cada acta acaba en la hoja donde empieza la siguiente: esas van en las dos.
         assert [(s.desde, s.hasta) for s in outcome.sesiones] == [(1, 2), (2, 3), (3, 4), (5, 6)]
-        # El PDF del acta de varios: su tipo y el primer graduado (el operador, 2026-12-02).
+        # El PDF del acta de varios: «ACTA DE GRADO COLECTIVA», su número, los
+        # dos primeros graduados -- nunca más -- y su título (el operador,
+        # 2026-12-03: «cuando exista más de 3, coloca como límite siempre a 2»).
         assert [s.nombre for s in outcome.sesiones[:3]] == [
-            "ACTA DE GRADO - KAROLAY ACEVEDO JIMENEZ",
-            "ACTA DE GRADO - JUAN CARLOS BECERRA SALINAS",
-            "ACTA DE GRADO - CASTILLO CASTILLA FREDDY",
+            "ACTA DE GRADO COLECTIVA No. 01 - KAROLAY ACEVEDO JIMENEZ - YANIS ISABEL ALVAREZ SALGADO - ENFERMERA",
+            "ACTA DE GRADO COLECTIVA No. 02 - JUAN CARLOS BECERRA SALINAS - JOSE ALEXANDER DEL ROSARIO BERMUDEZ PINEDA"
+            " - ESPECIALISTA EN SALUD OCUPACIONAL",
+            "ACTA DE GRADO COLECTIVA No. 05408120 A 05408124 - CASTILLO CASTILLA FREDDY - RAMIREZ PARRA DANNY RAFAEL - ENFERMERA",
         ]
         assert all(s.literal for s in outcome.sesiones)
         del_rango = [f for f in outcome.filas if f.sesion == 3]
@@ -453,7 +456,7 @@ class TestElInventario:
         assert not any(f.asunto.startswith("ACTA DE GRADO") for f in del_rango)
         assert del_rango[0].folios >= 1 and del_rango[0].folios_siar == 2
         assert all(f.folios == 0 and f.folios_siar == 0 for f in del_rango[1:])
-        assert all("03_ACTA DE GRADO - CASTILLO CASTILLA FREDDY.pdf" in f.notas for f in del_rango)
+        assert all("03_ACTA DE GRADO COLECTIVA No. 05408120 A 05408124 - CASTILLO CASTILLA FREDDY - RAMIREZ PARRA DANNY RAFAEL" in f.notas for f in del_rango)
 
     def test_el_individual_del_libro_ya_se_llama_como_su_asunto(self):
         outcome, _ia = _inventariar(lector=LectorDeColectivas())
@@ -515,7 +518,9 @@ class TestElInventario:
         """El operador, 2026-12-02: el documento de varios, «tipo de archivo estandarizado y el primer estudiante»."""
         outcome, _ia = _inventariar(lector=LectorDeColectivas())
         primera = next(f for f in outcome.filas if f.sesion == 3)
-        assert nombre_de_la_sesion(primera) == "ACTA DE GRADO - CASTILLO CASTILLA FREDDY"
+        assert nombre_de_la_sesion(primera) == (
+            "ACTA DE GRADO COLECTIVA No. 05408120 A 05408124 - CASTILLO CASTILLA FREDDY - RAMIREZ PARRA DANNY RAFAEL - ENFERMERA"
+        )
         # Todas sus filas dan el mismo PDF.
         assert {nombre_de_la_sesion(f) for f in outcome.filas if f.sesion == 3} == {nombre_de_la_sesion(primera)}
 

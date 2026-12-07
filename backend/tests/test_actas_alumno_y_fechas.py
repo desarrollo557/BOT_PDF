@@ -176,7 +176,7 @@ class TestElDocumentoDeVarios:
             Fuente([_DE_VARIOS_CON_TABLA]), document_name="UPD0000005 ACTAS DE EXAMENES PREPARATORIOS DE GRADO 1913-1928.pdf"
         )
         assert [fila.nombre for fila in outcome.filas] == ["TOMAS LARA", "ABEL PINO", "DARIO VEGA", "RAMON SOLIS"]
-        assert {nombre_de_la_sesion(fila) for fila in outcome.filas} == {"CUARTO PREPARATORIO - TOMAS LARA"}
+        assert {nombre_de_la_sesion(fila) for fila in outcome.filas} == {"CUARTO PREPARATORIO VARIOS ESTUDIANTES - TOMAS LARA"}
 
     def test_el_tipo_sin_examen_es_el_del_libro(self):
         from resolutions.application.acta_consejo import (
@@ -188,8 +188,9 @@ class TestElDocumentoDeVarios:
                 "pagina_inicial": 1, "pagina_final": 1, "acta": "N/A", "fecha": "N/A"}
         del_libro = FilaDeActa(archivo="UPD0000005 ACTAS DE EXAMENES PREPARATORIOS DE GRADO 1913-1928.pdf", **base)
         assert tipo_del_documento_de_varios(del_libro) == "EXAMEN PREPARATORIO"
+        # El acta de grado de varios, un solo tipo: «ACTA DE GRADO COLECTIVA» (el operador, 2026-12-03).
         assert tipo_del_documento_de_varios(FilaDeActa(archivo="UPD0000006 ACTAS DE GRADO 1961-1975.pdf", **base)) == (
-            "ACTA DE GRADO"
+            "ACTA DE GRADO COLECTIVA"
         )
         # El examen de varios en un libro de grado no es «ACTA DE GRADO» (la revisión del 2026-12-02).
         examen = FilaDeActa(archivo="UPD0000006 ACTAS DE GRADO 1961-1975.pdf", **{**base, "acta": "ACTA DE EXAMEN FINAL DE GRADO"})
@@ -282,10 +283,10 @@ class TestUnoOVariosEstudiantes:
 
         outcome = InventariarActa(perfil=GRADO).execute(Fuente([_ESPECIAL_1967]), document_name="UPD0000008 ACTAS DE GRADO 1961-1975.pdf")
         assert [fila.nombre for fila in outcome.filas] == ["TOMAS LARA REY", "ABEL JOSE PINTO VEGA"]
-        # Con el tipo que imprime su título (el operador, 2026-12-03): «debe
-        # colocar el tipo de documento, acta de grado especial, y el nombre del
-        # primer estudiante».
-        assert {nombre_de_la_sesion(fila) for fila in outcome.filas} == {"ACTA DE GRADO ESPECIAL - TOMAS LARA REY"}
+        # El acta de grado de varios, «ESPECIAL» o «COLECTIVO» en su título, con
+        # un solo tipo y el primer estudiante (el operador, 2026-12-03, el
+        # «bloque estándar»). Sin la IA no se lee su título, y no lo lleva.
+        assert {nombre_de_la_sesion(fila) for fila in outcome.filas} == {"ACTA DE GRADO COLECTIVA - TOMAS LARA REY - ABEL JOSE PINTO VEGA"}
         # El acta de la ceremonia colectiva que nombra a uno es de uno: lleva su nombre.
         outcome = InventariarActa(perfil=GRADO).execute(Fuente([_PROMOCION_1973]), document_name="UPD0000008 ACTAS DE GRADO 1961-1975.pdf")
         (fila,) = outcome.filas
@@ -297,3 +298,113 @@ class TestUnoOVariosEstudiantes:
         assert capa_sucia("Hn la ciudad d© Ga.vtagena .a I0G di®a y seis (I6) d^as d«l mes ■ • » " * 10)
         assert not capa_sucia("En la ciudad de Cartagena, a los diez y seis (16) días del mes de Febrero de 1962. " * 5)
 
+
+
+class TestElBloqueEstandar:
+    """El operador, 2026-12-03, eligió el «bloque estándar» para el PDF del acta de grado.
+
+    * De uno: «07_TOMAS LARA PINO - DOCTOR EN MEDICINA Y CIRUGIA».
+    * De varios -- desde la tarde del 2026-12-03 --: «ACTA DE GRADO COLECTIVA», su
+      número si lo imprime, los dos primeros estudiantes y el título:
+      «ACTA DE GRADO COLECTIVA No. 03 - <primero> - <segundo> - <título>».
+    * De varios sin ningún nombre legible: lo que identifica el acta en su lugar.
+
+    Decide «varios» el número de estudiantes, no el título que imprime el acta.
+    """
+
+    BASE = {"archivo": "UPD0000008 ACTAS DE GRADO 1961-1975.pdf", "folio_inicial": 1, "folio_final": 1, "folios": 1,
+            "resumen": "N/A", "tipo": "ACTA DE GRADO", "pagina_inicial": 40, "pagina_final": 41, "acta": "ACTA DE GRADO",
+            "fecha": "22-12-1966", "titulo": "DOCTOR EN MEDICINA Y CIRUGIA"}
+
+    def test_el_de_uno_su_nombre_y_su_titulo(self):
+        from resolutions.application.acta_consejo import FilaDeActa, nombre_de_la_sesion
+
+        fila = FilaDeActa(nombre="TOMAS LARA REY", **self.BASE)
+        assert nombre_de_la_sesion(fila) == "TOMAS LARA REY - DOCTOR EN MEDICINA Y CIRUGIA"
+
+    def test_el_de_varios_su_tipo_el_primero_y_su_titulo(self):
+        from resolutions.application.acta_consejo import FilaDeActa, nombre_de_la_sesion
+
+        comun = {"acta_colectiva": "ACTA DE GRADO SIN NUMERO", "segundo_alumno": "PINTO VEGA ABEL", **self.BASE}
+        primero = FilaDeActa(nombre="LARA REY TOMAS", **comun)
+        segundo = FilaDeActa(nombre="PINTO VEGA ABEL", folios_en="LARA REY TOMAS", **comun)
+        # Los dos primeros, nunca más (el operador: «límite siempre 2 estudiantes»).
+        esperado = "ACTA DE GRADO COLECTIVA - LARA REY TOMAS - PINTO VEGA ABEL - DOCTOR EN MEDICINA Y CIRUGIA"
+        # Todas las filas del acta dan el mismo PDF.
+        assert nombre_de_la_sesion(primero) == nombre_de_la_sesion(segundo) == esperado
+
+    def test_el_de_varios_sin_nombre_legible_su_numero_o_su_fecha(self):
+        from resolutions.application.acta_consejo import FilaDeActa, nombre_de_la_sesion
+
+        sin_numero = FilaDeActa(acta_colectiva="ACTA DE GRADO SIN NUMERO", **self.BASE)
+        assert nombre_de_la_sesion(sin_numero) == "ACTA DE GRADO COLECTIVA - 22-12-1966 - DOCTOR EN MEDICINA Y CIRUGIA"
+        con_numero = FilaDeActa(acta_colectiva="ACTA DE GRADO No. 03", **self.BASE)
+        assert nombre_de_la_sesion(con_numero) == "ACTA DE GRADO COLECTIVA No. 03 - 22-12-1966 - DOCTOR EN MEDICINA Y CIRUGIA"
+
+    def test_la_anulada_sin_graduados_se_queda_como_estaba(self):
+        from resolutions.application.acta_consejo import FilaDeActa, nombre_de_la_sesion
+
+        anulada = FilaDeActa(acta_colectiva="ACTA DE GRADO No. 05 ANULADA", **{**self.BASE, "fecha": "12-12-2003"})
+        assert nombre_de_la_sesion(anulada) == "ACTA DE GRADO No. 05 ANULADA - 12-12-2003"
+
+    def test_la_anulada_con_su_primero_y_su_fila_sin_el_titulo_dos_veces(self):
+        from resolutions.adapters.fuid_actas_de_grado import fila_del_fuid
+        from resolutions.application.acta_consejo import FilaDeActa, nombre_de_la_sesion
+
+        datos = {**self.BASE, "acta": "ACTA DE GRADO No. 05 ANULADA", "titulo": "ENFERMERA"}
+        fila = FilaDeActa(nombre="LARA REY TOMAS", acta_colectiva="ACTA DE GRADO No. 05 ANULADA", **datos)
+        nombre = nombre_de_la_sesion(fila)
+        assert nombre == "ACTA DE GRADO COLECTIVA No. 05 - LARA REY TOMAS - ENFERMERA - ANULADA"
+        del_fuid = fila_del_fuid({**datos, "acta_colectiva": fila.acta_colectiva, "resultado": f"Dividido en 07_{nombre}.pdf"})
+        assert del_fuid.asunto == nombre
+
+
+class TestElActaEspecialDeCapaSucia:
+    """El «ACTA DE GRADO ESPECIAL» a máquina de 1967 con la capa del escáner sucia (UPD3859700 hoja 92, 2026-12-04).
+
+    Salía «UPD3859700 ACTAS DE GRADO 1961-1975 - PAGINAS 92-92», sin fila en el
+    FUID: el título destrozado no abría el acta, «mediante Resolución Nº 17» la
+    hacía pasar por la hoja de la resolución, el guion blando partía «Oc­tubre»,
+    el año venía «1*967» y entre «señor:» y el nombre, las manchas de la hoja.
+    La capa tiene la misma forma; el nombre, inventado.
+    """
+
+    CAPA = (
+        "Apartado Poatsl \n« :\nD DE MEDICINA\n^^ECRETJSIA\nUNIVERSIDAD DE CARTAGENA\nCARTAGENA - COLOMBIA\n"
+        "(Sur America)\nAPTA T)E ftljATin ESPECIALt\n"
+        "En la ciudad de Cartagena, a les 27 días del mes de Oc\xad\ntubre de 1*967» se instalé en el Decanate de "
+        "la acui\xad\ntad de Medicina la directiva de esta Facultad, integra\xad\nda per les doctores: PEDRO MORA "
+        "RIVAS,Decano|LUIS \nGIL VEGA, Decan® Asociede y ANA SOLIS PINO, \nSecrecario Académico, con el fin de "
+        "conferior el grado- \nde Doctore en Medicina y Cirugía al alumno de esta P^^— \ncuitad, señorI\n-t\nV-\nt\n"
+        "f\n■\n. ■\nTOMAS LARA REYES\n■ ■»;\ní\ndebidamente autorizada por el Decart?.to de la Facultad \nde "
+        "Medicina, mediante Resolución Ne 17 de Octubre 23/67^-\nEl Señor Decano le tomé el juramento de rigor y en "
+        "nom\xad\nbre de la Repdbiica de Colombia y de la Universidad de- \nCartagena, le hizo entrega del Diploma "
+        "que lo acredita- \ncorno DOCTOR EN MEDICINA Y CIRUGIA.-\n"
+    )
+
+    def test_abre_su_acta_y_no_es_la_hoja_de_la_resolucion(self):
+        from resolutions.domain.acta_grado import GRADUADO, clase_de_hoja, tipo_de_hoja
+
+        assert clase_de_hoja(self.CAPA) == GRADUADO
+        assert tipo_de_hoja(self.CAPA) == GRADUADO
+
+    def test_la_hoja_de_la_resolucion_sigue_siendo_de_la_ceremonia(self):
+        from resolutions.domain.acta_grado import CEREMONIA, clase_de_hoja
+
+        resolucion = (
+            "UNIVERSIDAD DE CARTAGENA\nRESOLUCION No. 17\n(Octubre 23 de 1967)\nPor medio de la cual se autoriza un "
+            "grado.\nEl Decano de la Facultad de Medicina, en uso de sus facultades,\nRESUELVE:\nAutorizar el grado "
+            "del alumno TOMAS LARA REYES.\nDada en Cartagena, a los 23 días del mes de Octubre de 1967."
+        )
+        assert clase_de_hoja(resolucion) == CEREMONIA
+
+    def test_la_fecha_con_el_mes_partido_y_el_anio_sucio(self):
+        assert fecha_de_grado_y_como(self.CAPA) == (date(1967, 10, 27), POR_LA_FORMA)
+
+    def test_el_alumno_tras_el_senor_y_las_manchas(self):
+        assert _alumno_del_texto(self.CAPA) == "TOMAS LARA REYES"
+
+    def test_tras_los_senores_no_toma_al_primero(self):
+        # «señores» es el acta de varios: el tratamiento en singular es el que da el nombre.
+        varios = self.CAPA.replace("señorI", "señores:").replace("TOMAS LARA REYES", "TOMAS LARA REYES y ABEL PINO VEGA")
+        assert _alumno_del_texto(varios) is None

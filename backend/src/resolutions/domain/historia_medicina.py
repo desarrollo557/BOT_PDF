@@ -414,6 +414,40 @@ def mismo_estudiante(uno: str | None, otro: str | None) -> bool | None:
     return comunes >= 2 and comunes + medias >= PARTE_COMUN * len(unas)
 
 
+#: Lo que tiene que tener la palabra más larga de los apellidos para buscar por
+#: ellos: un apellido corto («GIL», «RUA») lo comparte media Universidad.
+LETRAS_DEL_APELLIDO_QUE_BUSCA = 5
+
+
+def comparte_los_apellidos(leido: str | None, otro: str | None) -> bool:
+    """Si ``otro`` trae todas las palabras de ``leido`` salvo la primera -- sus apellidos --, aunque estén mal leídas.
+
+    Para cuando el nombre de pila se leyó tan mal que ya no se le parece a
+    nada: la cursiva de 1924 «Ma-/teo J. de la Barrionuevo», partida por el
+    renglón, el OCR la lee «ISFATEZ J DE LA BARRIONEVO», y el mismo alumno,
+    en sus otros preparatorios del libro, «MATEO J DE LA BARRIONUEVO»
+    (UPD3859683 hoja 228, 2026-12-04; los nombres, inventados).
+    ``mismo_estudiante`` pide dos palabras: aquí sólo queda el apellido.
+
+    No dice que sean la misma persona -- el libro puede traer a otro De la
+    Barrionuevo --: sólo quién se le puede enseñar a la IA que mira la hoja.
+    """
+    if not leido or not otro:
+        return False
+    apellidos = _palabras(leido)[1:]
+    if not apellidos or max(len(palabra) for palabra in apellidos) < LETRAS_DEL_APELLIDO_QUE_BUSCA:
+        return False
+    libres: list[str | None] = list(_palabras(otro))
+    if len(libres) < 2:
+        return False
+    for palabra in apellidos:
+        pareja = next((i for i, otra in enumerate(libres) if otra and _parecidas(palabra, otra)), None)
+        if pareja is None:
+            return False
+        libres[pareja] = None
+    return True
+
+
 # -- el nombre correcto --------------------------------------------------------------
 #
 # El operador (2026-11-03): «si el nombre está mal escrito, que la IA tenga la

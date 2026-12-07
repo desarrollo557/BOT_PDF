@@ -87,3 +87,26 @@ def es_lectura_de_manuscrito(texto: str, confianza: float) -> bool:
 def es_capa_de_manuscrito(texto: str) -> bool:
     """Si la capa de texto del escáner es la basura que dejó sobre una hoja escrita a mano."""
     return es_lectura_de_manuscrito(texto, 0.0)
+
+
+#: Cuántas hojas manuscritas, reconocidas por el camino largo, bastan para dar
+#: el libro entero por manuscrito. Tres y no una: una hoja suelta escrita a
+#: mano -- una nota, una firma grande -- no hace manuscrito a un legajo impreso.
+HOJAS_PARA_SABER_QUE_EL_LIBRO_ES_MANUSCRITO = 3
+#: Y por cada hoja impresa sin capa que haya salido, cuatro manuscritas más: un
+#: libro mezclado sigue probando primero con el OCR de casa.
+MANUSCRITAS_POR_CADA_IMPRESA = 4
+
+
+def es_un_libro_manuscrito(manuscritas: int, impresas: int) -> bool:
+    """Si las hojas ya vistas de un libro dicen que las demás también van a mano.
+
+    La capa del escáner no siempre lo dice: un libro sin capa, o con una que
+    no tiene la forma de la basura de la letra a mano, sólo se revela hoja por
+    hoja, cuando el OCR de casa falla y el de pago lee la franja. Pasadas unas
+    cuantas así, probar Tesseract en cada hoja es una espera en balde
+    (UPD3859716, 400 hojas sin capa, 2026-12-04).
+    """
+    return manuscritas >= HOJAS_PARA_SABER_QUE_EL_LIBRO_ES_MANUSCRITO and manuscritas >= (
+        MANUSCRITAS_POR_CADA_IMPRESA * impresas
+    )

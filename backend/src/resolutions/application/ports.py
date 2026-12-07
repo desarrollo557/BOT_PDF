@@ -356,6 +356,22 @@ class LectorDeEsquinas(Protocol):
 
 
 @runtime_checkable
+class LectorDeAnuladas(Protocol):
+    """Quien mira una hoja entera para ver si está anulada a mano: tachada y con «Anulada» encima (2026-12-03).
+
+    Como ``LectorDeMarcas``: ``armar_la_hoja`` rasteriza en el hilo del PDF y
+    ``esta_anulada`` espera al proveedor en otro.
+    """
+
+    def armar_la_hoja(self, source: PageSource, pagina: int) -> bytes | None:
+        """La hoja entera, con su etiqueta, en una imagen; ``None`` si no se rasteriza."""
+        ...
+
+    def esta_anulada(self, imagen: bytes, pagina: int) -> bool | None:
+        """Si la hoja de esa imagen está anulada; ``None`` si no se supo."""
+        ...
+
+
 class LectorDeMarcas(Protocol):
     """Quien mira lo escrito a mano en las dos esquinas de arriba de una hoja: el número de acta (2026-12-03).
 

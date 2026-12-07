@@ -112,6 +112,42 @@ def _anotar_en_el_padron(ctx: Contexto, job: Job, report: object) -> None:
         logger.warning("no se pudo anotar en el padrón lo de %s", job.filename, exc_info=True)
 
 
+def _anotar_lo_confirmado(ctx: Contexto, job: Job, report: object) -> None:
+    """Lo que el trabajo dejó confirmado con dos fuentes, a la memoria de lecturas (2026-12-04).
+
+    El operador: «necesito que aprenda a buscar los nombres, las fechas, que
+    aprenda de todo lo posible». Los nombres que la IA, mirando la hoja,
+    confirmó con el OCR o el padrón, y las fechas que el revisor corrigió con
+    prueba del papel, como verdades de consenso
+    (``domain/aprendizaje.verdades_de_lo_confirmado``): el entrenador practica
+    con ellas al cerrar la corrida. Las filas se numeran como en la Revisión,
+    así lo que el operador diga después de un dato manda. Que falle no toca el
+    trabajo.
+    """
+    memoria = getattr(ctx, "memoria", None)
+    if memoria is None or not isinstance(report, dict):
+        return
+    try:
+        from datetime import datetime
+
+        from ..domain.aprendizaje import libro_de, verdades_de_lo_confirmado
+        from .indices import habilidad_del_proceso
+        from .routers.nombres import filas_de_personas
+
+        verdades = verdades_de_lo_confirmado(
+            filas_de_personas(report),
+            libro=libro_de(job.filename),
+            habilidad=habilidad_del_proceso(job),
+            fecha=datetime.now().isoformat(timespec="seconds"),
+            revision_de_fechas=report.get("revision_de_fechas") if isinstance(report.get("revision_de_fechas"), dict) else None,
+        )
+        anotadas = sum(1 for verdad in verdades if memoria.anotar(verdad))
+        if anotadas:
+            logger.info("aprendizaje: %d dato(s) confirmados con dos fuentes de %s", anotadas, job.filename)
+    except Exception:  # noqa: BLE001 - el trabajo ya terminó bien
+        logger.warning("no se pudo anotar lo confirmado de %s", job.filename, exc_info=True)
+
+
 def _guardar_lo_que_aprende(ctx: Contexto, job: Job, muestras: object) -> None:
     """Las hojas y las costuras del trabajo terminado, a las muestras del aprendizaje automático (2026-11-28).
 
@@ -328,6 +364,7 @@ async def _correr(ctx: Contexto, job: Job, hilos: int | None) -> None:
             logger.warning("could not record %s in the inventory", job.filename, exc_info=True)
         _anotar_en_el_padron(ctx, job, report)
         await asyncio.to_thread(_guardar_lo_que_aprende, ctx, job, muestras)
+        await asyncio.to_thread(_anotar_lo_confirmado, ctx, job, report)
         # Sus personas por mirar, en disco (2026-11-17): la Revisión de nombres
         # las sigue enseñando tras un reinicio o cuando la corrida lo saca de
         # la memoria. Con dónde se entrega, mientras la corrida está.

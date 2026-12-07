@@ -39,14 +39,17 @@ from typing import Protocol
 
 from ..domain.aprendizaje import (
     CEDULA,
+    CONSENSO,
     FECHA,
     FOLIO,
     NOMBRE,
     NUMERO,
     Verdad,
+    auditar_el_consenso,
     libro_de,
     vigentes,
 )
+from ..domain.calibracion import wilson_inferior
 from ..domain.modelo_de_costuras import CORTE, ModeloDeCosturas
 from ..domain.modelo_de_formato import ModeloDeFormato, rasgos_de_la_hoja
 from ..domain.modelo_de_nombres import (
@@ -128,6 +131,12 @@ class Especificacion:
 PESO_DEL_PADRON = 0.5
 PESO_DE_LA_IA_QUE_CONFIRMO = 0.5
 PESO_DE_LO_AUDITADO = 0.5
+#: Lo más que puede equivocarse el consenso del bot -- medido contra lo que el
+#: operador dijo después de esos mismos datos (``auditar_el_consenso``) -- para
+#: seguir enseñando. Va por la cota inferior de Wilson: en cuanto hay pruebas de
+#: que se equivoca más, no se usa (el operador, 2026-12-04: «el bot debe
+#: asegurarse de que lo que está aprendiendo sí está bien»).
+ERROR_MAXIMO_DEL_CONSENSO = 0.02
 #: Topes de casos por modelo: el tope de memoria del entrenamiento.
 TOPE_DE_PALABRAS = 50_000
 TOPE_DE_HOJAS = 40_000
@@ -163,6 +172,21 @@ def _lecturas_de(verdad: Verdad) -> list[str]:
     return [lectura for lectura in [verdad.leido, *verdad.lecturas.values()] if lectura]
 
 
+def verdades_para_aprender(fuentes: FuentesParaAprender, campos: Sequence[str]) -> tuple[list[Verdad], dict]:
+    """Las verdades vigentes con que se aprende, y la auditoría del consenso del bot en esos campos.
+
+    El consenso -- lo que el bot dejó confirmado con dos fuentes -- sólo
+    enseña mientras no haya pruebas de que se equivoca más de
+    ``ERROR_MAXIMO_DEL_CONSENSO`` en lo que el operador miró después. Si las
+    hay, se aprende sólo de lo del operador, y la auditoría lo dice.
+    """
+    todas = list(fuentes.verdades())
+    comparados, errores = auditar_el_consenso(todas, campos)
+    en_uso = wilson_inferior(errores, comparados) <= ERROR_MAXIMO_DEL_CONSENSO
+    validas = [verdad for verdad in vigentes(todas) if en_uso or verdad.fuente != CONSENSO]
+    return validas, {"consenso_comparado": comparados, "consenso_errores": errores, "consenso_en_uso": en_uso}
+
+
 def armar_nombres(fuentes: FuentesParaAprender, comprobar: Comprobar) -> Datos:
     """Los pares «leído → confirmado» para el canal, el vocabulario y las palabras de prueba.
 
@@ -172,7 +196,7 @@ def armar_nombres(fuentes: FuentesParaAprender, comprobar: Comprobar) -> Datos:
     padrón. Del vocabulario sale todo nombre de una persona de prueba: si no,
     el modelo se examinaría con la respuesta delante.
     """
-    verdades = vigentes(fuentes.verdades())
+    verdades, auditoria = verdades_para_aprender(fuentes, (NOMBRE, CEDULA))
     personas = fuentes.personas()
     comprobar()
     de_nombre = [v for v in verdades if v.campo in (NOMBRE, CEDULA)]
@@ -232,20 +256,35 @@ def armar_nombres(fuentes: FuentesParaAprender, comprobar: Comprobar) -> Datos:
                     vistos.add((leida, buena))
                     casos.append(CasoDePalabra(leida, buena, verdad.libro, verdad.fecha))
         oro += 1
+    # Lo que no es del operador sólo enseña una confusión del OCR si lo leído no
+    # es otro nombre de verdad: en «ARIAS → ARIZA» o «LEON → LEAL»
+    # no se sabe cuál de los dos es el bueno, y el corrector convertiría a los
+    # Arias en Ariza (2026-12-04). El OCR que se equivoca escribe
+    # palabras que no existen: «PEDNO → PEDRO», «IIERRERA → HERRERA».
+    validas = set(vocabulario)
+    dudosos = sum(1 for par in pares if _entre_dos_nombres(par, validas))
+    pares = [par for par in pares if not _entre_dos_nombres(par, validas)]
     return Datos(
         practica=[DatosDeNombres(pares[:TOPE_DE_PALABRAS], vocabulario)],
         prueba=casos,
         oro=oro,
         debiles=debiles,
         resumen={
+            **auditoria,
             "verdades": len(verdades),
             "personas_del_padron": len(personas),
             "pares_de_entrenamiento": len(pares),
+            "pares_entre_dos_nombres": dudosos,
             "vocabulario": len(vocabulario),
             "palabras_de_prueba": sum(1 for c in casos if c.campo == NOMBRE),
             "cedulas_de_prueba": sum(1 for c in casos if c.campo == CEDULA),
         },
     )
+
+
+def _entre_dos_nombres(par: ParLeidoConfirmado, validas: set[str]) -> bool:
+    """Si el par, que no es del operador, cambia un nombre de verdad por otro: no se sabe cuál es el bueno."""
+    return not par.oro and par.campo == NOMBRE and par.leido != par.confirmado and par.leido in validas
 
 
 def entrenar_nombres(practica: list, comprobar: Comprobar) -> ModeloDeNombres:
@@ -583,18 +622,27 @@ def armar_series(fuentes: FuentesParaAprender, comprobar: Comprobar) -> Datos:
     series = series_del_inventario(fuentes.filas_del_inventario())[:TOPE_DE_SERIES]
     comprobar()
     pares = []
-    for verdad in vigentes(fuentes.verdades()):
+    del_operador = 0
+    verdades, auditoria = verdades_para_aprender(fuentes, (NUMERO, FOLIO, FECHA, CEDULA))
+    for verdad in verdades:
         if verdad.campo in (NUMERO, FOLIO, FECHA, CEDULA) and verdad.leido:
             leido, real = re.sub(r"\D", "", verdad.leido), re.sub(r"\D", "", verdad.valor)
             if leido and real:
                 pares.append((leido, real, verdad.peso))
+                del_operador += verdad.del_operador
     practica, prueba = partir_por_libro(series, lambda s: s.libro)
     return Datos(
         practica=[(practica, pares)],
         prueba=prueba,
-        oro=len(pares),
-        debiles=sum(len(s.entradas) for s in series),
-        resumen={"series": len(series), "entradas": sum(len(s.entradas) for s in series), "pares_de_cifras": len(pares)},
+        # De oro, sólo lo que miró el operador: el consenso del bot es débil.
+        oro=del_operador,
+        debiles=sum(len(s.entradas) for s in series) + len(pares) - del_operador,
+        resumen={
+            **auditoria,
+            "series": len(series),
+            "entradas": sum(len(s.entradas) for s in series),
+            "pares_de_cifras": len(pares),
+        },
     )
 
 

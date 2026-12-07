@@ -118,6 +118,14 @@ _ROTULO = re.compile(r"^[A-Z][A-Z0-9 ().,/-]{3,58}[:;]$")
 _ROTULOS_DE_RESOLUCION = ("CONSIDERANDO", "RESUELVE", "VISTO", "VISTOS")
 #: Cuántos rótulos hacen un formulario.
 ROTULOS_DE_UN_FORMULARIO = 4
+#: Qué parte de las letras de un rótulo van en mayúsculas en el papel, con
+#: holgura para el ruido del OCR («CUPO MAxIMO:»). Los renglones de un artículo
+#: que terminan en «;» o «:» van en minúsculas -- «tas materias;», «las
+#: siguientes:» --, y en una resolución transcrita renglón a renglón sumaban
+#: los cuatro rótulos de un formulario: la hoja que abre la 15 pasaba por
+#: soporte de la 14, y lo mismo la 18, y la 3 y la 8 del Consejo Directivo
+#: (UPD3859705, Presidencia de la Facultad de Medicina 1924-1928; 2026-12-04).
+MAYUSCULAS_DE_UN_ROTULO = 0.6
 
 
 def _plegado(texto: str) -> str:
@@ -125,7 +133,16 @@ def _plegado(texto: str) -> str:
     return "".join(c for c in sin_tildes if unicodedata.category(c) != "Mn").upper()
 
 
-def _es_un_campo(renglones: list[str], encabezado: int) -> bool:
+def _es_un_rotulo(original: str) -> bool:
+    """Si el renglón es un rótulo de formulario: corto, con sus dos puntos y en mayúsculas en el papel."""
+    plegado = _plegado(original).strip()
+    if not _ROTULO.match(plegado) or plegado.startswith(_ROTULOS_DE_RESOLUCION):
+        return False
+    letras = [c for c in original if c.isalpha()]
+    return sum(c.isupper() for c in letras) >= MAYUSCULAS_DE_UN_ROTULO * len(letras)
+
+
+def _es_un_campo(renglones: list[str], originales: list[str], encabezado: int) -> bool:
     """Si el «encabezado» va dentro de un formulario: tras su código y sus rótulos.
 
     El orden es lo que separa los dos casos reales. La copia de la 02852 de 2024
@@ -134,11 +151,8 @@ def _es_un_campo(renglones: list[str], encabezado: int) -> bool:
     «CÓDIGO: FO-DO/PC-012», «VERSIÓN: 02» y sus rótulos, y la resolución sale
     después, como el valor del campo «NORMA INTERNA DE CREACIÓN».
     """
-    arriba = renglones[:encabezado]
-    con_codigo = any(_CODIGO_DE_FORMATO.match(r) for r in arriba)
-    rotulos = sum(
-        1 for r in arriba if _ROTULO.match(r) and not r.startswith(_ROTULOS_DE_RESOLUCION)
-    )
+    con_codigo = any(_CODIGO_DE_FORMATO.match(r) for r in renglones[:encabezado])
+    rotulos = sum(1 for r in originales[:encabezado] if _es_un_rotulo(r))
     return con_codigo and rotulos >= 2
 
 
@@ -172,11 +186,12 @@ def plantilla_de(texto: str) -> Evidencia:
     if len(texto.strip()) < CARACTERES_LEGIBLES:
         return Evidencia(Plantilla.ILEGIBLE, 1, ("sin capa de texto legible",))
 
-    renglones = [_plegado(r).strip() for r in texto.splitlines() if r.strip()]
+    originales = [r for r in texto.splitlines() if r.strip()]
+    renglones = [_plegado(r).strip() for r in originales]
     evidencias: list[Evidencia] = []
 
     encabezado, como = _el_encabezado(renglones)
-    if encabezado is not None and como == CON_NUMERO and _es_un_campo(renglones, encabezado):
+    if encabezado is not None and como == CON_NUMERO and _es_un_campo(renglones, originales, encabezado):
         # «Resolución No.002086 de 1984» debajo del código del formato y de sus
         # rótulos no encabeza nada: es lo que se escribió en un campo.
         encabezado = None
@@ -198,9 +213,7 @@ def plantilla_de(texto: str) -> Evidencia:
 
     codigo = any(_CODIGO_DE_FORMATO.match(r) for r in renglones[:RENGLONES_DE_CABECERA])
     version = any(_VERSION_DEL_FORMATO.match(r) for r in renglones[:RENGLONES_DE_CABECERA])
-    rotulos = sum(
-        1 for r in renglones if _ROTULO.match(r) and not r.startswith(_ROTULOS_DE_RESOLUCION)
-    )
+    rotulos = sum(1 for r in originales if _es_un_rotulo(r))
     if (codigo and version) or rotulos >= ROTULOS_DE_UN_FORMULARIO:
         senales = tuple(
             nombre

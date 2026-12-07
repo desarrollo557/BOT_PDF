@@ -821,7 +821,10 @@ _COLA_DE_LA_FRASE = re.compile(
     r"|\bAPARECIEND\w*|\bRELACIONAD\w*|\bEL\s*$"
     # «DOCTOR EN MEDICINA Y CIRUGIA, SIN TRABAJO DE TESIS», «…, EN FORMA PRIVADA»,
     # «… SIN TRABAAPR»: cómo se otorgó, no el título (UPD3859700, 2026-12-02).
-    r"|\bSIN\s*TRAB\w*|\bSIN\s*TESIS\b|\bEN\s+FORMA\b|\bSIN\s*$|\bA\s+L[OA]S\s+(?:ALUMN|ESTUDIANT|SE[NÑ]OR|GRADUAND)\w*).*$"
+    # Y como lo deja el OCR, «SIN TJ-AB-.JB», o «…, al mencionado alumno» de 1978
+    # (UPD3859700 hojas 122 y 132, 2026-12-03).
+    r"|\bSIN\s*TRAB\w*|\bSIN\s*TESIS\b|\bSIN\s+T[A-Z]{0,2}\b\W|\bAL\s+MENCIONAD\w*|\bEN\s+FORMA\b|\bSIN\s*$"
+    r"|\bA\s+L[OA]S\s+(?:ALUMN|ESTUDIANT|SE[NÑ]OR|GRADUAND)\w*).*$"
 )
 
 
