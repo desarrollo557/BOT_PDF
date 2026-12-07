@@ -189,6 +189,63 @@ def numeros_por_la_serie(
     return resultado
 
 
+def leidas_hacia_atras(
+    numeros: Sequence[int | None], anios: Sequence[int | None], fechas: Sequence[date | None]
+) -> list[bool]:
+    """Las que repiten el número de otra de su año con otra fecha, leídas hacia atrás en la serie.
+
+    Dos resoluciones de un mismo año no comparten número: si las dos dicen la
+    14 de 1952 con fechas distintas -- el 10 de octubre y el 30 de diciembre --
+    son dos, y la que va detrás de la 16 es la que se leyó mal. La mano escribe
+    «#17» y el OCR lee «14» (UPD3859691, hojas 29 y 32; 2026-12-07). Para
+    ``numeros_por_la_serie`` es tan dudosa como la que se lee en la banda.
+
+    Sólo con las dos fechas leídas y distintas: la copia de una resolución
+    trae la fecha de ella y sigue siendo copia. Y sólo la que va hacia atrás:
+    la que sigue a la anterior en la serie se respeta.
+    """
+    resultado = [False] * len(numeros)
+    for i, (numero, anio, fecha) in enumerate(zip(numeros, anios, fechas, strict=True)):
+        if numero is None or anio is None or fecha is None:
+            continue
+        previo = next((numeros[j] for j in range(i - 1, -1, -1) if numeros[j] is not None and anios[j] == anio), None)
+        if previo is None or numero >= previo:
+            continue
+        resultado[i] = any(
+            numeros[j] == numero and anios[j] == anio and fechas[j] is not None and fechas[j] != fecha
+            for j in range(i)
+        )
+    return resultado
+
+
+_MESES_CORTOS = {
+    "ENE": 1, "FEB": 2, "MAR": 3, "ABR": 4, "MAY": 5, "JUN": 6,
+    "JUL": 7, "AGO": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DIC": 12,
+}  # fmt: skip
+#: «Dic- 30/52», «Oct. 3/51», «Febrero 13/51»: la fecha que la mano escribe
+#: bajo el número, con el año en dos cifras.
+_FECHA_CORTA = re.compile(r"\b(ENE|FEB|MAR|ABR|MAY|JUN|JUL|AGO|SEP|OCT|NOV|DIC)[A-Z]*[.\-\s]*(\d{1,2})\s*/\s*(\d{2})\b")
+
+
+def fecha_corta_de_la_cabecera(texto: str, anio: int | None) -> date | None:
+    """La fecha «Dic- 30/52» bajo el número, si sus dos cifras son las de ``anio``; si no, ``None``.
+
+    El libro de 1951-1963 (UPD3859691) fecha cada resolución así y no siempre
+    trae fórmula de cierre. Las dos cifras del año sólo valen si coinciden con
+    el año que ya se sabe: no se adivina el siglo.
+    """
+    if anio is None:
+        return None
+    cabecera = _plano("\n".join((texto or "").splitlines()[:_RENGLONES_DE_LA_CABECERA]))
+    hallado = _FECHA_CORTA.search(cabecera)
+    if hallado is None or int(hallado.group(3)) != anio % 100:
+        return None
+    try:
+        return date(anio, _MESES_CORTOS[hallado.group(1)], int(hallado.group(2)))
+    except ValueError:
+        return None
+
+
 def anios_del_legajo(
     numeros: Sequence[int | None], anios: Sequence[int | None], fechas: Sequence[date | None]
 ) -> list[tuple[int | None, bool]]:
@@ -549,9 +606,54 @@ def numeros_reparados_por_la_serie(
     su primera hoja, si trae varias (``hoja_compartida``). ``dudosos``: las
     leídas de la imagen; el número de la capa de texto es el del papel y nunca
     se toca.
+
+    La numeración que vuelve a la 1 empieza otra serie (``series_del_libro``):
+    el libro que numera cada año (UPD3859691, 1951-1963) no mezcla la 006 de
+    1953 con la 007 y la 008 de 1952 para inventarse un hueco (2026-12-07).
     """
     if ultimos is None:
         ultimos = numeros
+    series = series_del_libro(numeros)
+    if len(series) > 1:
+        reparados: dict[int, int] = {}
+        for serie in series:
+            de_la_serie = numeros_reparados_por_la_serie(
+                numeros[serie.start : serie.stop],
+                ultimos[serie.start : serie.stop],
+                dudosos[serie.start : serie.stop] if dudosos is not None else None,
+            )
+            reparados.update({serie.start + posicion: numero for posicion, numero in de_la_serie.items()})
+        return reparados
+    return _reparados_en_su_serie(numeros, ultimos, dudosos)
+
+
+def series_del_libro(numeros: Sequence[int | None]) -> list[range]:
+    """Las posiciones de cada serie del libro: una nueva empieza donde la numeración vuelve a la 1.
+
+    El libro de resoluciones del Consejo Directivo de Medicina de 1951-1963
+    (UPD3859691) numera cada año desde la 1: «Año de 1.959 / Resolución Nº 1».
+    Sólo la 1 leída corta, detrás de un número mayor: lo demás que va hacia
+    atrás puede ser una mala lectura o dos encuadernadas al revés, y lo juzga
+    la serie como siempre. Cortar sólo quita reparaciones, nunca las añade.
+    """
+    cortes = [0]
+    anterior: int | None = None
+    for posicion, numero in enumerate(numeros):
+        if numero is None:
+            continue
+        if numero == 1 and anterior is not None and anterior > 1:
+            cortes.append(posicion)
+        anterior = numero
+    cortes.append(len(numeros))
+    return [range(desde, hasta) for desde, hasta in zip(cortes, cortes[1:], strict=False) if desde < hasta]
+
+
+def _reparados_en_su_serie(
+    numeros: Sequence[int | None],
+    ultimos: Sequence[int | None],
+    dudosos: Sequence[bool] | None,
+) -> dict[int, int]:
+    """``numeros_reparados_por_la_serie`` dentro de una sola serie del libro."""
     presentes = [i for i, numero in enumerate(numeros) if numero is not None]
     reparados: dict[int, int] = {}
     k = 0
@@ -643,14 +745,32 @@ def _cabe_como_se_leyo(
 
     Las vecinas son las de fuera del hueco: en 072, «013», «014», 075 la 013 no
     deja dentro a la 014.
+
+    La que se repite cerca fuera de su orden no le quita el sitio: en 012,
+    014, 015, 016, «014» la segunda va hacia atrás y es la mala lectura -- la
+    17 del papel --, y la primera es la 014 de verdad (UPD3859691, 1952;
+    2026-12-07). La «345» de la hoja de la 343, entre la 342 y la 344, sí se
+    repara: la otra 345 va en su orden.
     """
     leido = numeros[posicion]
     if leido is None or leido == esperado:
         return False
-    if leido == cierre or any(numeros[i] == leido for i in ventana if i != posicion):
+    if leido == cierre or any(numeros[i] == leido and _en_su_orden(numeros, i) for i in ventana if i != posicion):
         return False
     vecinas = [n for n in (*(numeros[i] for i in ventana if i not in entre), cierre) if n is not None]
     return min(vecinas) < leido < max(vecinas)
+
+
+def _en_su_orden(numeros: Sequence[int | None], posicion: int) -> bool:
+    """Si el número de ``posicion`` no va hacia atrás: ni menor que el que lo precede ni mayor que el que lo sigue.
+
+    Dos seguidas con el mismo número van las dos en su orden: una es la mala
+    lectura de la siguiente, y la serie lo decide.
+    """
+    numero = numeros[posicion]
+    antes = next((n for n in reversed(numeros[:posicion]) if n is not None), None)
+    despues = next((n for n in numeros[posicion + 1 :] if n is not None), None)
+    return numero is not None and (antes is None or antes <= numero) and (despues is None or numero <= despues)
 
 
 def _una_mala_lectura(leido: int, esperado: int) -> bool:

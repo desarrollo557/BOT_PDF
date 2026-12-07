@@ -4,6 +4,7 @@ import logging
 import re
 import threading
 from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 from datetime import date
@@ -49,6 +50,8 @@ from ..domain.serie_del_legajo import (
     anios_corregidos_por_la_serie,
     anios_del_legajo,
     copias_fuera_de_la_serie,
+    fecha_corta_de_la_cabecera,
+    leidas_hacia_atras,
     numeros_por_la_serie,
     numeros_reparados_por_la_serie,
     rango_de_anios_del_nombre,
@@ -393,6 +396,75 @@ def _abre_otra_vez(classifications: list[PageClassification], analyses: list[Pag
 
 #: El asunto con que empieza la primera hoja de una resolución.
 _ASUNTO_DE_UNA_PRIMERA_HOJA = re.compile(r"^\W*(?:POR|MEDIANTE)\b", re.IGNORECASE)
+
+
+def _de_un_anio_posterior(
+    texto_de: Callable[[int], str] | None, hoja: PageClassification, abierta: PageClassification
+) -> bool:
+    """Si el papel de ``hoja`` dice un año posterior al de la primera hoja de la ``abierta``.
+
+    «1.953 / Resolución 1 / enero 10/53» detrás de la «Resolución #14 / Dic. 30/52»
+    (UPD3859691): el año que empieza. Sin año legible en las dos, no.
+    """
+    if texto_de is None:
+        return False
+    suyo = anio_de_su_papel([texto_de(hoja.page_number)])
+    anterior = anio_de_su_papel([texto_de(abierta.page_number)])
+    return suyo is not None and anterior is not None and suyo > anterior
+
+
+def _las_que_abren_tras_un_cierre(
+    classifications: list[PageClassification],
+    analyses: list[PageAnalysis],
+    source: PageSource,
+    stats: PipelineStats,
+) -> frozenset[int]:
+    """Las hojas que abren otra resolución detrás de las firmas de la anterior, sin número propio legible.
+
+    En el libro del Consejo Directivo de Medicina de 1951-1963 (UPD3859691) la
+    mano escribe «Resolución #2», «Resolución Nº F-», y el OCR de la hoja
+    entera lee «Resolución 12 -», «Resolución 42 -» o nada: la hoja no da
+    número, hereda el de la anterior, y las puntas la partían después con ese
+    número prestado. Salían siete «RESOLUCION 011-1958» que sólo distinguían
+    sus páginas, y la hoja 142, la Resolución #2 de 1961, como «022-1960»
+    (2026-12-07).
+
+    Es la misma regla de las puntas (``puntas_del_documento``): la hoja de
+    delante cierra -- «Cúmplase», las firmas -- y ésta abre con «Resolución…»
+    en sus primeros renglones. Lo que la hoja ya sabe que no abre -- el soporte
+    de la abierta -- no cuenta, y tampoco la que trae escrito el número de la
+    abierta: el libro que repite un número lo repite en el papel. Con ellas,
+    ``_los_sin_numero`` les da el número de la serie si el hueco cuadra.
+    """
+    from ..domain.puntas_del_documento import abre_una_resolucion, cierra_su_documento
+
+    del_analisis = {a.page_number: a for a in analyses}
+    textos: dict[int, str] = {}
+
+    def texto(pagina: int) -> str:
+        if pagina not in textos:
+            try:
+                textos[pagina] = lo_leido.texto_de_la_hoja(source, pagina)
+            except Exception:  # noqa: BLE001 - sin texto no hay punta que mirar
+                textos[pagina] = ""
+        return textos[pagina]
+
+    abren: set[int] = set()
+    abierto: ResolutionCode | None = None
+    for clasificacion in classifications:
+        pagina = clasificacion.page_number
+        codigo = clasificacion.code
+        if codigo is not None and codigo != abierto:
+            abierto = codigo
+            continue
+        if abierto is None or pagina <= 1 or pagina in stats.soportes:
+            continue
+        analisis = del_analisis.get(pagina)
+        if analisis is not None and any(c.code == abierto for c in analisis.candidates):
+            continue
+        if cierra_su_documento(texto(pagina - 1)) and abre_una_resolucion(texto(pagina)):
+            abren.add(pagina)
+    return frozenset(abren)
 
 
 logger = logging.getLogger(__name__)
@@ -923,15 +995,34 @@ class ClassificationPipeline:
             # Un legajo de facultad (2026-11-27): la que abre sin número, con el
             # de la serie si el hueco lo dice; cada resolución con el año de su
             # papel, y las hojas de antes de la primera, con su dueño.
-            classifications = self._los_sin_numero(classifications, analyses, stats)
+            # La hoja que abre otra resolución tras el cierre de la anterior y
+            # no trae número legible es otra resolución, no la continuación de
+            # la abierta (UPD3859691, 2026-12-07): su número, de la serie.
+            tras_un_cierre = _las_que_abren_tras_un_cierre(classifications, analyses, source, stats)
+
+            def texto_de(pagina: int) -> str:
+                try:
+                    return lo_leido.texto_de_la_hoja(source, pagina)
+                except Exception:  # noqa: BLE001 - el año es una prueba más, no un requisito
+                    return ""
+
+            classifications = self._los_sin_numero(classifications, analyses, stats, tras_un_cierre, texto_de)
             classifications = self._reparados_por_la_serie(classifications, analyses, stats)
+            # Y otra vez con los números ya reparados: el «48» de la 008 no
+            # dejaba ver que la hoja de la «Nº F-» que va delante es la 007.
+            if tras_un_cierre:
+                classifications = self._los_sin_numero(classifications, analyses, stats, tras_un_cierre, texto_de)
             classifications = self._con_su_anio(classifications, analyses, source, stats)
             classifications = self._las_previas(classifications, analyses, stats)
         return _las_que_abren_en_la_misma_hoja(_un_numero_por_resolucion(classifications), analyses, stats), stats
 
     @staticmethod
     def _los_sin_numero(
-        classifications: list[PageClassification], analyses: list[PageAnalysis], stats: PipelineStats
+        classifications: list[PageClassification],
+        analyses: list[PageAnalysis],
+        stats: PipelineStats,
+        tras_un_cierre: frozenset[int] = frozenset(),
+        texto_de: Callable[[int], str] | None = None,
     ) -> list[PageClassification]:
         """La resolución que abre sin número legible, con el de la serie cuando el hueco lo dice.
 
@@ -943,8 +1034,13 @@ class ClassificationPipeline:
         ésos, en orden: la 097, una sin número y la 099 dan la 098. Va a
         Revisión. Si el hueco no cuadra, sigue con la anterior: ante la duda se
         une, y queda anotada.
+
+        ``tras_un_cierre``: las hojas que abren otra resolución detrás de las
+        firmas de la anterior sin número legible (``_las_que_abren_tras_un_cierre``,
+        2026-12-07). Si el hueco no cuadra no se anotan aquí: las puntas las
+        parten y su motivo lo da ``_partido_por_las_puntas``.
         """
-        sin_numero = {a.page_number for a in analyses if a.sin_numero}
+        sin_numero = {a.page_number for a in analyses if a.sin_numero} | set(tras_un_cierre)
         if not sin_numero:
             return classifications
         corridas = _corridas(classifications)
@@ -958,18 +1054,39 @@ class ClassificationPipeline:
                 (m for c, _ in corridas[posicion + 1 :] if (m := _CONSECUTIVO.match(c.value))), None
             )
             hueco = int(siguiente.group(1)) - int(numero.group(1)) - 1 if numero and siguiente else -1
+            desde = int(numero.group(1)) if numero else 0
+            if (
+                hueco != len(sueltas)
+                and numero
+                and siguiente
+                and int(numero.group(1)) >= int(siguiente.group(1)) == len(sueltas) + 1
+                and _de_un_anio_posterior(texto_de, classifications[sueltas[0]], classifications[indices[0]])
+            ):
+                # La serie que vuelve a empezar (UPD3859691, 2026-12-07): tras la
+                # 016 de 1952, la hoja sin número que va delante de la 002 de
+                # 1953 es la 001. Sólo si le faltan justo las que hay y su papel
+                # dice un año posterior al de la abierta.
+                hueco, desde = len(sueltas), 0
             if hueco != len(sueltas):
                 for i in sueltas:
+                    if classifications[i].page_number in tras_un_cierre:
+                        continue
                     stats.sin_numero[classifications[i].page_number] = (
                         f"abre una resolución sin número legible; va con la {codigo.value}"
                     )
                 continue
             for desplazamiento, i in enumerate(sueltas, start=1):
-                valor = f"{int(numero.group(1)) + desplazamiento:03d}"
+                valor = f"{desde + desplazamiento:03d}"
                 resultado[i] = replace(
                     resultado[i], code=ResolutionCode(value=valor, raw=""), ambiguous=True, title=None
                 )
                 stats.sin_numero[classifications[i].page_number] = f"sin número legible; la serie dice {valor}"
+                if classifications[i].page_number in tras_un_cierre:
+                    # Su motivo en la Revisión, no el genérico de «códigos en conflicto».
+                    stats.numero_por_la_serie[classifications[i].page_number] = (
+                        f"abre otra resolución tras el cierre de la {codigo.value} sin número legible; "
+                        f"la serie dice {valor}"
+                    )
                 # Ya no es el soporte de la anterior: abre la suya.
                 stats.soportes.pop(classifications[i].page_number, None)
         return resultado
@@ -1086,14 +1203,24 @@ class ClassificationPipeline:
         completos = _el_anio_de_las_bis(corridas, numeros, anios_del_legajo(numeros, anios, fechas))
         # El número leído con OCR en la banda, si choca con otra del mismo año,
         # es el siguiente al de la anterior (``numeros_por_la_serie``).
+        # Y la que repite el de otra de su año con otra fecha, leída hacia
+        # atrás: la «#17» de 1952 leída «14» tras la 16 (2026-12-07).
         de_la_banda = {a.page_number for a in analyses if a.por_la_banda}
+        hacia_atras = leidas_hacia_atras(
+            numeros,
+            [anio for anio, _ in completos],
+            [
+                fecha or fecha_corta_de_la_cabecera(texto_de(classifications[indices[0]].page_number), anio)
+                for fecha, (_, indices), (anio, _) in zip(fechas, corridas, completos, strict=True)
+            ],
+        )
         renumerados = numeros_por_la_serie(
             numeros,
             [anio for anio, _ in completos],
             [
-                (classifications[indices[0]].page_number in de_la_banda or indices[0] in otra_vez)
+                (classifications[indices[0]].page_number in de_la_banda or indices[0] in otra_vez or atras)
                 and bool(_SIN_SU_ANIO.match(codigo.value))
-                for codigo, indices in corridas
+                for (codigo, indices), atras in zip(corridas, hacia_atras, strict=True)
             ],
         )
 

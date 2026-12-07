@@ -32,10 +32,16 @@ from collections.abc import Iterable
 #: Despacho.» -- también empieza el renglón, y contaba como encabezado de la
 #: hoja: la 025 pasaba a 024 y cruzaba su número con el de la 024 de verdad
 #: (revisión del 2026-12-04).
+#: Con los adornos de la mano alrededor del número: «= Resolución #4 =»,
+#: «~Resolución Nº 4~», «Resolución Nº 3.-» (UPD3859691, 1951-1963: la
+#: numeración vuelve a la 1 cada año y el adorno dejaba el encabezado sin leer;
+#: 2026-12-07).
 _DE_LA_FECHA = r"(?:de[l]?|\d[\d.,]*|(?:ene|feb|mar|abr|may|jun|jul|ago|sep|set|oct|nov|dic)[a-zñ]*\.?)"
 _ENCABEZADO_DEL_LIBRO = re.compile(
-    r"^[^\w\n]{0,3}Resoluci[oó]n\s+(?:N[uú]mero|N\.?[°º]|No\.?|N\.|\#)\s*(\d{1,4})\b[^\S\n]*[-.:–]?"
-    rf"(?:[^\S\n]+de[l]?(?:[^\S\n]+{_DE_LA_FECHA}){{1,6}})?[^\S\n]*[.,;:]?[^\S\n]*$",
+    r"^[^\w\n]{0,3}Resoluci[oó]n\s+(?:N[uú]mero|N\.?[°º]|No\.?|N\.|\#)\s*(\d{1,4})\b[^\S\n]*[-.:–—=~]*"
+    # La BIS, también la que el OCR lee con cifras: «#2-Bis» sale «2-815».
+    r"(?:[^\S\n]*(?:bis|8[1i][5s])\b[^\S\n]*[-.:–—=~]*)?"
+    rf"(?:[^\S\n]+de[l]?(?:[^\S\n]+{_DE_LA_FECHA}){{1,6}})?[^\S\n]*[-.,;:=~–—]*[^\S\n]*$",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -55,6 +61,15 @@ SALTO_MAXIMO_DE_LA_SIGUIENTE = 3
 def encabezados_de_la_hoja(texto: str) -> list[tuple[int, int]]:
     """Los encabezados de resolución de la hoja, en el orden del papel: ``(número, posición)``."""
     return [(int(hallado.group(1)), hallado.start()) for hallado in _ENCABEZADO_DEL_LIBRO.finditer(texto or "")]
+
+
+def es_encabezado_del_libro(renglon: str) -> bool:
+    """Si el renglón es, entero, el encabezado de una resolución del libro: «Resolución Nº 1», «- Resolución #3 -».
+
+    Solo en su renglón, con a lo sumo su fecha detrás: lo que
+    ``encabezados_de_la_hoja`` lee como encabezado.
+    """
+    return bool(_ENCABEZADO_DEL_LIBRO.match((renglon or "").strip()))
 
 
 def abre_sin_numero_en_el_libro(texto: str) -> bool:
