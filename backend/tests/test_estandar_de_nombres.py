@@ -331,3 +331,19 @@ class TestAncladoAlPapelYLogico:
             titulos=[TITULO, TITULO, TITULO],
         )
         assert asegurada.nombres[0] == f"PEDRO PEREZ ROA - {TITULO}"
+
+    def test_la_misma_persona_en_dos_actas_se_distingue_por_su_fecha(self) -> None:
+        nombre = "ALBA RIOS TENA - ACTA DE JURADO DE TESIS"
+        asegurada = asegurar_la_entrega(
+            [nombre, nombre],
+            paginas=[(83, 83), (185, 185)],
+            de_grado=[True, True],
+            documento="UPD1 LIBRO DE ACTA DE JUECES DE TESIS 1946-1953.pdf",
+            del_papel=[["12-03-1950"], ["20-08-1953"]],
+        )
+        assert asegurada.nombres == (f"{nombre} - 12-03-1950", f"{nombre} - 20-08-1953")
+        # Con la misma fecha, sólo entonces sus páginas.
+        misma = asegurar_la_entrega(
+            [nombre, nombre], paginas=[(83, 83), (84, 84)], de_grado=[True, True], del_papel=[["12-03-1950"], ["12-03-1950"]]
+        )
+        assert misma.nombres == (f"{nombre} - 12-03-1950 - PAGINAS 83-83", f"{nombre} - 12-03-1950 - PAGINAS 84-84")

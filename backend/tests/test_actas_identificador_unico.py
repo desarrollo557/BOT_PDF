@@ -399,8 +399,9 @@ class TestLoQueNoEsUnGraduado:
     def test_la_portada_la_hoja_en_blanco_y_la_lista_sin_titulo(self):
         base = {"tipo": "CEREMONIA DE GRADO", "archivo": "ACTAS DECADA. 1980-1984 TOMO I.pdf", "fecha": "N/A",
                 "pagina_inicial": 33, "pagina_final": 33}
+        # El libro la distingue: sin páginas de relleno (el operador, 2026-12-07).
         assert nombre_de_lo_que_no_es_un_graduado({**base, "acta": "PORTADA"}) == (
-            "PORTADA - ACTAS DECADA. 1980-1984 TOMO I - PAGINAS 33-33"
+            "PORTADA - ACTAS DECADA. 1980-1984 TOMO I"
         )
         assert nombre_de_lo_que_no_es_un_graduado({**base, "acta": "CEREMONIA DE GRADO"}) == (
             "ACTAS DECADA. 1980-1984 TOMO I - PAGINAS 33-33"

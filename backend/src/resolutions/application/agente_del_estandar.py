@@ -146,8 +146,14 @@ def asegurar_la_entrega(
         if any(falta.regla in SIN_IDENTIFICADOR for falta in faltas):
             arreglado = con_identificador(nombre, paginas=paginas[orden])
             arreglados[orden] = arreglado if arreglado != nombre else _con_sus_paginas(nombre, paginas[orden])
-    # Lo que todavía se repite -- dos actas leídas igual, con la misma fecha --
-    # se distingue por sus páginas, que nunca se repiten.
+    # Lo que todavía se repite -- la misma persona en dos actas, «ALFONSO …
+    # - ACTA DE JURADO DE TESIS» en las hojas 83 y 185 de UPD3859680 -- se
+    # distingue primero por lo que dice su papel, su fecha o su folio; y sólo
+    # si eso también se repite, por sus páginas (el operador, 2026-12-07).
+    for orden in sorted(repetidos(dict(enumerate(arreglados)))):
+        propio = [d for d in (del_papel[orden] if orden < len(del_papel) else ()) if d and d not in arreglados[orden]]
+        if propio:
+            arreglados[orden] = " - ".join([arreglados[orden], propio[0]])
     for orden in sorted(repetidos(dict(enumerate(arreglados)))):
         arreglados[orden] = _con_sus_paginas(arreglados[orden], paginas[orden])
     for antes, despues in zip(nombres, arreglados, strict=True):

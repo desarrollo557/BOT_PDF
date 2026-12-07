@@ -4391,7 +4391,10 @@ def nombre_de_lo_que_no_es_un_graduado(fila: Mapping[str, object]) -> str:
         identifica = bool(re.search(r"\d", acta)) or " - " in acta
         partes = [acta, *([] if identifica or not paginas else [paginas])]
     elif acta == PORTADA_DEL_LIBRO:
-        partes = [acta, *([libro] if libro else []), *([fecha] if fecha else [paginas] if paginas else [])]
+        # «PORTADA - UPD3859680 LIBRO DE ACTA DE JUECES DE TESIS 1946-1953»: el
+        # libro la distingue; sus páginas, sólo sin libro (el operador,
+        # 2026-12-07: «anclado al papel y lógico»).
+        partes = [acta, *([libro] if libro else []), *([fecha] if fecha else [] if libro else [paginas] if paginas else [])]
     elif acta == ROTULO_DE_CEREMONIA:
         partes = [acta, fecha, *([paginas] if paginas else [])] if fecha else [libro or acta, *([paginas] if paginas else [])]
     elif acta.startswith(f"{PORTADA_DEL_LIBRO} - "):
@@ -4410,6 +4413,10 @@ def nombre_de_lo_que_no_es_un_graduado(fila: Mapping[str, object]) -> str:
     else:
         partes = [acta, *([fecha] if fecha else [])]
     nombre = sin_tildes(_NO_VALE_EN_UN_NOMBRE.sub("-", " - ".join(str(parte) for parte in partes)).strip(" ."))
+    if acta == PORTADA_DEL_LIBRO and libro:
+        # La portada del libro con su libro ya es única: si el libro trae dos,
+        # el agente del estándar las distingue (``asegurar_la_entrega``).
+        return nombre
     # Lo que todavía no distingue -- la portada con su fecha sola, la
     # resolución sin número, el título que no dice de qué lista es -- lleva
     # sus páginas: la regla general de la Universidad (2026-11-28).

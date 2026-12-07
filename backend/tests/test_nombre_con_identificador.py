@@ -204,12 +204,13 @@ class TestActas:
         assert hecha.asunto == "PEDRO PEREZ GOMEZ - ODONTOLOGO - ANULADA"
         assert (hecha.consecutivo_inicial, hecha.consecutivo_final) == ("5", "73111222")
 
-    def test_la_portada_con_su_fecha_sola_lleva_sus_paginas(self):
+    def test_la_portada_con_su_libro_no_lleva_paginas(self):
         from resolutions.domain.acta_grado import nombre_de_lo_que_no_es_un_graduado
 
         base = {"archivo": "ACTAS DE GRADO 1990-1994.pdf", "pagina_inicial": 1, "pagina_final": 2}
+        # El libro la distingue (el operador, 2026-12-07: «anclado al papel y lógico»).
         assert nombre_de_lo_que_no_es_un_graduado({**base, "acta": "PORTADA", "fecha": "18-11-1990"}) == (
-            "PORTADA - ACTAS DE GRADO 1990-1994 - 18-11-1990 - PAGINAS 1-2"
+            "PORTADA - ACTAS DE GRADO 1990-1994 - 18-11-1990"
         )
         # La resolución sin número leído, con sus páginas; con número, como siempre.
         assert nombre_de_lo_que_no_es_un_graduado({**base, "acta": "RESOLUCION", "fecha": "N/A"}) == (
