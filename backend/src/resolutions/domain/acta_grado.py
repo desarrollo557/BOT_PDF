@@ -305,6 +305,35 @@ def _decena_y_unidad(
 _EN_CARTAGENA_A = re.compile(r"EN\s+(?:LA\s+C\w{4}D\s+DE\s+)?CARTAGENA\W{0,3}\s+A\s+(?!LOS\b)")
 
 
+#: La fórmula de 1912: «El día 4 de Noviembre de mil novecientos doce», «el
+#: día 4 de noviembre de 1925» (UPD3859682 pág. 20, 2026-12-07). El día en
+#: cifras, el mes con su nombre y el año en cifras o en letras.
+_EL_DIA_N_DE_MES = re.compile(
+    r"\bEL\s+DIA\s+(?P<dia>\d{1,2})\s+(?:DEL\s+MES\s+)?DE\s+(?P<mes>[A-Z]{4,11})\s+(?:DE\s+|DEL\s+)?(?P<resto>.{0,80})"
+)
+
+
+def fecha_de_el_dia(plano: str) -> date | None:
+    """La fecha de «El día 4 de Noviembre de mil novecientos doce»; ``None`` si el acta no la escribe así."""
+    for hallada in _EL_DIA_N_DE_MES.finditer(plano):
+        mes = _mes(hallada.group("mes"))
+        if mes is None:
+            continue
+        resto = hallada.group("resto")
+        if en_cifras := re.match(r"((?:18|19|20)\d\d|1\s*[.,]\s*[89]\s*\d\s*\d)\b", resto):
+            anio = re.sub(r"\D", "", en_cifras.group(1))
+        else:
+            # El año en letras: se lee con la frase entera, con el día en letras
+            # puesto delante para que ``fecha_en_letras`` tenga los tres datos.
+            en_letras = fecha_en_letras(f"UNO DE {hallada.group('mes')} DE {resto}")
+            if en_letras is None:
+                continue
+            anio = str(en_letras.year)
+        if (fecha := _fecha(int(hallada.group("dia")), mes, anio)) is not None:
+            return fecha
+    return None
+
+
 #: Cómo leyó ``fecha_de_grado_y_como`` la fecha: la forma entera, la frase en
 #: letras, o las piezas sueltas del OCR revuelto (el respaldo).
 POR_LA_FORMA = "forma"
@@ -382,6 +411,8 @@ def fecha_de_grado_y_como(texto: str) -> tuple[date | None, str]:
         fecha = fecha_en_letras(frase[: fin.start()] if fin else frase)
         if fecha is not None:
             return fecha, POR_LAS_LETRAS
+    if (del_dia := fecha_de_el_dia(plano)) is not None:
+        return del_dia, POR_LA_FORMA
     # El OCR de los libros viejos mezcla la frase: se busca cada pieza por su lado.
     inicio = plano.find("EN LA CIUDAD")
     trozo = plano[inicio : inicio + 400] if inicio >= 0 else plano[:600]
@@ -454,8 +485,15 @@ _EXAMEN_ANTIGUO = re.compile(
     # Y la fórmula sola, «…, a los seis (6) días del mes de…», cuando el OCR se
     # come la ciudad o la lee «En Cátedra» (págs. 143 y 148, 1940-1941): el
     # operador, 2026-12-03, «cada vez que diga… a los… días de…, es un acta».
-    r"|\bA\s+L[OA]S?\s+(?:\w+\s+){0,3}(?:\(\s*\d{1,2}\s*\)\s+)?DIAS\s+DE(?:L\s+MES\s+DE)?\b)"
+    r"|\bA\s+L[OA]S?\s+(?:\w+\s+){0,3}(?:\(\s*\d{1,2}\s*\)\s+)?DIAS\s+DE(?:L\s+MES\s+DE)?\b"
+    # 1912: «El día 4 de Noviembre de mil novecientos doce … se reunieron»
+    # (UPD3859682 pág. 20, 2026-12-07).
+    r"|\bEL\s+DIA\s+(?:\w+\s+){1,2}(?:DE\s+)?(?:ENERO|FEBRERO|MARZO|ABRIL|MAYO|JUNIO|JULIO|AGOSTO|SEP?TIEMBRE"
+    r"|OCTUBRE|NOVIEMBRE|DICIEMBRE)\b)"
     r".{0,900}?(?:EXAMEN.{0,40}?(?:PREPARATORI|GRADO)"
+    # El examen anual de los cursos, y el jurado «que ha de examinar a los
+    # alumnos de tercer y cuarto año» de 1912 (UPD3859682, 2026-12-07).
+    r"|EXAMEN(?:ES)?\W{1,3}ANUAL|JURADO\s+QUE\s+HA\s+DE\s+EXAMINAR"
     # El supletorio, la habilitación, la revalidación y la revisión, como los
     # escribe la IA: «exámenes supletorios», «supletivo», «ha- bilitación»
     # (UPD3859689, 2026-12-03).
@@ -2434,9 +2472,13 @@ _TITULO_ANTIGUO = re.compile(
 #: Y «Suplatorio», «examen. Suplatorio», «Examen de "Habilitación"»,
 #: «Habiltación», «Rivalidación», «vali- dación»; y el examen de suficiencia
 #: (UPD3859689 pág. 34, 1920).
+#: Y el examen anual de cada curso: «con el fin de verificar los exámenes
+#: anuales reglamentarios de los cursos…» (UPD3859682, «EXAMENES ANUALES Y
+#: PREPARATORIOS DE GRADOS 1912-1926», 2026-12-07). No «el cuarto examen anual
+#: del Grado del Alumno …»: ése es el preparatorio de un alumno (UPD3859683, hoja 92).
 _OTRO_EXAMEN = re.compile(
     # «el ser Iexámen Supletorio»: el «1er» pegado al examen (UPD3859689 pág. 23, 1944).
-    r"(?:\b|(?<=[1IL]))EXAMEN(?:ES)?\W{1,3}(SU[PF]L(?:ETORI|ITORI|ATORI|ETARI|ETIV|ETR)\w{0,3}"
+    r"(?:\b|(?<=[1IL]))EXAMEN(?:ES)?\W{1,3}(ANUAL(?:ES)?\b(?!\W{1,3}DEL?\W{1,3}GRADO)|SU[PF]L(?:ETORI|ITORI|ATORI|ETARI|ETIV|ETR)\w{0,3}"
     r"|DE\W{1,3}(?:REVISION|ADMISION|HA\W{0,3}BIL\w{0,4}CION|(?:R[EI])?VALIDACION|SUFICIENCIA))\b"
 )
 #: El examen con su palabra mal leída, sólo tras «practicar el … de»: «el
@@ -2467,11 +2509,31 @@ def _el_otro_examen_mal_leido(hallado: re.Match[str]) -> str:
 #: que nombra el libro, nunca un supletorio (UPD3859689 págs. 75 y 78, 1927).
 _DE_LOS_ASPIRANTES = re.compile(r"\b(?:ASPIRANTES?|POSTULANTES)\b")
 EXAMEN_DE_LOS_ASPIRANTES = "EXAMEN DE REVISION"
+#: El examen anual de un curso: «verificar los exámenes anuales reglamentarios
+#: de los cursos», y el de 1912 que no lo nombra, «el Jurado que ha de examinar
+#: a los alumnos de tercer y cuarto año» (UPD3859682, 2026-12-07).
+EXAMEN_ANUAL = "EXAMEN ANUAL"
+_ALUMNOS_DE_UN_CURSO = re.compile(
+    r"\bALUMNOS\s+DE\s+(?:(?:PRIMER|SEGUNDO|TERCER|CUARTO|QUINTO|SEXTO)O?|[1-6]\W{0,2}(?:ER|O)?)\s+"
+    r"(?:Y\s+(?:(?:PRIMER|SEGUNDO|TERCER|CUARTO|QUINTO|SEXTO)O?|[1-6]\W{0,2}(?:ER|O)?)\s+)?AN[OI]\b"
+)
+#: Los libros que el operador pidió con una fila del FUID por acta y no por
+#: alumno: «lleva una fila por acta, por documento» (2026-12-07, UPD3859682,
+#: «EXAMENES ANUALES Y PREPARATORIOS DE GRADOS 1912-1926»). Cada acta examina a
+#: un curso entero, diez o treinta alumnos, asignatura por asignatura.
+_LIBRO_DE_UNA_FILA_POR_ACTA = re.compile(r"\bEXAMENES\s+ANUALES\b")
+
+
+def una_fila_por_acta(libro: str | None) -> bool:
+    """Si el libro lleva una fila del FUID por acta, aunque el acta examine a varios: el de los exámenes anuales."""
+    return bool(_LIBRO_DE_UNA_FILA_POR_ACTA.search(" ".join(re.sub(r"[^A-Z ]", " ", _plano(libro or "")).split())))
 
 
 def _el_otro_examen(hallado: re.Match[str]) -> str:
     """El nombre oficial del otro examen, como lo escriba la IA: «EXAMEN SUPLETORIO», «EXAMEN DE HABILITACION»…"""
     cual = " ".join(re.sub(r"\W+", " ", hallado.group(1)).split())
+    if cual.startswith("ANUAL"):
+        return EXAMEN_ANUAL
     if cual.startswith("SU"):
         return "EXAMEN SUPLETORIO"
     for palabra, oficial in (("BIL", "HABILITACION"), ("VALIDACION", "REVALIDACION"), ("SUFICIENCIA", "SUFICIENCIA")):
@@ -2490,7 +2552,12 @@ def examen_del_libro(libro: str | None) -> str | None:
     """
     plano = " ".join(re.sub(r"[^A-Z ]", " ", _plano(libro or "")).split())
     if hallado := _OTRO_EXAMEN.search(plano):
-        return _el_otro_examen(hallado)
+        if (examen := _el_otro_examen(hallado)) == EXAMEN_ANUAL and "PREPARATORI" in plano:
+            # «EXAMENES ANUALES Y PREPARATORIOS DE GRADOS» (UPD3859682): el
+            # libro trae de los dos, y el nombre no dice cuál es un acta que no
+            # lo dice. Se dice lo que no se sabe, no se adivina.
+            return None
+        return examen
     if "PREPARATORI" in plano:
         return "EXAMEN PREPARATORIO"
     if re.search(r"\bEXAMEN(?:ES)?\s+FINAL(?:ES)?\b", plano):
@@ -2542,7 +2609,16 @@ _ASIGNATURAS = frozenset({
 #: «muscULAR», «farmacéutICAS». El libro de preparatorios de 1913-1928 sacaba
 #: sus cuestiones como alumnos (UPD3859683, 2026-12-07: «13_PRIMER PREPARATORIO
 #: VARIOS ESTUDIANTES - ORGANOS DE LA FECUNDACION»).
-_FINAL_DE_UN_TEMA = re.compile(r"(?:CION|CIONES|SION|SIONES|ITIS|OSIS|OCOCOS?|ULAR|ULARES|ICAS|ICOS)$")
+#: Y las de la entrega de 2026-12-04 que el agente del estándar dejó pasar como
+#: alumnos: «CLASIFICACION DE LAS GLANDULAS», «SECCIONES NERVIOSAS NEURITIS»,
+#: «REGION DE LA PLANTA DEL PIE»; ninguna en los 964 nombres de persona del
+#: inventario (medido el 2026-12-07).
+_FINAL_DE_UN_TEMA = re.compile(
+    r"(?<=...)(?:CION|CIONES|SION|SIONES|GION|GIONES|ITIS|OSIS|OCOCOS?|ULAR|ULARES|ULAS|OSAS|OSOS|ISMOS?|ICAS|ICOS)$"
+)
+#: Las palabras de las cuestiones que no acaban como un tema: «BACILO DE KOCH
+#: CARACTERES GENERALES», «ORGANOS DE LA FECUNDACION» (UPD3859683, 2026-12-07).
+_PALABRAS_DE_UN_TEMA = frozenset({"BACILO", "BACILOS", "CARACTERES", "GENERALES", "ORGANOS", "ORGANO", "PLANTA"})
 #: Los nombres que acaban como un tema y son nombres: «María Concepción», «Asunción».
 _NOMBRES_CON_FINAL_DE_TEMA = frozenset({
     "CONCEPCION", "ASUNCION", "ENCARNACION", "ASCENSION", "ASCENCION", "PURIFICACION", "ANUNCIACION", "CONSOLACION",
@@ -2555,7 +2631,7 @@ def parece_tema_y_no_nombre(palabra: str, conocidas: Collection[str] = ()) -> bo
     palabra = _plano(palabra).strip()
     if palabra in conocidas or palabra in _NOMBRES_CON_FINAL_DE_TEMA:
         return False
-    return palabra in _ASIGNATURAS or bool(_FINAL_DE_UN_TEMA.search(palabra))
+    return palabra in _ASIGNATURAS or palabra in _PALABRAS_DE_UN_TEMA or bool(_FINAL_DE_UN_TEMA.search(palabra))
 
 
 def es_alumno_de_la_lista(nombre: str | None, conocidas: Collection[str] = ()) -> bool:
@@ -2669,6 +2745,19 @@ def en_el_orden_del_cuerpo(nombre: str, texto: str | None) -> str:
     return nombre
 
 
+#: Y el renglón del examen anual de 1912-1926, con la nota en letras y en cifra,
+#: en cualquier orden: «Vega Dario cuatro 4 ap. plenamente», «Arias Tomas Tres
+#: (3) pasable», «Luis C. Rivas 5 Cinco» (UPD3859682 págs. 90, 180 y 260,
+#: 2026-12-07). Sólo se lee en un acta que ya es de varios: la asignatura del
+#: acta de uno, «Química general cuatro (4) bien», no es un alumno
+#: (``es_alumno_de_la_lista``).
+_RENGLON_CON_SU_NOTA_EN_LETRAS = re.compile(
+    r"^\W{0,3}(?P<nombre>[A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñü]+(?:[ \t]+[A-Za-zÁÉÍÓÚÑáéíóúñü.]{1,15}){1,4}?)[ \t\-_.]*"
+    r"(?:(?i:cero|uno|dos|tres|cuatro|cinco)[ \t\-_.]*\(?[0-5]\)?(?![\d.,])|[0-5][ \t\-_.]+(?i:cero|uno|dos|tres|cuatro|cinco)\b)",
+    re.MULTILINE,
+)
+
+
 def alumnos_de_la_tabla_de_notas(texto: str | None) -> list[str]:
     """Los alumnos de la tabla de notas de un acta colectiva, en su orden: el nombre de cada renglón con su nota."""
     nombres: list[str] = []
@@ -2677,6 +2766,7 @@ def alumnos_de_la_tabla_de_notas(texto: str | None) -> list[str]:
             *_RENGLON_CON_SU_NOTA.finditer(texto or ""),
             *_RENGLON_CON_SU_NOTA_ENTERA.finditer(texto or ""),
             *_RENGLON_DE_LA_NOTA_FINAL.finditer(texto or ""),
+            *_RENGLON_CON_SU_NOTA_EN_LETRAS.finditer(texto or ""),
         ],
         key=lambda hallado: hallado.start("nombre"),
     )
@@ -2890,6 +2980,10 @@ def examen_antiguo(texto: str) -> tuple[str | None, str | None]:
         titulo = _el_otro_examen_mal_leido(mal_leido)
     elif _DE_LOS_ASPIRANTES.search(plano):
         titulo = EXAMEN_DE_LOS_ASPIRANTES
+    elif _ALUMNOS_DE_UN_CURSO.search(plano) and "PREPARATORI" not in plano:
+        # El examen de un curso entero, «los alumnos de tercer y cuarto año»:
+        # el anual. No el preparatorio «de cuarto año» de 1913 (UPD3859683).
+        titulo = EXAMEN_ANUAL
     elif grado:
         titulo = grado.group(1).strip()
     else:
@@ -3152,6 +3246,10 @@ def es_nombre_de_persona(nombre: str | None, conocidas: Collection[str] = ()) ->
     if len(propias) < 2:
         return False
     if any(es_palabra_del_papel(p, conocidas) for p in propias) or parece_tratamiento(palabras[0], conocidas):
+        return False
+    if any(parece_tema_y_no_nombre(p, conocidas) for p in propias):
+        # Una cuestión o una asignatura del examen no es nadie: «ORGANOS DE LA
+        # FECUNDACION», «BACILO DE KOCH CARACTERES GENERALES» (UPD3859683, 2026-12-07).
         return False
     if len(propias) == 2 and propias[-1] in ("CARTAGENA", "BOLIVAR") and palabras[-2] == "DE":
         return False
@@ -4644,6 +4742,8 @@ _DEL_GRADO = re.compile(
     # Los otros exámenes de Medicina (UPD3859689, 2026-11-30), y la suficiencia
     # y la admisión, que el PDF perdía: «NOMBRE.pdf» (2026-12-03).
     r"SUPLETORIO|HABILITACION|REVALIDACION|EXAMEN DE REVISION|EXAMEN FINAL|EXAMEN DE SUFICIENCIA|EXAMEN DE ADMISION"
+    # El examen anual de los cursos (UPD3859682, 2026-12-07).
+    r"|EXAMEN ANUAL"
     # El Jurado de Tesis y la posesión del cargo: lo que va donde el título (2026-12-07).
     r"|JURADO DE TESIS|^(?:POSESION DEL CARGO|DILIGENCIA DE POSESION)"
 )

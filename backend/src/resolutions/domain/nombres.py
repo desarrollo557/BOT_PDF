@@ -357,7 +357,10 @@ _UN_SOLO_ALUMNO = re.compile(r"\b(?:ALUMN[OA]|ESTUDIANTE|POSTULANTE|EXAMINANDO|G
 _VARIOS_ALUMNOS = re.compile(
     r"\b(?:LISTA\s+(?:DE\s+)?(?:L[OA]S\s+)?(?:ALUMN|ESTUDIANT|GRADUAND|GRADUAD|EGRESAD|BACHILLER)\w*"
     r"|SIGUIENTE\s+LISTA|LISTA\s+SIGUIENTE"
-    r"|PROMOCION|GRADUANDOS|EGRESADOS|SIGUIENTES\s+(?:ALUMN[OA]S|ESTUDIANTES|GRADUANDOS))\b"
+    r"|PROMOCION|GRADUANDOS|EGRESADOS|SIGUIENTES\s+(?:ALUMN[OA]S|ESTUDIANTES|GRADUANDOS)"
+    # El examen anual de un curso: «Alumnos inscritos», «el Jurado que ha de
+    # examinar a los alumnos de tercer y cuarto año» (UPD3859682, 2026-12-07).
+    r"|ALUMN[OA]S\s+INSCRITOS|EXAMINAR\s+A\s+LOS\s+(?:ALUMN[OA]S|ESTUDIANTES))\b"
 )
 #: Lo que sigue al «Sr.» de un profesor: «el Sr. Dr. N., Presidente de la Facultad».
 _DE_UN_PROFESOR = frozenset({"DR", "DOCTOR", "DRES", "DRA", "PROFESOR", "PROF"})

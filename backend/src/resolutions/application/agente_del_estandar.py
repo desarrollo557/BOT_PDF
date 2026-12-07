@@ -96,19 +96,23 @@ def asegurar_la_entrega(
     titulos: Sequence[str | None] = (),
     conocidas: Collection[str] = (),
     documento: str | None = None,
+    anios: tuple[int, int] | None = None,
 ) -> EntregaAsegurada:
     """Los nombres de los PDF de una entrega, cada uno con un identificador único, y lo que mide el estándar.
 
     ``nombres`` y ``paginas`` van en el orden de la entrega, sin el «NN_» ni la
     extensión; ``de_grado`` dice qué PDF son actas de grado o de examen, que
     llevan alumno y título; ``titulos``, los títulos que confieren las actas
-    del libro, para reconocer un título cortado o con restos.
+    del libro, para reconocer un título cortado o con restos; ``anios``, los
+    que dice cubrir el nombre del libro, para la fecha mal leída.
     """
     del_libro = titulos_del_libro(titulos)
     arreglados = list(nombres)
     cambios: list[tuple[str, str]] = []
     for orden, nombre in enumerate(nombres):
-        faltas = faltas_del_nombre(nombre, de_grado=de_grado[orden], del_libro=del_libro, conocidas=conocidas)
+        faltas = faltas_del_nombre(
+            nombre, de_grado=de_grado[orden], del_libro=del_libro, conocidas=conocidas, anios=anios
+        )
         if any(falta.regla in SIN_IDENTIFICADOR for falta in faltas):
             arreglado = con_identificador(nombre, paginas=paginas[orden])
             arreglados[orden] = arreglado if arreglado != nombre else _con_sus_paginas(nombre, paginas[orden])
@@ -122,17 +126,27 @@ def asegurar_la_entrega(
             logger.warning(
                 "%s: el PDF se iba a llamar «%s», fuera del estándar; se escribe «%s»", documento or "documento", antes, despues
             )
-    cumplimiento = cumplimiento_del_libro(arreglados, de_grado=list(de_grado), conocidas=conocidas, titulos=titulos)
+    cumplimiento = cumplimiento_del_libro(
+        arreglados, de_grado=list(de_grado), conocidas=conocidas, titulos=titulos, anios=anios
+    )
     return EntregaAsegurada(tuple(arreglados), cumplimiento, tuple(cambios))
 
 
 def motivos_del_nombre(
-    nombre: str, *, de_grado: bool, titulos: Sequence[str | None] = (), conocidas: Collection[str] = (), repetido: bool = False
+    nombre: str,
+    *,
+    de_grado: bool,
+    titulos: Sequence[str | None] = (),
+    conocidas: Collection[str] = (),
+    repetido: bool = False,
+    anios: tuple[int, int] | None = None,
 ) -> list[str]:
     """Por qué un nombre no cumple el estándar, en palabras del operador; vacío si cumple."""
     motivos = [
         falta.motivo
-        for falta in faltas_del_nombre(nombre, de_grado=de_grado, del_libro=titulos_del_libro(titulos), conocidas=conocidas)
+        for falta in faltas_del_nombre(
+            nombre, de_grado=de_grado, del_libro=titulos_del_libro(titulos), conocidas=conocidas, anios=anios
+        )
     ]
     if repetido:
         motivos.append(f"otro PDF se llama igual ({REPETIDO})")

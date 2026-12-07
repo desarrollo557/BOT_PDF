@@ -59,6 +59,11 @@ TITULO_CON_RESTOS = "titulo con restos"
 ALUMNO_NO_CREIBLE = "alumno no creible"
 SIN_ALUMNO = "sin alumno"
 TITULO_INCOMPLETO = "titulo incompleto"
+FECHA_FUERA_DEL_LIBRO = "fecha fuera del libro"
+#: Cuántos años antes o después de los que dice el nombre del libro todavía
+#: caben: el libro de 1913-1928 puede cerrar con un acta de enero de 1929.
+HOLGURA_DE_LOS_ANIOS = 1
+_FECHA_DEL_NOMBRE = re.compile(r"^\d{1,2}-\d{1,2}-(\d{4})$")
 
 #: Las faltas que dejan el PDF sin un identificador único: el agente tiene que
 #: arreglarlas antes de escribir, no basta con avisar.
@@ -160,6 +165,11 @@ def _es_alumno(parte: str, conocidas: Collection[str]) -> bool:
     palabras = parte.split()
     if _NOTA_EN_LETRAS.search(parte) or not palabras or palabras[-1] in _FINAL_IMPOSIBLE:
         return False
+    if len(palabras) == 3 and palabras[1] == "Y" and palabras[0] not in conocidas:
+        # «GONDREI Y ANATRE»: dos palabras sueltas unidas por «y» son una
+        # cuestión del examen, no una persona; «PEDRO DIAZ Y DIAZ» lleva su
+        # nombre de pila delante (UPD3859683, entrega del 2026-12-04).
+        return False
     return es_nombre_de_persona(parte, conocidas) or es_nombre_de_persona(_PARTICULA_DELANTE.sub("", parte), conocidas)
 
 
@@ -182,12 +192,14 @@ def faltas_del_nombre(
     de_grado: bool,
     del_libro: Collection[str] = (),
     conocidas: Collection[str] = (),
+    anios: tuple[int, int] | None = None,
 ) -> list[FaltaAlEstandar]:
     """Lo que el nombre de un PDF no cumple del estándar; vacío si cumple.
 
     ``de_grado`` dice que el PDF es un acta de grado o de examen de un libro de
     actas, que lleva su alumno y su título. ``del_libro`` son los títulos que
-    confieren las demás actas del libro (``titulos_del_libro``).
+    confieren las demás actas del libro (``titulos_del_libro``). ``anios``, los
+    que dice cubrir el nombre del libro (``rango_de_anios_del_nombre``).
     """
     partes = _partes(nombre)
     if not partes:
@@ -198,6 +210,19 @@ def faltas_del_nombre(
         faltas.append(FaltaAlEstandar(PROHIBIDO, f"«{cabeza}» no es un nombre: nunca va al frente"))
     elif es_nombre_simple(nombre):
         faltas.append(FaltaAlEstandar(GENERICO, "nada en el nombre distingue a este PDF de otro"))
+    if anios is not None:
+        # La fecha que no cabe en los años del libro es una mala lectura: «13-05-1904»
+        # en el de 1913-1928, donde el papel dice «treinta de mayo de 1924»
+        # (UPD3859683 pág. 232, 2026-12-07). Un dato dudoso no va callado.
+        for parte in partes:
+            if (fecha := _FECHA_DEL_NOMBRE.match(parte)) and not (
+                anios[0] - HOLGURA_DE_LOS_ANIOS <= int(fecha.group(1)) <= anios[1] + HOLGURA_DE_LOS_ANIOS
+            ):
+                faltas.append(
+                    FaltaAlEstandar(
+                        FECHA_FUERA_DEL_LIBRO, f"la fecha «{parte}» no cabe en los años del libro ({anios[0]}-{anios[1]})"
+                    )
+                )
     if not de_grado:
         return faltas
     titulos = [parte for parte in partes if es_un_titulo(parte)]
@@ -271,7 +296,12 @@ class CumplimientoDelLibro:
 
 
 def cumplimiento_del_libro(
-    nombres: Sequence[str], *, de_grado: Sequence[bool], conocidas: Collection[str] = (), titulos: Sequence[str | None] = ()
+    nombres: Sequence[str],
+    *,
+    de_grado: Sequence[bool],
+    conocidas: Collection[str] = (),
+    titulos: Sequence[str | None] = (),
+    anios: tuple[int, int] | None = None,
 ) -> CumplimientoDelLibro:
     """El estándar medido sobre los nombres de los PDF de un libro, en su orden."""
     del_libro = titulos_del_libro(titulos)
@@ -280,7 +310,7 @@ def cumplimiento_del_libro(
     faltas: dict[str, tuple[str, ...]] = {}
     cumplen = 0
     for orden, (nombre, es_de_grado) in enumerate(zip(nombres, de_grado, strict=True)):
-        suyas = faltas_del_nombre(nombre, de_grado=es_de_grado, del_libro=del_libro, conocidas=conocidas)
+        suyas = faltas_del_nombre(nombre, de_grado=es_de_grado, del_libro=del_libro, conocidas=conocidas, anios=anios)
         if orden in repetido:
             suyas.append(FaltaAlEstandar(REPETIDO, "otro PDF del libro se llama igual"))
         if not suyas:

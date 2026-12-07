@@ -151,6 +151,7 @@ from ..domain.acta_grado import (
     sin_quien_firma,
     sospechosas_de_anuladas,
     titulo_del_examen,
+    una_fila_por_acta,
     voto_de_tres_lecturas,
 )
 from ..domain.acta_grado import (
@@ -768,6 +769,10 @@ class FilaDeActa:
     #: con su porcentaje, su estado, sus fuentes, sus alternativas y su cita
     #: (``application.certeza``). En sombra sólo se escribe; no va al FUID.
     certeza: dict | None = None
+    #: La fila es la del acta entera aunque examine a varios: el libro de los
+    #: exámenes anuales lleva una fila por acta (el operador, 2026-12-07,
+    #: UPD3859682). Su asunto en el FUID es el nombre de su PDF.
+    del_acta_entera: bool = False
 
 
 @dataclass(slots=True)
@@ -1978,7 +1983,9 @@ class InventariarActa:
             )
         )
         # Cada lectura da su fila, y el acta colectiva una por graduado: todas
-        # con el orden de su PDF (``sesion``), que es el de su lectura.
+        # con el orden de su PDF (``sesion``), que es el de su lectura. Salvo
+        # en el libro que lleva una fila por acta (``una_fila_por_acta``).
+        por_acta = una_fila_por_acta(document_name)
         filas = [
             replace(
                 # La hoja de la ceremonia y las calificaciones de un alumno
@@ -1990,11 +1997,14 @@ class InventariarActa:
             )
             for orden, lectura in enumerate(lecturas, start=1)
             for fila in (
-                _filas_de_la_colectiva(
-                    lectura,
-                    archivo=document_name,
-                    carpeta=carpeta,
-                    ilegibles=[p for p in ilegibles if p in lectura.tramo.en_el_pdf],
+                _por_acta(
+                    _filas_de_la_colectiva(
+                        lectura,
+                        archivo=document_name,
+                        carpeta=carpeta,
+                        ilegibles=[p for p in ilegibles if p in lectura.tramo.en_el_pdf],
+                    ),
+                    por_acta,
                 )
                 if lectura.colectiva
                 else [
@@ -6323,6 +6333,8 @@ def _con_el_estandar(
     ]
     titulos = [fila.titulo for fila in filas if fila.tipo == TIPO_DE_GRADO and fila.titulo]
     conocidas = nombres_conocidos()
+    # Los años que dice cubrir el libro: la fecha que no cabe es una mala lectura.
+    anios = rango_de_anios_del_nombre(documento)
     asegurada = asegurar_la_entrega(
         [sesion.nombre for sesion in sesiones],
         paginas=[(sesion.desde, sesion.hasta) for sesion in sesiones],
@@ -6330,6 +6342,7 @@ def _con_el_estandar(
         titulos=titulos,
         conocidas=conocidas,
         documento=documento,
+        anios=anios,
     )
     nuevas = [
         replace(sesion, nombre=nombre) if nombre != sesion.nombre else sesion
@@ -6337,7 +6350,9 @@ def _con_el_estandar(
     ]
     motivos_de: dict[int, list[str]] = {}
     for sesion, antes, es_de_grado in zip(nuevas, sesiones, de_grado, strict=True):
-        motivos = motivos_del_nombre(sesion.nombre, de_grado=es_de_grado, titulos=titulos, conocidas=conocidas)
+        motivos = motivos_del_nombre(
+            sesion.nombre, de_grado=es_de_grado, titulos=titulos, conocidas=conocidas, anios=anios
+        )
         if sesion.nombre != antes.nombre:
             motivos.insert(0, f"el nombre «{antes.nombre}» no identificaba al PDF: se escribe «{sesion.nombre}»")
         if motivos:
@@ -6997,6 +7012,43 @@ def _filas_de_la_colectiva(
             )
         )
     return filas
+
+
+#: Las notas de la fila del primer alumno que son suyas y no del acta.
+_DEL_ALUMNO_Y_NO_DEL_ACTA = (
+    "no se pudo leer el nombre del graduado",
+    "no se pudo leer la cédula",
+    "el nombre se leyó de una sola palabra",
+)
+
+
+def _por_acta(filas: list[FilaDeActa], por_acta: bool) -> list[FilaDeActa]:
+    """Las filas de un acta de varios, o una sola si el libro lleva una fila por acta (``una_fila_por_acta``).
+
+    El operador, 2026-12-07, del libro de exámenes anuales de 1912-1926
+    (UPD3859682): «lleva una fila por acta, por documento». La fila es la del
+    primero -- con los folios del acta --, marcada del acta entera: su asunto
+    es el nombre de su PDF, y la nota dice a cuántos alumnos examina.
+    """
+    if not por_acta or not filas:
+        return filas
+    primera = filas[0]
+    alumnos = [fila.nombre for fila in filas if fila.nombre]
+    nota = f"acta de {len(filas)} alumnos" + (f": {', '.join(alumnos)}" if alumnos else "")
+    # Lo de la fila del primero que es suyo y no del acta: no va en la del acta.
+    observaciones = [
+        o
+        for o in primera.observaciones.split("; ")
+        if o and not o.startswith(_DEL_ALUMNO_Y_NO_DEL_ACTA)
+    ]
+    return [
+        replace(
+            primera,
+            del_acta_entera=True,
+            folios_en="",
+            observaciones="; ".join([*observaciones, nota]),
+        )
+    ]
 
 
 #: Lo que lleva detrás el rótulo de un acta anulada.

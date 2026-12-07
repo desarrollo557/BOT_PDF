@@ -204,6 +204,19 @@ def asunto_en_su_colectiva(asunto: str) -> str:
     return f"{asunto} - {ACTA_DE_GRADO_COLECTIVA}"
 
 
+def _nombre_que_tendria_su_pdf(fila: Mapping[str, object]) -> str | None:
+    """El nombre que llevaría el PDF del acta, para la fila que sólo se inventarió: el mismo texto, con o sin PDF."""
+    from dataclasses import fields
+
+    from ..application.acta_consejo import FilaDeActa, nombre_de_la_sesion
+
+    suyos = {campo.name for campo in fields(FilaDeActa)}
+    try:
+        return nombre_de_la_sesion(FilaDeActa(**{clave: valor for clave, valor in fila.items() if clave in suyos}))
+    except TypeError:  # una fila de un informe de antes, sin los campos de hoy
+        return None
+
+
 def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
     """La fila del FUID de un graduado, o ``None`` para las hojas de su ceremonia.
 
@@ -241,7 +254,15 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
         # la carpeta no sume la misma hoja treinta veces (UPD3859802,
         # 2026-11-12). Su nota dice en qué fila están.
         folios = paginas = 0
-    if examen:
+    if fila.get("del_acta_entera"):
+        # El libro que lleva una fila por acta (el operador, 2026-12-07,
+        # UPD3859682): el asunto es el nombre de su PDF, el mismo texto que el
+        # operador ve en la carpeta; desde, el número del acta o su folio; hasta,
+        # N/A, porque el acta examina a todo un curso y no hay una cédula suya.
+        numero = _leido(fila.get("numero"))
+        asunto = nombre_del_pdf(fila) or _nombre_que_tendria_su_pdf(fila) or asunto_del_acta_de_grado(fila)
+        desde_hasta = (numero or (str(inicial) if _es_numero(inicial) else NO_LEIDO), NO_LEIDO)
+    elif examen:
         # El examen, como cualquier persona (el estándar único, 2026-11-27):
         # «NOMBRE - DOCTOR EN ODONTOLOGIA», «NOMBRE - QUINTO PREPARATORIO», el
         # mismo texto que su PDF. Desde, el número del acta si el papel lo trae
