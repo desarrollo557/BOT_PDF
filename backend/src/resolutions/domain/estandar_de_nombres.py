@@ -206,10 +206,13 @@ _FINAL_IMPOSIBLE = frozenset({"UN", "UNA", "EL", "LA", "LOS", "LAS", "DE", "DEL"
 
 #: Lo que nunca va en el nombre de una persona: la fórmula del juramento y de
 #: la frase que lo rodea -- «BLANCO Y DECLARO», «CABALLERO CUMPLIR BIEN», «ROJO
-#: Y LE DIO» (UPD3859675, 2026-12-07) --.
+#: Y LE DIO» (UPD3859675, 2026-12-07) --, y la del examen: «QUINTO
+#: PREPARATORIO VARIOS ESTUDIANTES» se tomaba por una persona y el agente le
+#: metía el examen del libro detrás (UPD3859683, 2026-12-07).
 _NUNCA_DE_UNA_PERSONA = frozenset({
     "DECLARO", "DECLARADO", "CUMPLIR", "BIEN", "FIELMENTE", "PROMETIO", "DIO", "JURAMENTO", "PRESENTARON",
     "PRESENTO", "RECIBIO", "TOMO", "POSESION", "POSESIONADO", "CARGO", "NOMBRADO", "CONSEJO", "FACULTAD",
+    "EXAMEN", "EXAMENES", "PREPARATORIO", "PREPARATORIOS", "ESTUDIANTES", "ALUMNOS", "CALIFICACION",
 })  # fmt: skip
 
 
@@ -309,16 +312,35 @@ def fuera_del_estandar(nombre: str, *, tipo: str | None, conocidas: Collection[s
 
 
 def _propio_con_lo_del_papel(partes: Sequence[str]) -> bool:
-    """La posesión o el Jurado de Tesis sin su persona, con lo que el papel dice de él.
+    """La posesión, el Jurado de Tesis o el examen sin su persona, con lo que el papel dice de él.
 
-    «POSESION DEL CARGO DE PROFESOR DE HISTOLOGIA - 22-09-1936»: el cargo y el
-    día en que alguien lo tomó lo distinguen, y no lleva páginas de relleno
-    (el operador, 2026-12-07: «todo debería estar anclado al papel y ser
-    lógico»). «CEREMONIA DE GRADO - fecha» sigue siendo genérico.
+    «POSESION DEL CARGO DE PROFESOR DE HISTOLOGIA - 22-09-1936», «PRIMER
+    PREPARATORIO - 21-06-1915»: el cargo o el examen y el día en que se tomó
+    lo distinguen, y no lleva páginas de relleno (el operador, 2026-12-07:
+    «todo debería estar anclado al papel y ser lógico»). Si dos se llaman
+    igual, el repetido sí las lleva. «CEREMONIA DE GRADO - fecha» sigue
+    siendo genérico: la fecha la comparten cientos de diplomas.
     """
-    return bool(partes) and partes[0].startswith(TITULOS_QUE_NO_SON_DE_GRADO) and any(
-        _FECHA_O_CEDULA.match(p) or p.startswith(("FOLIO ", SIN_DILIGENCIAR)) for p in partes[1:]
+    return (
+        bool(partes)
+        and (partes[0].startswith(TITULOS_QUE_NO_SON_DE_GRADO) or bool(_CABEZA_DE_EXAMEN.match(partes[0])))
+        and any(_FECHA_O_CEDULA.match(p) or p.startswith(("FOLIO ", SIN_DILIGENCIAR)) for p in partes[1:])
     )
+
+
+def lo_distingue_su_papel(nombre: str | None) -> bool:
+    """Si el nombre que parece simple ya lo distingue lo que dice su papel: la posesión o el Jurado con su fecha.
+
+    «DILIGENCIA DE POSESION - 02-05-1910», «DILIGENCIA DE POSESION - 21-06-1951
+    - SIN DILIGENCIAR»: ``es_nombre_simple`` dice que la fecha sola no
+    distingue -- verdad en una ceremonia de grado, donde la comparten cientos
+    de diplomas --, pero en un libro de posesiones es el día en que alguien
+    tomó su cargo. Las redes que escriben el PDF y su fila
+    (``sin_nombre_simple``, ``_sin_asunto_simple``) no le añaden páginas de
+    relleno; si se repite en la entrega, el repetido sí las lleva, el último
+    recurso (UPD3859678, 2026-12-07: cuarenta «… - fecha - PAGINAS n-n»).
+    """
+    return _propio_con_lo_del_papel(_partes(nombre or ""))
 
 
 def _paginas(paginas: tuple[int, int] | None) -> list[str]:
@@ -366,9 +388,12 @@ def al_estandar_del_libro(
     titulos = [p for p in resto_plano if es_un_titulo(p)]
     no_de_grado = next((p for p in resto if _plano(p).startswith(TITULOS_QUE_NO_SON_DE_GRADO)), None)
     examen = tipo if tipo and not tipo.startswith(TITULOS_QUE_NO_SON_DE_GRADO) else None
-    # Lo que el papel dio por un grado -- «ACTA DE GRADO - fecha», un título
-    # como «FARMACEUTICO» al frente -- en un libro de exámenes no se rebautiza
-    # examen: no se sabe qué es, y va por el libro (nunca inventar).
+    # Lo que el lector dio por un grado -- «ACTA DE GRADO - fecha», un título
+    # como «FARMACEUTICO» al frente -- en un libro de exámenes es un examen
+    # del libro: en el papel, el jurado, el alumno y sus materias (UPD3859683
+    # hojas 80, 99, 100 y 102, 2026-12-07). Va con el examen del libro y su
+    # fecha, no con el nombre del libro, que no lo ancla a nada; un alumno
+    # suelto detrás no se toma por su examen de varios.
     dice_grado = cabeza.startswith(("ACTA DE GRADO", _CEREMONIA)) or es_un_titulo(cabeza)
     alumnos = [p for p, plano in zip(resto, resto_plano, strict=True) if _es_alumno(plano, conocidas) and not es_un_titulo(plano)]
     candidatos: list[str] = []
@@ -382,7 +407,7 @@ def al_estandar_del_libro(
     # PROFESOR - 22-09-1936 - PAGINAS 15-15» no es un nombre lógico (el
     # operador, 2026-12-07: «todo debería estar anclado al papel»).
     de_relleno = lo_que_identifica or [_plano(d) for d in del_papel if d] or _paginas(paginas)
-    if propio := no_de_grado or (tipo if not (examen and dice_grado) else None):
+    if propio := no_de_grado or tipo:
         candidatos.append(" - ".join([propio, *de_relleno]))
     if libro:
         libro_raiz = re.sub(r"\.pdf$", "", re.split(r"[\\/]", libro)[-1], flags=re.IGNORECASE).strip()

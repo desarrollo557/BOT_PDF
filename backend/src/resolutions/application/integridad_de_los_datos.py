@@ -466,4 +466,8 @@ def pdf_con_nombre_simple(pdfs: Sequence[str], conocidas: Collection[str] = ()) 
     ``conocidas`` son los nombres y apellidos que se saben (la lista de
     nombres hispanos): un apellido que también es del papel no se toma por él.
     """
-    return [pdf for pdf in pdfs if es_nombre_simple(pdf.replace("\\", "/").rsplit("/", 1)[-1], conocidas)]
+    from ..domain.estandar_de_nombres import lo_distingue_su_papel
+
+    nombres = [(pdf, pdf.replace("\\", "/").rsplit("/", 1)[-1]) for pdf in pdfs]
+    # La posesión con su fecha la distingue su papel (2026-12-07).
+    return [pdf for pdf, nombre in nombres if es_nombre_simple(nombre, conocidas) and not lo_distingue_su_papel(nombre)]

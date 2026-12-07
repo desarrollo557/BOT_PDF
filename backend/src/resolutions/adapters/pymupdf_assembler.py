@@ -165,9 +165,11 @@ def sin_nombre_simple(nombre: str, paginas: list[int], documento: str | None = N
     páginas que su fila del FUID añade en ``fuid_de_la_entrega``: el PDF y la
     fila dicen lo mismo.
     """
+    from ..domain.estandar_de_nombres import lo_distingue_su_papel
     from ..domain.nombre_con_identificador import con_identificador, es_nombre_simple
 
-    if not paginas or not es_nombre_simple(nombre):
+    # La posesión con su fecha no es simple: la distingue su papel (2026-12-07).
+    if not paginas or not es_nombre_simple(nombre) or lo_distingue_su_papel(nombre):
         return nombre
     identificado = con_identificador(nombre, paginas=(min(paginas), max(paginas)))
     if identificado != nombre:

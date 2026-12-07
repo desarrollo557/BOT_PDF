@@ -319,6 +319,46 @@ class TestAncladoAlPapelYLogico:
         )
         assert asegurada.nombres == ("POSESION DEL CARGO DE PROFESOR DEL CURSO DE HISTOLOGIA - 22-09-1936",)
 
+    def test_la_ultima_red_no_le_pone_paginas_a_la_posesion_con_su_fecha(self) -> None:
+        # UPD3859678, 2026-12-07: el agente dejaba «DILIGENCIA DE POSESION -
+        # 02-05-1910» y el escritor del PDF le añadía «- PAGINAS 1-2»; con el
+        # largo de la ruta, «SIN DILIGENCIAR» se quedaba en «SIN».
+        from resolutions.adapters.pymupdf_assembler import sin_nombre_simple
+        from resolutions.application.integridad_de_los_datos import pdf_con_nombre_simple
+
+        for nombre in (
+            "DILIGENCIA DE POSESION - 02-05-1910",
+            "DILIGENCIA DE POSESION - 21-06-1951 - SIN DILIGENCIAR",
+            "POSESION DEL CARGO DE PRACTICANTE EXTERNO - 22-06-1951",
+            "ACTA DE JURADO DE TESIS - 06-10-1939",
+        ):
+            assert sin_nombre_simple(nombre, [1, 2]) == nombre
+            assert pdf_con_nombre_simple([f"UPD/01_{nombre}.pdf"]) == []
+        # La ceremonia con su fecha sigue sin distinguirse: la comparten cientos de diplomas.
+        assert sin_nombre_simple("CEREMONIA DE GRADO - 18-11-1980", [3, 4]) == "CEREMONIA DE GRADO - 18-11-1980 - PAGINAS 3-4"
+        # Sin nada del papel, las páginas: el último recurso.
+        assert sin_nombre_simple("DILIGENCIA DE POSESION", [84]) == "DILIGENCIA DE POSESION - PAGINAS 84-84"
+
+    def test_el_examen_de_varios_no_es_una_persona(self) -> None:
+        # UPD3859683, 2026-12-07: «QUINTO PREPARATORIO VARIOS ESTUDIANTES» se
+        # tomaba por una persona, el agente le metía «EXAMEN PREPARATORIO»
+        # detrás y el recorte por la ruta dejaba «… - SOFIA».
+        libro = "UPD1 ACTAS DE EXAMENES PREPARATORIOS DE GRADO 1913-1928.pdf"
+        for nombre in ("QUINTO PREPARATORIO VARIOS ESTUDIANTES - ANA RUIZ PAZ", "PRIMER PREPARATORIO - 21-06-1915"):
+            asegurada = asegurar_la_entrega([nombre], paginas=[(10, 10)], de_grado=[True], documento=libro)
+            assert asegurada.nombres == (nombre,)
+
+    def test_en_un_libro_de_examenes_lo_leido_como_grado_es_su_examen(self) -> None:
+        # Las hojas 80, 99, 100 y 102 de UPD3859683: un jurado, un alumno y sus
+        # materias que el lector dio por «ACTA DE GRADO»; no el nombre del libro.
+        asegurada = asegurar_la_entrega(
+            ["ACTA DE GRADO - 21-10-1917", "FARMACEUTICO - 10-10-1917"],
+            paginas=[(80, 81), (100, 100)],
+            de_grado=[True, True],
+            documento="UPD1 ACTAS DE EXAMENES PREPARATORIOS DE GRADO 1913-1928.pdf",
+        )
+        assert asegurada.nombres == ("EXAMEN PREPARATORIO - 21-10-1917", "EXAMEN PREPARATORIO - 10-10-1917")
+
     def test_la_diligencia_sin_diligenciar_cumple(self) -> None:
         nombre = "DILIGENCIA DE POSESION NO. 5 - MIEMBRO DEL JURADO PARA LOS EXAMENES DE ADMISION - SIN DILIGENCIAR"
         assert faltas_del_nombre(nombre, de_grado=True, tipo="DILIGENCIA DE POSESION") == []

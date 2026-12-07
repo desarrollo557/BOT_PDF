@@ -414,6 +414,7 @@ def _sin_asunto_simple(fila: Mapping[str, object], convertida: FuidRow) -> FuidR
     añade al PDF el escritor (``sin_nombre_simple``). Sin nota en el FUID: las
     NOTAS van al cliente vacías.
     """
+    from ..domain.estandar_de_nombres import lo_distingue_su_papel
     from ..domain.nombre_con_identificador import (
         con_identificador,
         es_nombre_simple,
@@ -421,7 +422,7 @@ def _sin_asunto_simple(fila: Mapping[str, object], convertida: FuidRow) -> FuidR
     )
 
     tipo = str(fila.get("tipo") or TIPO_DOCUMENTAL)
-    if tipo in _SIN_LA_RED or not es_nombre_simple(convertida.asunto):
+    if tipo in _SIN_LA_RED or not es_nombre_simple(convertida.asunto) or lo_distingue_su_papel(convertida.asunto):
         return convertida
     del_pdf = raiz_del_nombre(_pdf_generado(fila))
     if del_pdf and not es_nombre_simple(del_pdf):

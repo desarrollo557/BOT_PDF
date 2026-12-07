@@ -79,6 +79,13 @@ _FECHA = re.compile(
     # (UPD3859700 hoja 92, 2026-12-04).
     r"(?:DEL?\s+)?(?:A\S?O\s+)?(?:[A-Z ]{0,70}?)\(?\s*(?P<anio>(?:19|20)\d\d|[12]\s*[.,*']\s*\d\s*\d\s*\d)\b"
 )
+#: La diligencia y el acta escritas a mano sin «días»: «a los 28 del mes de
+#: junio de 1951», «a los 22 de junio de 1951» (UPD3859678 hojas 87, 116 y
+#: 129 iban sin fecha; 200 lecturas de la caché así, 2026-12-07).
+_A_LOS_SIN_DIAS = re.compile(
+    r"\bA\W{1,3}LOS\W{1,3}(?P<dia>\d{1,2})\W{1,3}(?:DEL?\W{1,3}MES\W{1,3})?DE\W{1,3}(?P<mes>[A-Z]{4,11})\W{1,3}"
+    r"(?:DEL?\W{1,3})?(?:A\S?O\W{1,3})?(?P<anio>(?:19|20)\d\d|1\s*[.,]\s*9\s*\d\s*\d)\b"
+)
 #: Para cuando el OCR desordenó la frase: el día entre paréntesis, un mes en
 #: algún sitio y un año.
 _DIA_SUELTO = re.compile(r"\(?\s*(\d{1,2})\s*\(?\s*\)\s*D")
@@ -411,6 +418,11 @@ def fecha_de_grado_y_como(texto: str) -> tuple[date | None, str]:
         fecha = fecha_en_letras(frase[: fin.start()] if fin else frase)
         if fecha is not None:
             return fecha, POR_LAS_LETRAS
+    # Después de las letras, que ya leían bien las que la llevan: sólo donde
+    # hoy no había fecha.
+    for sin_dias in _A_LOS_SIN_DIAS.finditer(plano):
+        if (fecha := _fecha(int(sin_dias.group("dia")), _mes(sin_dias.group("mes")), sin_dias.group("anio"))) is not None:
+            return fecha, POR_LA_FORMA
     if (del_dia := fecha_de_el_dia(plano)) is not None:
         return del_dia, POR_LA_FORMA
     # El OCR de los libros viejos mezcla la frase: se busca cada pieza por su lado.
@@ -836,6 +848,18 @@ TITULOS_QUE_NO_SON_DE_GRADO = (ACTA_DE_JURADO_DE_TESIS, POSESION_DEL_CARGO, DILI
 _PRESENTADA_POR = re.compile(
     r"\bPRESENTADA\W{1,3}POR\W{1,3}(?:EL|LA)\W{1,3}(?:SENOR(?:ITA|A)?|SRTA|SRITA|SR|BR|BACHILLER|ALUMN[AO])\b\W{0,3}"
 )
+#: La sesión del Jurado escrita a mano, sin el formulario: «el Decano expone el
+#: objeto de la sesión, cual es, el estudio de la Tesis del Br. Antonio …»,
+#: «se pidió al Jurado que calificara la tesis del señor …» (UPD3859681 hoja
+#: 27 iba por «CEREMONIA DE GRADO - PAGINAS»; 31 lecturas de la caché así, y
+#: ninguna de un acta de grado, que dice «examen de tesis … para optar»;
+#: 2026-12-07). Lo que va delante -- el estudio, la calificación, los informes
+#: -- es lo que la distingue del grado.
+_LA_TESIS_DEL = re.compile(
+    r"\b(?:ESTUDIO|CALIFICA\w{0,3}|CLASIFICA\w{0,3}|INFORMES\W{1,3}CORRESPONDIENTES\W{1,3}A)\W{1,3}"
+    r"(?:POR\W{1,3}SEPARADO\W{1,3})?(?:DE\W{1,3})?LA\W{1,3}TESIS\W{1,3}DE(?:L|\W{1,3}LA)\W{1,3}"
+    r"(?:SENOR(?:ITA|A)?|SRTA|SRITA|SR|BR|BACHILLER|ALUMN[AO])\b\W{0,3}"
+)
 #: Quién toma posesión: «compareció … el Señor», «se presentó … el Doctor».
 #: El tratamiento delante de quien toma posesión, también como lo deja la IA en
 #: el manuscrito: «el Dator Férsilo Barbosa», «de Doctr. Rafael Calvo», «el Dutor».
@@ -851,6 +875,21 @@ _QUIEN_TOMA_POSESION = re.compile(
     # «el Sr. Dr. Dionisio Arango», «el Sr. Sr. Camilo», «la señorita doctora
     # Paulina»: el segundo tratamiento tampoco es del nombre.
     rf"(?:{_TRATAMIENTO_DE_QUIEN}\b\W{{0,3}})?"
+)
+#: Quién toma posesión cuando el lector deformó el verbo -- «COMPARACIO»,
+#: «COMPROCIO», «SE PUSENTO», «SE HIZO al despacho» --: el «Señor» que va justo
+#: delante de «con el objeto de tomar posesión». 221 de las 1.401 lecturas de
+#: posesiones sin persona de la caché (2026-12-07), ninguna con un nombre que
+#: cambie; «del Sr. Decano» no es «el Sr.».
+_QUIEN_ANTES_DE_TOMAR = re.compile(
+    rf"\b(?:EL|LA)\W{{1,3}}{_TRATAMIENTO_DE_QUIEN}\b\W{{0,3}}(?:{_TRATAMIENTO_DE_QUIEN}\b\W{{0,3}})?"
+    r"(?=[^\n]{0,90}?(?:CON|EN)\W{1,3}EL\W{1,3}(?:OBJETO|FIN|PROPOSITO)\W{1,3}DE\W{1,3}TOMAR)"
+)
+#: Lo que el papel pone entre el nombre y «con el fin» y no es de él: «el señor
+#: Guillermo Taboada Vivero, alumno de esta Facultad, con el fin…», «… Profesor
+#: de esta Facultad» (102 lecturas de posesiones sin persona, 2026-12-07).
+_APOSICION_DEL_NOMBRE = re.compile(
+    r",?\W{0,2}\b(?:ALUMN[OA]|PROFESORA?|ESTUDIANTE|CATEDRATICO)\W{1,3}(?:DE\W{1,3}(?:ESTA|LA)|DEL)\b"
 )
 #: Lo que corta el nombre y no lo dice ``_nombre_tras``: «, Titulada», «con el objeto».
 _DETRAS_DEL_NOMBRE = re.compile(
@@ -941,7 +980,7 @@ def es_acta_del_jurado_de_tesis(texto: str) -> bool:
     plano = _sin_cortes(_plano(texto))
     if _CONFIERE_EL_TITULO.search(plano):
         return False
-    if _JURADO_DE_TESIS.search(plano):
+    if _JURADO_DE_TESIS.search(plano) or _LA_TESIS_DEL.search(plano):
         return True
     return sum(1 for frase in _FRASES_DEL_JURADO_DE_TESIS if frase.search(plano)) >= FRASES_DEL_JURADO_DE_TESIS
 
@@ -979,9 +1018,10 @@ def _nombre_hasta(plano: str, desde: int) -> str | None:
         # Sin lo que el papel pone detrás -- «con el objeto», «, Titulada» -- el
         # nombre no está entre sus dos frases: la capa revolvió los bloques.
         return None
+    aposicion = _APOSICION_DEL_NOMBRE.search(trozo, 0, corte.start())
     # «el Sr. Dr. R. R. Bernell y Córdoba», «el señor doctor J. Próspero de
     # Villanueva»: las iniciales del principio no son el nombre, que sigue.
-    hueco = re.sub(r"^(?:\s*[A-Z]\s*[.,]\s*)+", "", trozo[: corte.start()])
+    hueco = re.sub(r"^(?:\s*[A-Z]\s*[.,]\s*)+", "", trozo[: aposicion.start() if aposicion else corte.start()])
     nombre = _nombre_tras(hueco)
     if nombre is None or not es_nombre_de_persona(nombre):
         return None
@@ -1012,7 +1052,7 @@ def jurado_o_posesion(texto: str) -> JuradoOPosesion | None:
         else None
     )
     if es_diligencia_de_posesion(texto):
-        quien = _QUIEN_TOMA_POSESION.search(plano)
+        quien = _QUIEN_TOMA_POSESION.search(plano) or _QUIEN_ANTES_DE_TOMAR.search(plano)
         cargo = _EL_CARGO.search(plano)
         palabras = cargo.group("cargo").split() if cargo else []
         if cargo and (sigue := _EL_CARGO_SIGUE.match(plano[cargo.end() :])):
@@ -1031,7 +1071,7 @@ def jurado_o_posesion(texto: str) -> JuradoOPosesion | None:
             cedula=_cifras_de_la_cedula(plano),
         )
     if es_acta_del_jurado_de_tesis(texto):
-        quien = _PRESENTADA_POR.search(plano)
+        quien = _PRESENTADA_POR.search(plano) or _LA_TESIS_DEL.search(plano)
         return JuradoOPosesion(
             titulo=ACTA_DE_JURADO_DE_TESIS,
             nombre=_nombre_hasta(plano, quien.end()) if quien else None,
@@ -4097,7 +4137,16 @@ def asunto_del_graduado(
     # cédula o su número (1980-1984 TOMO I pág. 38, 1985-1987 TOMO I págs. 15 y
     # 40, medido el 2026-11-28 con la capa de texto). Se mira en lo leído, antes
     # de descartarlo como título: «POR MEDICO DE LA UNIVERSIDAD» ya no lo es.
-    revuelto = bool(titulo) and _DEL_GRADO.search(_plano(titulo or "")) is not None and titulo_revuelto(titulo)
+    # El cargo de una posesión no es un título de grado: «POSESION DEL CARGO DE
+    # PRACTICANTE INTERNO POR CONCURSO» lleva su «POR» de verdad, y tomarlo
+    # por revuelto tiraba la persona leída -- el PDF salía con el nombre del
+    # libro y sus páginas (UPD3859678 hojas 87 a 155, 2026-12-07) --.
+    revuelto = (
+        bool(titulo)
+        and not str(titulo).startswith(TITULOS_QUE_NO_SON_DE_GRADO)
+        and _DEL_GRADO.search(_plano(titulo or "")) is not None
+        and titulo_revuelto(titulo)
+    )
     # Lo que no es un título no va en el nombre: «SOLEMNE», «FECHA LO DE
     # ABOSTO», la raya del formulario leída como letras (2026-11-28).
     leido_como_titulo = titulo

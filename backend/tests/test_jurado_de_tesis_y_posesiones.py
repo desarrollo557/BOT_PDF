@@ -102,6 +102,26 @@ class TestElJuradoDeTesis:
         assert jurado_o_posesion(ACTA_DE_GRADO) is None
         assert leer_acta_de_grado([ACTA_DE_GRADO]).titulo != ACTA_DE_JURADO_DE_TESIS
 
+    def test_la_sesion_escrita_a_mano_que_estudia_la_tesis_del_bachiller(self):
+        # UPD3859681 hoja 27 (2026-12-07): sin el formulario, la sesión dice
+        # «el estudio de la Tesis del Br. …»; salía «CEREMONIA DE GRADO - PAGINAS».
+        sesion = (
+            "Sesión del día 18 de Marzo de 1943. En Cartagena a los diez y ocho días del mes de Marzo de 1943 se "
+            "presentaron al Despacho del Sr. Decano los Profesores. El Sr. Decano expone el objeto de la sesión, "
+            "cual es, el estudio de la Tesis del Br. Ramiro Ospina Lago titulada: \"Fiebre del lactante\". Acto "
+            "seguido fueron leídos los informes y se procedió a la clasificación de la Tesis: Aceptada."
+        )
+        leido = jurado_o_posesion(sesion)
+        assert leido is not None
+        assert leido.titulo == ACTA_DE_JURADO_DE_TESIS
+        assert leido.nombre == "RAMIRO OSPINA LAGO"
+        # El acta de grado que examina la tesis para optar al título no lo es.
+        grado = (
+            "En la ciudad de Cartagena se reunieron los profesores con el objeto de verificar el examen de tesis "
+            "del Sr. Juan Pérez Mora, para optar el título de Doctor en Medicina y Cirugía."
+        )
+        assert jurado_o_posesion(grado) is None
+
     def test_el_libro_sale_en_un_pdf_por_hoja(self):
         libro = [JURADO, JURADO_EN_LA_CAPA, JURADO.replace("12", "13")]
         tramos = actas_de_grado_del_pdf(libro, None, conocidas=set()).tramos
@@ -156,6 +176,42 @@ EN_BLANCO = (
 
 
 class TestLaDiligenciaManuscrita:
+    def test_el_verbo_mal_leido_y_la_aposicion_no_pierden_la_persona(self):
+        # 2026-12-07: 331 de las 1.401 lecturas de posesiones sin persona de la
+        # caché eran así. Nombres inventados.
+        verbo = (
+            "En Cartagena, a los 6 días del mes de Mayo de 1951, COMPROCIO ante el Despacho de la Secretaría de "
+            "la Facultad de Medicina el señor Tobías Mora Lindo con el objeto de tomar posesión del cargo de "
+            "Practicante Interno, para que fué nombrado por Resolución No. 8."
+        )
+        aposicion = (
+            "Se presentó al Despacho del Rectorado de la Facultad de Medicina el señor Octavio Rueda Pino, "
+            "alumno de esta Facultad, con el fin de tomar debida posesión del cargo de Practicante Externo."
+        )
+        assert jurado_o_posesion(verbo).nombre == "TOBIAS MORA LINDO"
+        assert jurado_o_posesion(aposicion).nombre == "OCTAVIO RUEDA PINO"
+        # «del Sr. Decano» no es quien toma posesión.
+        decano = verbo.replace("el señor Tobías Mora Lindo", "del Sr. Decano")
+        assert jurado_o_posesion(decano).nombre is None
+
+    def test_por_concurso_y_sin_dias_la_persona_y_la_fecha_del_papel(self):
+        # UPD3859678 hojas 87 a 155 (2026-12-07): «… por concurso» se tomaba por
+        # un título revuelto y tiraba la persona; «a los 28 del mes de junio»
+        # no daba fecha. El PDF salía con el nombre del libro y sus páginas.
+        texto = (
+            "En Cartagena, a los 28 del mes de junio de 1951, compareció ante el Despacho de la Secretaría de "
+            "la Facultad de Medicina el Señor Tobías Mora Lindo con el objeto de tomar posesión del cargo de "
+            "Interno por concurso para que fue nombrado en propiedad por Resolución # 8."
+        )
+        acta = leer_acta_de_grado([texto])
+        assert acta.nombre == "TOBIAS MORA LINDO"
+        assert acta.fecha == date(1951, 6, 28)
+        assert asunto_del_graduado(acta.nombre, acta.titulo, paginas=(87, 87), libro="UPD1 ACTA DE POSESIONES") == (
+            "TOBIAS MORA LINDO - POSESION DEL CARGO DE INTERNO POR CONCURSO"
+        )
+        # «a los 22 de junio de 1951», sin «del mes».
+        assert leer_acta_de_grado([texto.replace("28 del mes de junio", "22 de junio")]).fecha == date(1951, 6, 22)
+
     def test_la_persona_tras_con_el_fin_y_el_cargo_entero(self):
         leida = jurado_o_posesion(MANUSCRITA)
         assert leida is not None
