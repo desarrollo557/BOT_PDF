@@ -3002,6 +3002,10 @@ _PALABRAS_DEL_PAPEL = frozenset({
     # UPD3859695 salieron «ACTA - CALIFICACION DE OPOSICION», sin nada que los
     # distinguiera (2026-12-07).
     "CALIFICACION", "CALIFICACIONES", "OPOSICION", "OPOSICIONES", "CONCURSO", "CONCURSOS", "CATEDRA",
+    # El tipo del Jurado de Tesis y de la posesión, que el agente del estándar
+    # tomaba por un alumno con su título: «DILIGENCIA DE POSESION - PAGINAS 2-2»
+    # pasaba por cumplir sin persona (UPD3859677, 2026-12-07).
+    "DILIGENCIA", "POSESION", "POSESIONES",
 })
 #: JURADO, en cambio, es también un apellido -- «ALVARO JURADO OLIVO» --: el
 #: «Jurado Examinador» lo reconoce la frase del examen, no el nombre.
@@ -3830,6 +3834,18 @@ def identificador_del_acta(
     desde, hasta = paginas if paginas else (None, None)
     de_paginas = f"PAGINAS {desde}-{hasta}" if _leido(desde) and _leido(hasta) else None
     propio = bool(titulo) and str(titulo).startswith(TITULOS_QUE_NO_SON_DE_GRADO)
+    if propio and numero:
+        # El Jurado de Tesis y la posesión con su número: lo que son y el
+        # número, nunca «ACTA No. 12 - ACTA DE JURADO DE TESIS», que repite, ni
+        # «ACTA No. 4 - DILIGENCIA DE POSESION», que no es un acta. Del cargo,
+        # sólo el cargo: «DILIGENCIA DE POSESION No. 4 - PROFESOR DE ANATOMIA»
+        # (el operador, 2026-12-07: ojo con el estándar de calidad).
+        if str(titulo).startswith(ACTA_DE_JURADO_DE_TESIS):
+            partes = [f"{ACTA_DE_JURADO_DE_TESIS} No. {numero}"]
+        else:
+            cargo = str(titulo).removeprefix(f"{POSESION_DEL_CARGO} DE ").removeprefix(DILIGENCIA_DE_POSESION).strip()
+            partes = [f"{DILIGENCIA_DE_POSESION} No. {numero}", *([cargo] if cargo else [])]
+        return " - ".join([*partes, *([fecha] if fecha else [cedula] if cedula else [de_paginas] if de_paginas else [])])
     if numero:
         cabeza = f"ACTA No. {numero}"
     elif folio:

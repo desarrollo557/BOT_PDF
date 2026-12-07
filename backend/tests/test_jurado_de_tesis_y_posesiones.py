@@ -24,7 +24,7 @@ from resolutions.domain.acta_grado import (
     jurado_o_posesion,
     leer_acta_de_grado,
 )
-from resolutions.domain.estandar_de_nombres import faltas_del_nombre
+from resolutions.domain.estandar_de_nombres import SIN_ALUMNO, faltas_del_nombre
 
 #: El acta del Jurado de Tesis como la lee la IA.
 JURADO = (
@@ -147,10 +147,32 @@ class TestElNombreDelPdf:
             identificador_del_acta(ACTA_DE_JURADO_DE_TESIS, fecha="12-03-1958", paginas=(3, 3))
             == "ACTA DE JURADO DE TESIS - 12-03-1958 - PAGINAS 3-3"
         )
+
+    def test_con_numero_lo_que_es_y_su_numero_sin_repetir_acta(self):
+        # Nunca «ACTA No. 12 - ACTA DE JURADO DE TESIS» ni «ACTA No. 4 -
+        # DILIGENCIA DE POSESION»: el operador, 2026-12-07, «ojo con el estándar».
         assert (
             identificador_del_acta(ACTA_DE_JURADO_DE_TESIS, numero="12", fecha="12-03-1958")
-            == "ACTA No. 12 - ACTA DE JURADO DE TESIS - 12-03-1958"
+            == "ACTA DE JURADO DE TESIS No. 12 - 12-03-1958"
         )
+        assert (
+            identificador_del_acta("POSESION DEL CARGO DE PROFESOR DE ANATOMIA", numero="4", fecha="15-05-1947")
+            == "DILIGENCIA DE POSESION No. 4 - PROFESOR DE ANATOMIA - 15-05-1947"
+        )
+        assert identificador_del_acta(DILIGENCIA_DE_POSESION, numero="4", paginas=(56, 56)) == (
+            "DILIGENCIA DE POSESION No. 4 - PAGINAS 56-56"
+        )
+
+    def test_el_agente_no_toma_el_tipo_por_una_persona(self):
+        # «DILIGENCIA DE POSESION - PAGINAS 2-2» pasaba por un alumno con su
+        # título: 423 de los 431 PDF de UPD3859677 «cumplían» sin persona.
+        for nombre in (
+            "DILIGENCIA DE POSESION - PAGINAS 2-2",
+            "DILIGENCIA DE POSESION NO. 4 - PAGINAS 56-56",
+            "ACTA DE JURADO DE TESIS NO. 12 - 12-03-1958",
+            "POSESION DEL CARGO DE PROFESOR DE ANATOMIA - 1234567 - 15-05-1947",
+        ):
+            assert [falta.regla for falta in faltas_del_nombre(nombre, de_grado=True)] == [SIN_ALUMNO], nombre
 
     def test_con_persona_cumple_el_estandar(self):
         assert faltas_del_nombre("ANDRES FELIPE QUINTANA ROA - ACTA DE JURADO DE TESIS", de_grado=True) == []
