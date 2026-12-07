@@ -358,11 +358,16 @@ async def _correr(ctx: Contexto, job: Job, hilos: int | None) -> None:
         # va en el informe que ve la pantalla: se guarda aparte, abajo.
         muestras = report.pop("muestras_para_aprender", None) if isinstance(report, dict) else None
         ctx.registry.mark_done(job, report)
+        # Todo lo que sigue escribe en disco o en la base, y va en un hilo: en
+        # el bucle de eventos, cada PDF terminado dejaba la pantalla y la salud
+        # del servicio esperando (2026-12-07).
         try:
-            ctx.ledger.record(job.id, report, operator=job.operator, source_bytes=job.bytes)
+            await asyncio.to_thread(
+                ctx.ledger.record, job.id, report, operator=job.operator, source_bytes=job.bytes
+            )
         except Exception:  # noqa: BLE001 - the split succeeded either way
             logger.warning("could not record %s in the inventory", job.filename, exc_info=True)
-        _anotar_en_el_padron(ctx, job, report)
+        await asyncio.to_thread(_anotar_en_el_padron, ctx, job, report)
         await asyncio.to_thread(_guardar_lo_que_aprende, ctx, job, muestras)
         await asyncio.to_thread(_anotar_lo_confirmado, ctx, job, report)
         # Sus personas por mirar, en disco (2026-11-17): la Revisión de nombres
@@ -370,12 +375,12 @@ async def _correr(ctx: Contexto, job: Job, hilos: int | None) -> None:
         # la memoria. Con dónde se entrega, mientras la corrida está.
         from .routers.nombres import guardar_los_por_revisar
 
-        guardar_los_por_revisar(ctx, job)
+        await asyncio.to_thread(guardar_los_por_revisar, ctx, job)
         # Y sus RE decididos por el agente, para auditarlos y cambiarlos tras
         # un reinicio (2026-11-23).
         from .routers.radicados import guardar_los_re_decididos
 
-        guardar_los_re_decididos(ctx, job)
+        await asyncio.to_thread(guardar_los_re_decididos, ctx, job)
     except Cancelled:
         # No es un fallo: es lo que el operador pidió. Se distingue de un error
         # porque un lote con documentos cancelados no está roto.

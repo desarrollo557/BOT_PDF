@@ -7,6 +7,7 @@ exactamente lo que se descarga.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 import re
@@ -37,6 +38,11 @@ MAX_BUSQUEDA = 200
 
 MAX_LIMITE = 5_000
 
+#: Todo lo que lee el inventario entero -- el archivo o la base -- y lo que mira
+#: el disco por cada fila va en un hilo, no en el bucle de eventos: con un
+#: inventario de diez megas, una visita al Archivo dejaba la pantalla y la
+#: salud del servicio esperando (2026-12-07).
+
 @router.get("/api/inventory")
 async def inventory(
     ctx: Ctx,
@@ -53,14 +59,14 @@ async def inventory(
     la lista por el final sin decir nada, y un `limit` fuera de rango se
     corregía en silencio. Ahora los dos contestan 422 con el motivo.
     """
-    rows = _filtrar(ctx.ledger.rows(), q)
+    rows, resumen = await asyncio.to_thread(lambda: (_filtrar(ctx.ledger.rows(), q), ctx.ledger.summary()))
     window = rows[offset : offset + limit]
     return {
         "rows": window,
         "total": len(rows),
         "offset": offset,
         "limit": limit,
-        "summary": ctx.ledger.summary(),
+        "summary": resumen,
     }
 
 @router.get("/api/documents")
@@ -76,6 +82,10 @@ async def documents(
     clearing the screen and restarting the service -- which is the whole point
     of a record.
     """
+    return await asyncio.to_thread(_documentos, ctx, q, limit, offset)
+
+
+def _documentos(ctx: Contexto, q: str | None, limit: int, offset: int) -> dict[str, object]:
     rows = ctx.ledger.documents()
     if q and q.strip():
         # Un documento lleva sólo una muestra de sus códigos, así que se busca
@@ -115,10 +125,7 @@ async def document_detail(ctx: Ctx, job_id: str) -> dict[str, object]:
     el informe del proceso y no se guardan. Lo que queda es lo que se produjo,
     que es justamente lo que un archivo tiene que poder responder meses después.
     """
-    entrada = next(
-        (item for item in ctx.ledger.documents() if item.get("job_id") == job_id), None
-    )
-    filas = [row for row in ctx.ledger.rows() if row.get("job_id") == job_id]
+    entrada, filas = await asyncio.to_thread(_del_inventario, ctx, job_id)
     if entrada is None and not filas:
         raise HTTPException(status_code=404, detail="El documento no está en el inventario")
 
@@ -129,6 +136,14 @@ async def document_detail(ctx: Ctx, job_id: str) -> dict[str, object]:
         # la que manda. Se dice aquí para que el cliente no tenga que adivinarlo.
         "on_screen": ctx.registry.get(job_id) is not None,
     }
+
+
+def _del_inventario(ctx: Contexto, job_id: str) -> tuple[dict | None, list[dict]]:
+    entrada = next(
+        (item for item in ctx.ledger.documents() if item.get("job_id") == job_id), None
+    )
+    filas = [row for row in ctx.ledger.rows() if row.get("job_id") == job_id]
+    return entrada, filas
 
 @router.patch("/api/documents/{job_id}")
 async def rename_document(ctx: Ctx, job_id: str, payload: dict) -> dict[str, object]:
@@ -275,6 +290,10 @@ async def inventory_xlsx(ctx: Ctx, q: str | None = Query(None, max_length=MAX_BU
     como 00072 se vuelve 72 y deja de servir. El libro llega ya formateado y
     listo para imprimir.
     """
+    return await asyncio.to_thread(_inventario_en_excel, ctx, q)
+
+
+def _inventario_en_excel(ctx: Contexto, q: str | None) -> Response:
     rows = _filtrar(ctx.ledger.rows(), q)
 
     # Las cajas de correspondencia salen en la plantilla del cliente, una hoja
@@ -341,11 +360,11 @@ def _planilla_generica(rows: list[dict], q: str | None, folder: Path) -> bytes:
 
 @router.get("/api/inventory.csv")
 async def inventory_csv(ctx: Ctx, q: str | None = Query(None, max_length=MAX_BUSQUEDA)) -> Response:
-    rows = _filtrar(ctx.ledger.rows(), q)
+    texto = await asyncio.to_thread(lambda: ctx.ledger.as_csv(_filtrar(ctx.ledger.rows(), q)))
     return Response(
         # The BOM is what makes Excel open a UTF-8 CSV without mangling accents,
         # and a spreadsheet is where this file is actually read.
-        content="﻿" + ctx.ledger.as_csv(rows),
+        content="﻿" + texto,
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="inventario.csv"'},
     )

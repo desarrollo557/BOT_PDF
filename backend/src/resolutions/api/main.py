@@ -40,6 +40,7 @@ from ..adapters.nombres_por_revisar import NombresPorRevisarEnDisco
 from ..adapters.padron_jsonl import PadronEnArchivo
 from ..adapters.user_store import FileUserStore
 from ..application.usuarios import Usuarios
+from .conexiones_que_aguantan import aguantar_los_accept
 from .contexto import Contexto
 from .ejecucion import _run
 from .errores import explicar_validacion, fallo_conocido
@@ -212,6 +213,9 @@ def _rehacer_pool(ctx: Contexto, roto, matar: bool = False) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     ctx: Contexto = app.state.contexto
+    # Antes de que uvicorn abra el socket: en Windows, un cliente que se va a
+    # mitad del «accept» lo cerraba para siempre (2026-12-07).
+    aguantar_los_accept(asyncio.get_running_loop())
     ctx.settings.ensure_directories()
     # El mismo `_run` para la corrida de carpeta que para la subida: un solo
     # camino para un documento, llegue como llegue.
