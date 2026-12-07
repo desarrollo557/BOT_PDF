@@ -822,6 +822,13 @@ _DILIGENCIA_DE_POSESION = re.compile(
 ACTA_DE_JURADO_DE_TESIS = "ACTA DE JURADO DE TESIS"
 POSESION_DEL_CARGO = "POSESION DEL CARGO"
 DILIGENCIA_DE_POSESION = "DILIGENCIA DE POSESION"
+#: La diligencia que el papel dejó sin diligenciar: «compareció … el Sr. Dr.
+#: [en blanco] con el objeto de tomar posesión…», sin día y sin firmas
+#: (UPD3859678 hojas 25, 27 y 97). No es de nadie, y su PDF lo dice en vez de
+#: sus páginas: «DILIGENCIA DE POSESION No. 5 - MIEMBRO DEL JURADO … - SIN
+#: DILIGENCIAR» (el operador, 2026-12-07: «todo debería estar anclado al papel
+#: y ser lógico»).
+SIN_DILIGENCIAR = "SIN DILIGENCIAR"
 #: Los títulos que no son de un grado: sin alumno, el PDF no lleva «ACTA DE GRADO» delante.
 TITULOS_QUE_NO_SON_DE_GRADO = (ACTA_DE_JURADO_DE_TESIS, POSESION_DEL_CARGO, DILIGENCIA_DE_POSESION)
 
@@ -830,16 +837,42 @@ _PRESENTADA_POR = re.compile(
     r"\bPRESENTADA\W{1,3}POR\W{1,3}(?:EL|LA)\W{1,3}(?:SENOR(?:ITA|A)?|SRTA|SRITA|SR|BR|BACHILLER|ALUMN[AO])\b\W{0,3}"
 )
 #: Quién toma posesión: «compareció … el Señor», «se presentó … el Doctor».
+#: El tratamiento delante de quien toma posesión, también como lo deja la IA en
+#: el manuscrito: «el Dator Férsilo Barbosa», «de Doctr. Rafael Calvo», «el Dutor».
+_TRATAMIENTO_DE_QUIEN = (
+    r"(?:SENOR(?:ITA|A)?|SENIOR|SRTA|SRITA|STA|SRA|SR|D[OAU]C?TO?RA?|DRA|DR|DON|DONA|PROFESORA?|BR|BACHILLER"
+    r"|ALUMN[OA]|CAPITAN|TENIENTE|CORONEL|SARGENTO|PADRE|HERMAN[OA]|ARQUITECT[OA]|INGENIER[OA]|LICENCIAD[OA]"
+    r"|DIACONO|PRESBITERO|MONSENOR)"
+)
 _QUIEN_TOMA_POSESION = re.compile(
     r"\b(?:COMPAREC\w*|SE\W{1,3}PRESENT\w*|PRESENTE\W{1,3}EL)\b.{0,160}?"
-    r"\b(?:EL|LA)\W{1,3}(?:SENOR(?:ITA|A)?|SRTA|SRITA|SR|DOCTOR|DOCTORA|DR|DRA|PROFESOR|PROFESORA|BR)\b\W{0,3}"
+    # «de la Facultad de Dutor Miquel Valiente»: la IA leyó «de» por «el».
+    rf"\b(?:(?:EL|LA)\W{{1,3}}{_TRATAMIENTO_DE_QUIEN}|DE\W{{1,3}}D[OAU]C?TO?RA?)\b\W{{0,3}}"
+    # «el Sr. Dr. Dionisio Arango», «el Sr. Sr. Camilo», «la señorita doctora
+    # Paulina»: el segundo tratamiento tampoco es del nombre.
+    rf"(?:{_TRATAMIENTO_DE_QUIEN}\b\W{{0,3}})?"
 )
 #: Lo que corta el nombre y no lo dice ``_nombre_tras``: «, Titulada», «con el objeto».
-_DETRAS_DEL_NOMBRE = re.compile(r"\b(?:TITULAD\w*|CON\W{1,3}EL\W{1,3}OBJETO|A\W{1,3}FIN\W{1,3}DE|MAYOR\W{1,3}DE\W{1,3}EDAD)\b")
+_DETRAS_DEL_NOMBRE = re.compile(
+    r"\b(?:TITULAD\w*|(?:CON|EN)\W{1,3}EL\W{1,3}(?:OBJETO|FIN|PROPOSITO)|A\W{1,3}FIN\W{1,3}DE|MAYOR\W{1,3}DE\W{1,3}EDAD"
+    # «el señor Miguel Ospino, con el fin de tomar posesión» (UPD3859675-3679,
+    # 1921-1951): sin el «con el fin», 3.799 de 5.180 lecturas de posesiones se
+    # quedaban sin la persona y el PDF salía «POSESION … - PAGINAS» (2026-12-07).
+    r"|(?:PARA|A)\W{1,3}TOMAR\W{1,3}(?:LA\W{1,3})?POSESI\w*|QUIEN\W{1,3}(?:VIENE|VINO|DESEA))\b"
+)
 #: El cargo de la diligencia: «tomar posesión del cargo de Profesor de Anatomía, para que fué nombrado».
 _EL_CARGO = re.compile(
-    r"\bPOSESION\W{1,3}DEL?\W{1,3}(?:CARGO|EMPLEO|PUESTO)\W{1,3}DE\W{1,3}(?P<cargo>[A-Z][A-Z ]{2,80}?)"
-    r"(?=\s*[,.;:(]|\s+(?:CON\s+(?:EL\s+)?SUELDO|PARA\s+(?:EL\s+)?(?:QUE|CUAL)|EN\s+(?:PROPIEDAD|INTERINIDAD)|SEGUN|SEG\w{0,3}N|MEDIANTE|DE\s+FECHA)\b)"
+    r"\bPOSESION\W{1,3}DE(?:L|\W{1,3}LOS)?\W{1,3}(?:CARGOS?|EMPLEOS?|PUESTOS?)\W{1,3}(?:DE|COMO)\W{1,3}(?P<cargo>[A-Z][A-Z ]{2,80}?)"
+    r"(?=\s*[,.;:(]|\s+(?:CON\s+(?:EL\s+)?SUELDO|PARA\s+(?:EL\s+|LO\s+|LOS\s+)?(?:QUE|CUAL|CUALES)|EN\s+(?:PROPIEDAD|INTERINIDAD)"
+    r"|SEGUN|SEG\w{0,3}N|MEDIANTE|DE\s+FECHA|EN\s+LA\s+FACULTAD|EN\s+REEMPLAZO|EN\s+VIRTUD|POR\s+EL\s+TERMINO)\b|\s*$)"
+)
+#: Lo que el papel pone detrás de «en propiedad» y sigue siendo el cargo: «del
+#: cargo de Profesor en propiedad del curso de Histología» (UPD3859679 hoja 15,
+#: 2026-12-07: el PDF salía «POSESION DEL CARGO DE PROFESOR»).
+_EL_CARGO_SIGUE = re.compile(
+    r"^\W{0,3}(?:EN\W{1,3}(?:PROPIEDAD|INTERINIDAD)|INTERINO|TITULAR)\W{1,3}"
+    r"(?P<resto>(?:DEL?|DE\W{1,3}(?:LOS|LAS|LA))\W{1,3}(?:CURSOS?|CATEDRAS?|ASIGNATURAS?|CLINICAS?)\W{1,3}DE\W{1,3}[A-Z][A-Z ]{2,60}?)"
+    r"(?=\s*[,.;:(]|\s+(?:PARA|CON|EN|SEGUN|MEDIANTE|POR)\b|\s*$)"
 )
 #: El número: «Acta No. 12», «Diligencia de Posesión No. 7», «Acta Nº 3 de Junio de 1959».
 _NUMERO_DEL_JURADO_O_LA_POSESION = re.compile(
@@ -946,7 +979,9 @@ def _nombre_hasta(plano: str, desde: int) -> str | None:
         # Sin lo que el papel pone detrás -- «con el objeto», «, Titulada» -- el
         # nombre no está entre sus dos frases: la capa revolvió los bloques.
         return None
-    hueco = trozo[: corte.start()]
+    # «el Sr. Dr. R. R. Bernell y Córdoba», «el señor doctor J. Próspero de
+    # Villanueva»: las iniciales del principio no son el nombre, que sigue.
+    hueco = re.sub(r"^(?:\s*[A-Z]\s*[.,]\s*)+", "", trozo[: corte.start()])
     nombre = _nombre_tras(hueco)
     if nombre is None or not es_nombre_de_persona(nombre):
         return None
@@ -979,15 +1014,19 @@ def jurado_o_posesion(texto: str) -> JuradoOPosesion | None:
     if es_diligencia_de_posesion(texto):
         quien = _QUIEN_TOMA_POSESION.search(plano)
         cargo = _EL_CARGO.search(plano)
-        palabras = cargo.group("cargo").split()[:PALABRAS_DEL_CARGO] if cargo else []
-        while palabras and palabras[-1] in _ENLACES_DEL_NOMBRE:
+        palabras = cargo.group("cargo").split() if cargo else []
+        if cargo and (sigue := _EL_CARGO_SIGUE.match(plano[cargo.end() :])):
+            palabras += sigue.group("resto").split()
+        palabras = palabras[:PALABRAS_DEL_CARGO]
+        while palabras and palabras[-1] in _ENLACES_DEL_NOMBRE | {"EN", "EL", "SENOR", "SR", "DR", "DOCTOR"}:
             palabras.pop()
         if palabras and not _PALABRA_DE_CARGO.fullmatch(palabras[0]):
             palabras = []
         titulo = f"{POSESION_DEL_CARGO} DE {' '.join(palabras)}" if palabras else DILIGENCIA_DE_POSESION
+        en_blanco = quien is not None and _DETRAS_DEL_NOMBRE.match(plano[quien.end() :].lstrip(" .,;:-_")) is not None
         return JuradoOPosesion(
-            titulo=titulo,
-            nombre=_nombre_hasta(plano, quien.end()) if quien else None,
+            titulo=f"{titulo} {SIN_DILIGENCIAR}" if en_blanco else titulo,
+            nombre=None if en_blanco else _nombre_hasta(plano, quien.end()) if quien else None,
             numero=de_numero,
             cedula=_cifras_de_la_cedula(plano),
         )
@@ -2265,6 +2304,11 @@ _NO_ES_NOMBRE = {
     "PRESIDIO", "PRECEDIO", "CONSEJO", "FUE",
     # «JOSE PEREZ ROA Representante de…», «… y estuvieron presentes» (UPD3859700, 2026-12-02).
     "REPRESENTANTE", "ESTUVIERON", "PRESENTES", "CALIFICACION",
+    # La fórmula del juramento detrás del apellido: «al Dr. Blanco y declaró
+    # posesionado», «prometió cumplir bien», «le dio posesión» (UPD3859675,
+    # que salía «BLANCO Y DECLARO», «CABALLERO CUMPLIR BIEN», 2026-12-07).
+    "DECLARO", "DECLARADO", "CUMPLIR", "FIELMENTE", "PROMETIO", "DIO", "JURAMENTO", "PRESENTARON",
+    "RECIBIO", "TOMO", "POSESIONADO", "POSESION",
 }
 #: «Licenciada en Enfermería a: MARTHA PEÑALOZA DIAZ (hoy Sra. de Vela) y otras»:
 #: la graduada a quien se expide la constancia, nombrada tras los dos puntos.
@@ -2555,13 +2599,49 @@ def examen_del_libro(libro: str | None) -> str | None:
         if (examen := _el_otro_examen(hallado)) == EXAMEN_ANUAL and "PREPARATORI" in plano:
             # «EXAMENES ANUALES Y PREPARATORIOS DE GRADOS» (UPD3859682): el
             # libro trae de los dos, y el nombre no dice cuál es un acta que no
-            # lo dice. Se dice lo que no se sabe, no se adivina.
-            return None
+            # lo dice. No se adivina: lo que dice el lomo del libro (el
+            # operador, 2026-12-07), nunca el genérico «EXAMEN DE GRADO».
+            return EXAMENES_ANUALES_Y_PREPARATORIOS
         return examen
     if "PREPARATORI" in plano:
         return "EXAMEN PREPARATORIO"
     if re.search(r"\bEXAMEN(?:ES)?\s+FINAL(?:ES)?\b", plano):
         return "EXAMEN FINAL"
+    return None
+
+
+#: El tipo del libro que trae de los dos exámenes y no dice cuál es cada acta:
+#: lo que dice su lomo (UPD3859682, el operador, 2026-12-07).
+EXAMENES_ANUALES_Y_PREPARATORIOS = "EXAMENES ANUALES Y PREPARATORIOS"
+#: Lo que dice el nombre del libro de cada tipo de un solo papel. El de grado
+#: con otra cosa -- «JURADO DE JUECES DE TESIS Y GRADOS» (UPD3859681) -- no
+#: es de un solo tipo.
+_LIBRO_DE_POSESIONES = re.compile(r"\bPOSESION(?:ES)?\b")
+_LIBRO_DE_JURADOS = re.compile(r"\bJURADOS?\b|\bJUECES\s+DE\s+TESIS\b")
+_LIBRO_DE_GRADOS = re.compile(r"\bGRADOS?\b")
+_LIBRO_DE_EXAMENES = re.compile(r"\bEXAMEN(?:ES)?\b|\bPREPARATORIOS?\b")
+
+
+def tipo_del_libro(libro: str | None) -> str | None:
+    """El tipo de todos los papeles del libro, por su nombre; ``None`` si el libro trae de varios o no lo dice.
+
+    «POSESIONES DE CARGOS ACADEMICOS» → «DILIGENCIA DE POSESION»; «ACTAS JURADO
+    DE TESIS» → «ACTA DE JURADO DE TESIS»; el de exámenes, su examen
+    (``examen_del_libro``). Lo que nombra el acta cuyo papel no dijo qué es,
+    en vez de «ACTA DE GRADO»: en un libro de posesiones, una hoja sin título
+    leído es una posesión, no un grado (el operador, 2026-12-07: «agregar un
+    nombre nuevo que no exista en el estándar de calidad no debería ocurrir»).
+    """
+    plano = " ".join(re.sub(r"[^A-Z ]", " ", _plano(libro or "")).split())
+    if not plano:
+        return None
+    examenes = bool(_LIBRO_DE_EXAMENES.search(plano))
+    if _LIBRO_DE_POSESIONES.search(plano) and not examenes and not _LIBRO_DE_JURADOS.search(plano):
+        return DILIGENCIA_DE_POSESION
+    if _LIBRO_DE_JURADOS.search(plano) and not examenes and not _LIBRO_DE_GRADOS.search(plano):
+        return ACTA_DE_JURADO_DE_TESIS
+    if examenes:
+        return examen_del_libro(plano)
     return None
 
 
@@ -3932,31 +4012,37 @@ def identificador_del_acta(
     desde, hasta = paginas if paginas else (None, None)
     de_paginas = f"PAGINAS {desde}-{hasta}" if _leido(desde) and _leido(hasta) else None
     propio = bool(titulo) and str(titulo).startswith(TITULOS_QUE_NO_SON_DE_GRADO)
-    if propio and numero:
-        # El Jurado de Tesis y la posesión con su número: lo que son y el
-        # número, nunca «ACTA No. 12 - ACTA DE JURADO DE TESIS», que repite, ni
-        # «ACTA No. 4 - DILIGENCIA DE POSESION», que no es un acta. Del cargo,
-        # sólo el cargo: «DILIGENCIA DE POSESION No. 4 - PROFESOR DE ANATOMIA»
-        # (el operador, 2026-12-07: ojo con el estándar de calidad).
+    if propio:
+        # El Jurado de Tesis y la posesión sin su persona: lo que el papel dice
+        # de él -- su número, su cargo, su cédula, su fecha, su folio --, y sus
+        # páginas sólo si no dice nada más. Nunca «POSESION DEL CARGO DE
+        # PROFESOR - 22-09-1936 - PAGINAS 15-15»: el operador, 2026-12-07,
+        # «todo debería estar anclado al papel y ser lógico». La que quedó en
+        # blanco lo dice: «… - SIN DILIGENCIAR».
+        en_blanco = str(titulo).endswith(SIN_DILIGENCIAR)
+        titulo = str(titulo).removesuffix(SIN_DILIGENCIAR).strip()
         if str(titulo).startswith(ACTA_DE_JURADO_DE_TESIS):
-            partes = [f"{ACTA_DE_JURADO_DE_TESIS} No. {numero}"]
-        else:
+            cabeza = [f"{ACTA_DE_JURADO_DE_TESIS} No. {numero}" if numero else str(titulo)]
+        elif numero:
             cargo = str(titulo).removeprefix(f"{POSESION_DEL_CARGO} DE ").removeprefix(DILIGENCIA_DE_POSESION).strip()
-            partes = [f"{DILIGENCIA_DE_POSESION} No. {numero}", *([cargo] if cargo else [])]
-        return " - ".join([*partes, *([fecha] if fecha else [cedula] if cedula else [de_paginas] if de_paginas else [])])
+            cabeza = [f"{DILIGENCIA_DE_POSESION} No. {numero}", *([cargo] if cargo else [])]
+        else:
+            cabeza = [str(titulo)]
+        de_folio = f"FOLIO {folio}" if folio and not numero else None
+        datos = [d for d in (cedula, fecha, de_folio) if d]
+        if en_blanco:
+            return " - ".join([*cabeza, *datos, SIN_DILIGENCIAR])
+        return " - ".join([*cabeza, *(datos or ([de_paginas] if de_paginas else []))])
     if numero:
         cabeza = f"ACTA No. {numero}"
     elif folio:
         cabeza = f"ACTA FOLIO {folio}"
-    elif (examen or propio) and titulo:
-        # El examen sin número ni folio: lo que fue, de cuándo y sus páginas,
-        # «PRIMER PREPARATORIO - 16-06-1913 - PAGINAS 12-13», nunca «ACTA DE
-        # EXAMEN DE GRADO» (el operador, 2026-11-30: sin nombres genéricos).
-        # Y el Jurado de Tesis o la posesión, nunca «ACTA DE GRADO - POSESION
-        # DEL CARGO…»: lo que es, su cédula si la trae, su fecha (2026-12-07).
-        return " - ".join(
-            [titulo, *([cedula] if propio and cedula else []), *([fecha] if fecha else []), *([de_paginas] if de_paginas else [])]
-        )
+    elif examen and titulo:
+        # El examen sin número ni folio: lo que fue y de cuándo, «PRIMER
+        # PREPARATORIO - 16-06-1913», nunca «ACTA DE EXAMEN DE GRADO» (el
+        # operador, 2026-11-30: sin nombres genéricos); sus páginas, sólo si
+        # el papel no dice cuándo (2026-12-07: «anclado al papel y lógico»).
+        return " - ".join([titulo, *([fecha] if fecha else [de_paginas] if de_paginas else [])])
     elif cedula or fecha:
         cabeza = "ACTA DE EXAMEN DE GRADO" if examen else ROTULO
     else:
@@ -3964,9 +4050,10 @@ def identificador_del_acta(
         partes = [libro or ("ACTA DE EXAMEN DE GRADO" if examen else ROTULO), *([titulo] if titulo and not libro else [])]
         return " - ".join([*partes, *([de_paginas] if de_paginas else [])])
     partes = [cabeza, *([titulo] if titulo else []), *([] if examen else [cedula] if cedula else []), *([fecha] if fecha else [])]
-    # Lo que no basta para distinguirla: el número de la ceremonia sin cédula,
-    # o el examen sin número, folio ni fecha.
-    if de_paginas and ((not examen and not cedula) or (examen and not (numero or folio or fecha))):
+    # Lo que no basta para distinguirla: el número de la ceremonia sin cédula
+    # ni fecha, o el examen sin número, folio ni fecha. Con algo del papel que
+    # la distinga, nunca sus páginas (el operador, 2026-12-07).
+    if de_paginas and not fecha and ((not examen and not cedula) or (examen and not (numero or folio))):
         partes.append(de_paginas)
     return " - ".join(partes)
 
@@ -4353,7 +4440,13 @@ def asunto_del_acta_de_grado(fila: Mapping[str, object]) -> str:
         # «NOMBRE - EXAMEN SUPLETORIO», nunca «ACTA DE EXAMEN DE GRADO» (2026-11-30).
         titulo = _leido(fila.get("titulo")) or examen_del_libro(datos["libro"])
         return asunto_del_examen(_leido(fila.get("nombre")), titulo, folio=fila.get("folio_inicial"), **datos)
-    return asunto_del_graduado(_leido(fila.get("nombre")), _leido(fila.get("titulo")), cedula=_leido(fila.get("cedula")), **datos)
+    titulo = _leido(fila.get("titulo"))
+    if not titulo and (del_libro := tipo_del_libro(datos["libro"])) in TITULOS_QUE_NO_SON_DE_GRADO:
+        # La hoja de un libro de posesiones o de jurados cuyo papel no dijo qué
+        # es: lo que es el libro, nunca «ACTA DE GRADO - 18-08-1932» en las
+        # posesiones de 1921-1936 (UPD3859675, el operador, 2026-12-07).
+        titulo = del_libro
+    return asunto_del_graduado(_leido(fila.get("nombre")), titulo, cedula=_leido(fila.get("cedula")), **datos)
 
 
 def _nombre_confirmado(arriba: str | None, del_texto: str | None) -> str | None:
@@ -4508,7 +4601,10 @@ def completar_acta(acta: ActaDeConsejo, texto: str) -> ActaDeConsejo:
             fecha=acta.fecha
             or fecha_de_grado(texto)
             or (fecha_del_jurado_de_tesis(texto) if propia.titulo == ACTA_DE_JURADO_DE_TESIS else None),
-            nombre=acta.nombre or propia.nombre,
+            # Quien toma posesión, leído en su frase -- «compareció … el Señor
+            # N. N. con el objeto de» --, gana al nombre suelto que otra regla
+            # tomó del juramento: «al Dr. Blanco y declaró» (2026-12-07).
+            nombre=propia.nombre or acta.nombre,
             titulo=titulo,
             cedula=acta.cedula or propia.cedula,
             examen=None,

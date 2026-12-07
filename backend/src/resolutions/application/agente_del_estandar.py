@@ -8,7 +8,12 @@ entregarme los documentos el bot se asegure de que sí se cumple el estándar».
 La regla -- qué cumple y qué no -- es ``domain/estandar_de_nombres.py``. Aquí
 el agente que la aplica a una entrega entera, en tres pasos:
 
-1. **Arregla lo que se puede arreglar con la verdad.** Un nombre que no
+1. **Arregla lo que se puede arreglar con la verdad.** Un nombre con una
+   forma que el estándar no tiene -- «ACTA DE GRADO - fecha» en un libro de
+   posesiones, la persona sin título, «DOCTORA …» -- se reescribe con la forma
+   verídica del libro (``al_estandar_del_libro``): el operador, 2026-12-07,
+   «agregar un nombre nuevo que no exista en el estándar de calidad no
+   debería ocurrir». Un nombre que no
    identifica al PDF -- genérico, prohibido o repetido en otro PDF de la misma
    entrega -- lleva sus parámetros (``con_identificador``) y, si con ellos
    todavía no se distingue, sus páginas en el PDF de origen, que siempre son
@@ -30,10 +35,14 @@ import logging
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 
+from ..domain.acta_grado import tipo_del_libro
 from ..domain.estandar_de_nombres import (
     REPETIDO,
+    SE_REESCRIBEN,
     SIN_IDENTIFICADOR,
     CumplimientoDelLibro,
+    al_estandar_del_libro,
+    con_los_titulos_del_libro,
     cumplimiento_de_la_entrega,
     cumplimiento_del_libro,
     faltas_del_nombre,
@@ -97,6 +106,7 @@ def asegurar_la_entrega(
     conocidas: Collection[str] = (),
     documento: str | None = None,
     anios: tuple[int, int] | None = None,
+    del_papel: Sequence[Sequence[str]] = (),
 ) -> EntregaAsegurada:
     """Los nombres de los PDF de una entrega, cada uno con un identificador único, y lo que mide el estándar.
 
@@ -104,15 +114,35 @@ def asegurar_la_entrega(
     extensión; ``de_grado`` dice qué PDF son actas de grado o de examen, que
     llevan alumno y título; ``titulos``, los títulos que confieren las actas
     del libro, para reconocer un título cortado o con restos; ``anios``, los
-    que dice cubrir el nombre del libro, para la fecha mal leída.
+    que dice cubrir el nombre del libro, para la fecha mal leída. ``documento``
+    es el libro: su tipo (``tipo_del_libro``) dice qué forma cabe en él.
+    ``del_papel``, por PDF, lo que su fila leyó en el papel -- la fecha, el
+    folio --: al reescribir un nombre va antes que sus páginas.
     """
     del_libro = titulos_del_libro(titulos)
+    tipo = tipo_del_libro(documento)
     arreglados = list(nombres)
     cambios: list[tuple[str, str]] = []
     for orden, nombre in enumerate(nombres):
+        if de_grado[orden]:
+            # El título con la cola de la frase o cortado se escribe como lo
+            # dicen las demás actas del libro, antes de medir nada (2026-12-07).
+            nombre = arreglados[orden] = con_los_titulos_del_libro(nombre, del_libro)
         faltas = faltas_del_nombre(
-            nombre, de_grado=de_grado[orden], del_libro=del_libro, conocidas=conocidas, anios=anios
+            nombre, de_grado=de_grado[orden], del_libro=del_libro, conocidas=conocidas, anios=anios, tipo=tipo
         )
+        if any(falta.regla in SE_REESCRIBEN for falta in faltas):
+            nombre = arreglados[orden] = al_estandar_del_libro(
+                nombre,
+                tipo=tipo,
+                libro=documento,
+                paginas=paginas[orden],
+                conocidas=conocidas,
+                del_papel=del_papel[orden] if orden < len(del_papel) else (),
+            )
+            faltas = faltas_del_nombre(
+                nombre, de_grado=de_grado[orden], del_libro=del_libro, conocidas=conocidas, anios=anios, tipo=tipo
+            )
         if any(falta.regla in SIN_IDENTIFICADOR for falta in faltas):
             arreglado = con_identificador(nombre, paginas=paginas[orden])
             arreglados[orden] = arreglado if arreglado != nombre else _con_sus_paginas(nombre, paginas[orden])
@@ -127,7 +157,7 @@ def asegurar_la_entrega(
                 "%s: el PDF se iba a llamar «%s», fuera del estándar; se escribe «%s»", documento or "documento", antes, despues
             )
     cumplimiento = cumplimiento_del_libro(
-        arreglados, de_grado=list(de_grado), conocidas=conocidas, titulos=titulos, anios=anios
+        arreglados, de_grado=list(de_grado), conocidas=conocidas, titulos=titulos, anios=anios, tipo=tipo
     )
     return EntregaAsegurada(tuple(arreglados), cumplimiento, tuple(cambios))
 
@@ -140,12 +170,18 @@ def motivos_del_nombre(
     conocidas: Collection[str] = (),
     repetido: bool = False,
     anios: tuple[int, int] | None = None,
+    documento: str | None = None,
 ) -> list[str]:
     """Por qué un nombre no cumple el estándar, en palabras del operador; vacío si cumple."""
     motivos = [
         falta.motivo
         for falta in faltas_del_nombre(
-            nombre, de_grado=de_grado, del_libro=titulos_del_libro(titulos), conocidas=conocidas, anios=anios
+            nombre,
+            de_grado=de_grado,
+            del_libro=titulos_del_libro(titulos),
+            conocidas=conocidas,
+            anios=anios,
+            tipo=tipo_del_libro(documento),
         )
     ]
     if repetido:

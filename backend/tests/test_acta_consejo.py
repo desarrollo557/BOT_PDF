@@ -842,7 +842,8 @@ class TestElFuidDeLaCarpeta:
         assert fuid["P1"].value == "CÓDIGO: FO-GD-008"
         # Sin nombre leído, lo que identifica el acta: el mismo texto que su PDF, en
         # mayúsculas (2026-11-05); su número, su fecha y, sin cédula, sus páginas (2026-11-28).
-        assert fuid["C14"].value == "ACTA NO. 1 - 17-12-2012 - PAGINAS 1-21"
+        # Con su fecha, sin páginas de relleno (el operador, 2026-12-07: «anclado al papel»).
+        assert fuid["C14"].value == "ACTA NO. 1 - 17-12-2012"
         assert fuid["C15"].value == "ACTA DE CONSEJO DE FACULTAD - ORDINARIA - Sesionó el Consejo de Facultad."
 
     def test_sin_actas_no_hay_excel(self, corrida):

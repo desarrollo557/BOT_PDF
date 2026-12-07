@@ -292,7 +292,9 @@ class TestElIdentificador:
                 "cedula": "9111341", "fecha": "06-11-1984", "pagina_inicial": 32, "pagina_final": 32}
         assert asunto_del_acta_de_grado(fila) == "ACTA NO. 2 - ODONTOLOGO - 9111341 - 06-11-1984"
         sin_cedula = {**fila, "cedula": ""}
-        assert asunto_del_acta_de_grado(sin_cedula) == "ACTA NO. 2 - ODONTOLOGO - 06-11-1984 - PAGINAS 32-32"
+        # Con su fecha, sin páginas: el papel ya dice algo (el operador, 2026-12-07).
+        assert asunto_del_acta_de_grado(sin_cedula) == "ACTA NO. 2 - ODONTOLOGO - 06-11-1984"
+        assert asunto_del_acta_de_grado({**sin_cedula, "fecha": "N/A"}) == "ACTA NO. 2 - ODONTOLOGO - PAGINAS 32-32"
         # «ACTA DE GRADO SIN NUMERO - 50850614» pasa a la cédula y la fecha.
         sin_numero = {**fila, "acta": "N/A", "numero": "", "cedula": "50850614", "fecha": "10-12-1993"}
         assert asunto_del_acta_de_grado(sin_numero) == "ACTA DE GRADO - ODONTOLOGO - 50850614 - 10-12-1993"

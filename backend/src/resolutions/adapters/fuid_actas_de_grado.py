@@ -204,6 +204,20 @@ def asunto_en_su_colectiva(asunto: str) -> str:
     return f"{asunto} - {ACTA_DE_GRADO_COLECTIVA}"
 
 
+def _como_su_pdf(fila: Mapping[str, object]) -> str:
+    """El asunto de la fila de una persona o un examen de una sola: el nombre de su PDF, o el que tendría.
+
+    El agente del estándar puede reescribir el nombre del PDF antes de
+    escribirlo -- «VICTOR SANCHEZ» en un libro de posesiones es «VICTOR
+    SANCHEZ - DILIGENCIA DE POSESION» (2026-12-07) -- y el recorte para caber
+    en la ruta lo acorta: la fila dice lo mismo que el PDF que el operador ve
+    en la carpeta, no lo que se calculó antes.
+    """
+    if not fila.get("acta_colectiva") and (del_pdf := nombre_del_pdf(fila)):
+        return del_pdf
+    return asunto_del_acta_de_grado(fila)
+
+
 def _nombre_que_tendria_su_pdf(fila: Mapping[str, object]) -> str | None:
     """El nombre que llevaría el PDF del acta, para la fila que sólo se inventarió: el mismo texto, con o sin PDF."""
     from dataclasses import fields
@@ -272,7 +286,7 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
         # 38 - DOCTOR EN ODONTOLOGIA - 20-05-1953» (2026-11-28); el anulado lo
         # dice al final, «… - ANULADA».
         numero = _leido(fila.get("numero"))
-        asunto = asunto_del_acta_de_grado(fila)
+        asunto = _como_su_pdf(fila)
         desde_hasta = (numero or (str(inicial) if _es_numero(inicial) else NO_LEIDO), cedula)
     elif acta.endswith(ANULADA) and not fila.get("acta_colectiva"):
         # El acta individual anulada, a máquina, con su graduado: el mismo texto
@@ -307,9 +321,10 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
         # 29-10-2010 - <NOMBRE> - ENFERMERA»: «así está muy mal»). Antes la
         # fila empezaba por el nombre del PDF de su acta (2026-11-13); el número
         # del acta va en «desde».
-        asunto = asunto_del_acta_de_grado(fila)
         if fila.get("acta_colectiva"):
-            asunto = asunto_en_su_colectiva(asunto)
+            asunto = asunto_en_su_colectiva(asunto_del_acta_de_grado(fila))
+        else:
+            asunto = _como_su_pdf(fila)
         desde_hasta = (_numero_del_acta(fila), cedula)
     return FuidRow(
         orden=0,

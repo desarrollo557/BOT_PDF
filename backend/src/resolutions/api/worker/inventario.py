@@ -330,6 +330,11 @@ def _acta_consejo_job(payload: dict, *, grado: bool = False) -> dict:
                     mayusculas=True,
                     nombre=taller.name,
                     giros=giros,
+                    # Recortado para caber en la carpeta del libro en el destino
+                    # de la corrida, más honda que la de trabajo: sin esto, seis
+                    # libros de la carpeta 13 de Medicina no se entregaban
+                    # («la ruta en el destino tiene 264 caracteres», 2026-12-07).
+                    entregado_en=taller.delivered_to,
                 ),
                 source=taller.source,
                 # Recortada como la de las demás habilidades: con el nombre

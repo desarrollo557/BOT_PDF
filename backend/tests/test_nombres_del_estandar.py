@@ -43,8 +43,10 @@ class TestElExamen:
     def test_el_alumno_con_su_examen(self):
         assert self.fila(nombre="CASIMIRO LEDESMA PARDO", fecha="27-02-1936") == "CASIMIRO LEDESMA PARDO - EXAMEN SUPLETORIO"
 
-    def test_sin_alumno_el_examen_la_fecha_y_las_paginas(self):
-        assert self.fila(fecha="27-02-1936") == "EXAMEN SUPLETORIO - 27-02-1936 - PAGINAS 6-6"
+    def test_sin_alumno_el_examen_y_la_fecha_sin_paginas(self):
+        # Las páginas sólo si el papel no dice cuándo (el operador, 2026-12-07).
+        assert self.fila(fecha="27-02-1936") == "EXAMEN SUPLETORIO - 27-02-1936"
+        assert self.fila() == "EXAMEN SUPLETORIO - PAGINAS 6-6"
 
     def test_sin_alumno_con_folio(self):
         nombre = self.fila(archivo=PREPARATORIOS, titulo="TERCER EXAMEN PREPARATORIO DE GRADO", folio_inicial=113, fecha="01-06-1919")
@@ -52,7 +54,7 @@ class TestElExamen:
 
     def test_el_folio_cero_no_es_un_folio(self):
         nombre = self.fila(titulo="DOCTOR EN MEDICINA Y CIRUGIA", folio_inicial=0, fecha="27-01-1961", pagina_inicial=5, pagina_final=5)
-        assert nombre == "DOCTOR EN MEDICINA Y CIRUGIA - 27-01-1961 - PAGINAS 5-5"
+        assert nombre == "DOCTOR EN MEDICINA Y CIRUGIA - 27-01-1961"
 
     def test_nunca_acta_de_examen_de_grado(self):
         for campos in ({"fecha": "05-04-1913"}, {}, {"nombre": "BELISARIO MONTES", "nombre_seguro": False, "fecha": "05-04-1913"}):

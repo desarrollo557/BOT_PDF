@@ -82,9 +82,14 @@ class TestElExamenAnual:
         assert examen_antiguo(hoja)[1] != EXAMEN_ANUAL
 
     def test_el_libro_que_trae_de_los_dos_no_adivina(self):
-        from resolutions.domain.acta_grado import EXAMEN_ANUAL, examen_del_libro
+        from resolutions.domain.acta_grado import (
+            EXAMEN_ANUAL,
+            EXAMENES_ANUALES_Y_PREPARATORIOS,
+            examen_del_libro,
+        )
 
-        assert examen_del_libro(_LIBRO) is None
+        # Lo que dice el lomo, nunca «EXAMEN DE GRADO» (el operador, 2026-12-07).
+        assert examen_del_libro(_LIBRO) == EXAMENES_ANUALES_Y_PREPARATORIOS
         assert examen_del_libro("UPD0000005 EXAMENES ANUALES 1912-1920.pdf") == EXAMEN_ANUAL
         assert examen_del_libro("UPD0000006 EXAMENES PREPARATORIOS DE GRADO.pdf") == "EXAMEN PREPARATORIO"
 

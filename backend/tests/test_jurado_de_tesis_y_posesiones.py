@@ -19,6 +19,7 @@ from resolutions.domain.acta_grado import (
     DILIGENCIA_DE_POSESION,
     GRADUADO,
     actas_de_grado_del_pdf,
+    asunto_del_graduado,
     clase_de_hoja,
     identificador_del_acta,
     jurado_o_posesion,
@@ -137,7 +138,63 @@ class TestLaPosesionDelCargo:
         assert releida.nombre == "PEDRO ANTONIO RUIZ GOMEZ"
 
 
+#: La diligencia manuscrita de 1921-1946 como la lee la IA: «con el fin de», el
+#: tratamiento doble, las iniciales y el cargo que sigue a «en propiedad»
+#: (UPD3859675 y 3679; 3.799 de 5.180 lecturas salían sin persona, 2026-12-07).
+MANUSCRITA = (
+    "En Cartagena, a los veintidós días de septiembre de 1936 se presentó al Despacho de la Rectoría "
+    "de la Facultad el Sr. Dr. Ramiro A. Estupiñán con el fin de tomar posesión del cargo de Profesor "
+    "en propiedad del curso de Histología, para que fue nombrado por Resolución del Consejo Directivo."
+)
+#: La que el papel dejó sin diligenciar: ni persona ni día (UPD3859678 hoja 25).
+EN_BLANCO = (
+    "Diligencia de Posesión Nº 5 - En Cartagena a los días del mes de de 1952, compareció ante el "
+    "Despacho de la Facultad de Medicina el Sr. Dr. con el objeto de tomar posesión del cargo como "
+    "Miembro del Jurado para los exámenes de admisión en la Facultad de Medicina para que fué nombrado "
+    "por Resolución Nº 220 de 1951, expedida por la Rectoría de la Universidad."
+)
+
+
+class TestLaDiligenciaManuscrita:
+    def test_la_persona_tras_con_el_fin_y_el_cargo_entero(self):
+        leida = jurado_o_posesion(MANUSCRITA)
+        assert leida is not None
+        assert leida.nombre == "RAMIRO ESTUPINAN"
+        assert leida.titulo == "POSESION DEL CARGO DE PROFESOR DEL CURSO DE HISTOLOGIA"
+
+    def test_el_tratamiento_mal_leido_y_las_iniciales_delante(self):
+        for texto, nombre in (
+            ("se presentó al Despacho de la Facultad el Dator Celso Barbosa, con el fin de tomar posesión del cargo de Profesor", "CELSO BARBOSA"),
+            ("se presentó a la Presidencia el Sr. Dr. R. R. Bermell y Córdoba, con el fin de tomar posesión del cargo de Profesor", "BERMELL Y CORDOBA"),
+            ("se presentó al Despacho de la Presidencia la Sta. Dra. Irene Volkova en el fin de tomar posesión del cargo de Profesora", "IRENE VOLKOVA"),
+            ("se presentó al Despacho el alumno Fabio A. Bastos con el propósito de tomar posesión del cargo de Practicante", "FABIO BASTOS"),
+        ):
+            leida = jurado_o_posesion(texto)
+            assert leida is not None and leida.nombre == nombre, texto
+
+    def test_la_diligencia_en_blanco_no_es_de_nadie_y_lo_dice(self):
+        leida = jurado_o_posesion(EN_BLANCO)
+        assert leida is not None and leida.nombre is None and leida.numero == "5"
+        nombre = asunto_del_graduado(leida.nombre, leida.titulo, numero=leida.numero, paginas=(25, 25), libro="UPD1 LIBRO")
+        assert nombre == "DILIGENCIA DE POSESION NO. 5 - MIEMBRO DEL JURADO PARA LOS EXAMENES DE ADMISION - SIN DILIGENCIAR"
+        assert "PAGINAS" not in nombre
+
+
 class TestElNombreDelPdf:
+    def test_sin_persona_lo_que_dice_el_papel_y_nunca_sus_paginas(self):
+        # El operador, 2026-12-07: «13_POSESION DEL CARGO DE PROFESOR -
+        # 22-09-1936 - PAGINAS 15-15» no es un nombre lógico.
+        assert identificador_del_acta("POSESION DEL CARGO DE PROFESOR", fecha="22-09-1936", paginas=(15, 15)) == (
+            "POSESION DEL CARGO DE PROFESOR - 22-09-1936"
+        )
+        assert identificador_del_acta("POSESION DEL CARGO DE PROFESOR", folio=14, paginas=(15, 15)) == (
+            "POSESION DEL CARGO DE PROFESOR - FOLIO 14"
+        )
+        # Sólo si el papel no da nada más, sus páginas.
+        assert identificador_del_acta("POSESION DEL CARGO DE PROFESOR", paginas=(15, 15)) == (
+            "POSESION DEL CARGO DE PROFESOR - PAGINAS 15-15"
+        )
+
     def test_sin_persona_no_lleva_acta_de_grado_delante(self):
         assert (
             identificador_del_acta("POSESION DEL CARGO DE PROFESOR DE ANATOMIA", cedula="1234567", fecha="15-05-1947")
@@ -145,7 +202,7 @@ class TestElNombreDelPdf:
         )
         assert (
             identificador_del_acta(ACTA_DE_JURADO_DE_TESIS, fecha="12-03-1958", paginas=(3, 3))
-            == "ACTA DE JURADO DE TESIS - 12-03-1958 - PAGINAS 3-3"
+            == "ACTA DE JURADO DE TESIS - 12-03-1958"
         )
 
     def test_con_numero_lo_que_es_y_su_numero_sin_repetir_acta(self):

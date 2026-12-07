@@ -37,6 +37,14 @@ Lo que no cumple:
   la nota en letras, «TRES SESENTA Y OCHO», o un trozo del membrete --.
 * ``SIN_ALUMNO``: el acta de grado o de examen nombrada por su identificador
   porque no se ancló ningún alumno.
+* ``FUERA_DEL_ESTANDAR``: una forma que el estándar no tiene en un libro de un
+  solo tipo -- «ACTA DE GRADO - fecha» o «LISTA DE ALUMNOS - …» en un libro de
+  posesiones, de jurados o de exámenes --, la persona sin título, el
+  tratamiento delante del nombre («DOCTORA …») o el jurado tomado por un acta
+  de grado de varios. El agente no lo deja pasar: lo reescribe con la forma
+  verídica (``al_estandar_del_libro``) y lo manda a la Revisión (el operador,
+  2026-12-07: «agregar un nombre nuevo que no exista en el estándar de calidad
+  no debería ocurrir»).
 """
 
 from __future__ import annotations
@@ -47,7 +55,12 @@ from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 
-from .acta_grado import es_nombre_de_persona, es_un_titulo
+from .acta_grado import (
+    SIN_DILIGENCIAR,
+    TITULOS_QUE_NO_SON_DE_GRADO,
+    es_nombre_de_persona,
+    es_un_titulo,
+)
 from .nombre_con_identificador import es_nombre_simple, raiz_del_nombre
 
 GENERICO = "generico"
@@ -60,6 +73,7 @@ ALUMNO_NO_CREIBLE = "alumno no creible"
 SIN_ALUMNO = "sin alumno"
 TITULO_INCOMPLETO = "titulo incompleto"
 FECHA_FUERA_DEL_LIBRO = "fecha fuera del libro"
+FUERA_DEL_ESTANDAR = "fuera del estandar"
 #: Cuántos años antes o después de los que dice el nombre del libro todavía
 #: caben: el libro de 1913-1928 puede cerrar con un acta de enero de 1929.
 HOLGURA_DE_LOS_ANIOS = 1
@@ -68,6 +82,8 @@ _FECHA_DEL_NOMBRE = re.compile(r"^\d{1,2}-\d{1,2}-(\d{4})$")
 #: Las faltas que dejan el PDF sin un identificador único: el agente tiene que
 #: arreglarlas antes de escribir, no basta con avisar.
 SIN_IDENTIFICADOR = frozenset({GENERICO, PROHIBIDO, REPETIDO})
+#: Las que el agente reescribe con la forma del estándar antes de escribir.
+SE_REESCRIBEN = frozenset({FUERA_DEL_ESTANDAR})
 
 #: El tipo del acta de grado de varios, al frente de su nombre.
 COLECTIVA = "ACTA DE GRADO COLECTIVA"
@@ -139,6 +155,33 @@ def titulo_canonico(titulo: str | None, del_libro: Collection[str]) -> str | Non
     return None
 
 
+def con_los_titulos_del_libro(nombre: str, del_libro: Collection[str]) -> str:
+    """El nombre con cada título limpio: sin la cola de la frase y entero; tal cual si ya lo está.
+
+    «… - DOCTOR EN MEDICINA Y CIRUGIA LOS» → «… - DOCTOR EN MEDICINA Y
+    CIRUGIA»; «… - DOCTOR EN MEDICINA» cortado → el del libro entero; y el que
+    lleva pegada la frase tras una coma -- «DRS. EN MEDICINA Y CIRUGIA,
+    PRESENTARON LOS» (UPD3859681, 2026-12-07) -- hasta la coma. Sólo quita o
+    completa con lo que dicen las demás actas del libro: nada se inventa.
+    """
+    partes = [p.strip() for p in raiz_del_nombre(nombre).split(" - ") if p.strip()]
+    limpias = []
+    for parte in partes:
+        plano = _plano(parte)
+        if not es_un_titulo(plano):
+            limpias.append(parte)
+            continue
+        limpio = titulo_canonico(plano, del_libro) or titulo_incompleto(plano, del_libro)
+        if limpio is None and "," in plano:
+            palabras = plano.split(",", 1)[0].split()
+            while palabras and palabras[-1] in _FINAL_IMPOSIBLE:
+                palabras.pop()
+            antes = " ".join(palabras)
+            limpio = antes if antes and es_un_titulo(antes) else None
+        limpias.append(limpio or parte)
+    return " - ".join(limpias) if limpias != partes else nombre
+
+
 def titulos_del_libro(titulos: Sequence[str | None], *, minimo: int = 2) -> list[str]:
     """Los títulos que confieren las actas del libro: los que se leen limpios, enteros, en ``minimo`` actas o más."""
     cuenta = Counter(_plano(t) for t in titulos if t and es_un_titulo(t))
@@ -161,9 +204,20 @@ _PARTICULA_DELANTE = re.compile(r"^(?:(?:DE|DEL|DE LA|DE LOS|DE LAS)\s+)+")
 _FINAL_IMPOSIBLE = frozenset({"UN", "UNA", "EL", "LA", "LOS", "LAS", "DE", "DEL", "Y", "E", "EN", "AL"})
 
 
+#: Lo que nunca va en el nombre de una persona: la fórmula del juramento y de
+#: la frase que lo rodea -- «BLANCO Y DECLARO», «CABALLERO CUMPLIR BIEN», «ROJO
+#: Y LE DIO» (UPD3859675, 2026-12-07) --.
+_NUNCA_DE_UNA_PERSONA = frozenset({
+    "DECLARO", "DECLARADO", "CUMPLIR", "BIEN", "FIELMENTE", "PROMETIO", "DIO", "JURAMENTO", "PRESENTARON",
+    "PRESENTO", "RECIBIO", "TOMO", "POSESION", "POSESIONADO", "CARGO", "NOMBRADO", "CONSEJO", "FACULTAD",
+})  # fmt: skip
+
+
 def _es_alumno(parte: str, conocidas: Collection[str]) -> bool:
     palabras = parte.split()
     if _NOTA_EN_LETRAS.search(parte) or not palabras or palabras[-1] in _FINAL_IMPOSIBLE:
+        return False
+    if any(palabra in _NUNCA_DE_UNA_PERSONA for palabra in palabras):
         return False
     if len(palabras) == 3 and palabras[1] == "Y" and palabras[0] not in conocidas:
         # «GONDREI Y ANATRE»: dos palabras sueltas unidas por «y» son una
@@ -186,6 +240,159 @@ def titulo_incompleto(titulo: str | None, del_libro: Collection[str]) -> str | N
     return next((c for c in sorted(canonicos, key=len) if c.startswith(plano + " ")), None)
 
 
+# -- la forma del libro --------------------------------------------------------
+#
+# El operador, 2026-12-07, con la carpeta 13 de Medicina entregada: «revisa
+# aquellas carpetas que le estás colocando nombre fuera del estándar, el bot no
+# debería dejar hacer eso, agregar un nombre nuevo que no exista en el estándar
+# de calidad no debería ocurrir». En sus libros de posesiones salían «ACTA DE
+# GRADO - 18-08-1932 - PAGINAS 11-11» (37 PDF), personas sin título («VICTOR
+# SANCHEZ»), «LISTA DE ALUMNOS - LEYES DE LOS GASES», «DOCTORA PAULINA … - …» y
+# el jurado de tesis como «ACTA DE GRADO COLECTIVA - … - ACTA DE JURADO DE
+# TESIS». En un libro de un solo tipo, lo que va al frente del nombre es su
+# alumno, ese tipo, su portada o el propio libro; nada más.
+
+#: Los exámenes, como los nombra el estándar.
+_EXAMEN = (
+    r"(?:(?:PRIMER|SEGUNDO|TERCER|CUARTO|QUINTO|SEXTO)\s+(?:EXAMEN\s+)?PREPARATORIO(?:\s+DE\s+GRADO)?"
+    r"|EXAMEN\s+(?:PREPARATORIO|ANUAL|SUPLETORIO|FINAL"
+    r"|DE\s+(?:HABILITACION|REVALIDACION|REVISION|SUFICIENCIA|ADMISION|LOS\s+ASPIRANTES))"
+    r"|EXAMENES\s+ANUALES\s+Y\s+PREPARATORIOS)"
+)
+_CABEZA_DE_EXAMEN = re.compile(rf"^(?:{_EXAMEN}(?:\s+{VARIOS_ESTUDIANTES})?|ACTA\s+(?:NO\.?\s*\S+|FOLIO\s+\S+))$")
+_CABEZA_DE_POSESION = re.compile(r"^(?:DILIGENCIA DE POSESION(?:\s+NO\.?\s*\S+)?|POSESION DEL CARGO DE .+)$")
+_CABEZA_DE_JURADO = re.compile(r"^ACTA DE JURADO DE TESIS(?:\s+NO\.?\s*\S+)?$")
+#: Lo que va al frente en cualquier libro: su portada y el libro con sus páginas.
+_CABEZA_DE_CUALQUIER_LIBRO = re.compile(r"^(?:PORTADA|UPD\d+\b.*)$")
+#: El tratamiento, el grado o el cargo que el papel pone delante de la persona y
+#: el nombre no lleva: «DOCTORA PAULINA …», «ARQUITECTO …», «TENIENTE …».
+_TRATAMIENTO_DELANTE = re.compile(
+    r"^(?:DOCTORA?|DRA?|DRS|ARQUITECT[OA]|TENIENTE|CAPITAN|CORONEL|SARGENTO|PROFESORA?|INGENIER[OA]|"
+    r"LICENCIAD[OA]|SENORA?|SENORITA|SRA?|SRTA|SRITA|DONA?|HERMAN[OA]|PADRE|MONSENOR)\.?\s+"
+)
+_FECHA_O_CEDULA = re.compile(r"^(?:\d{1,2}-\d{1,2}-\d{4}|\d[\d\.]{4,})$")
+
+
+def _cabeza_del_tipo(cabeza: str, tipo: str) -> bool:
+    """Si la cabeza del nombre es la de un papel del tipo del libro."""
+    if tipo.startswith("DILIGENCIA DE POSESION"):
+        return bool(_CABEZA_DE_POSESION.match(cabeza))
+    if tipo.startswith("ACTA DE JURADO DE TESIS"):
+        return bool(_CABEZA_DE_JURADO.match(cabeza))
+    return bool(_CABEZA_DE_EXAMEN.match(cabeza)) or cabeza in (tipo, f"{tipo} {VARIOS_ESTUDIANTES}")
+
+
+def fuera_del_estandar(nombre: str, *, tipo: str | None, conocidas: Collection[str] = ()) -> str | None:
+    """Por qué la forma del nombre no es del estándar del libro; ``None`` si lo es.
+
+    ``tipo`` es el del libro (``tipo_del_libro``): con él, sólo vale al frente
+    el alumno con su título, ese tipo, la portada o el libro. Sin él -- el
+    libro de grado, el que trae de varios --, sólo se mira lo que nunca es de
+    nadie: la persona sin título donde el libro dice qué es, el tratamiento
+    delante y el jurado tomado por un acta de grado de varios.
+    """
+    partes = _partes(nombre)
+    if not partes:
+        return None
+    cabeza, resto = partes[0], partes[1:]
+    if (tratamiento := _TRATAMIENTO_DELANTE.match(cabeza)) and _es_alumno(cabeza[tratamiento.end() :], conocidas):
+        return f"«{tratamiento.group(0).strip()}» delante de la persona: el nombre va sin tratamiento"
+    if cabeza.startswith(COLECTIVA) and any(p.startswith(TITULOS_QUE_NO_SON_DE_GRADO) for p in resto):
+        return "un jurado o una posesión no es un acta de grado de varios: es de una persona"
+    if _es_alumno(cabeza, conocidas):
+        if not any(es_un_titulo(p) for p in resto) and tipo:
+            return f"la persona sin lo que es su papel: en este libro, «{tipo}»"
+        return None
+    if not tipo or _CABEZA_DE_CUALQUIER_LIBRO.match(cabeza) or _cabeza_del_tipo(cabeza, tipo):
+        return None
+    return f"«{cabeza}» no es una forma del estándar en un libro de «{tipo}»"
+
+
+def _propio_con_lo_del_papel(partes: Sequence[str]) -> bool:
+    """La posesión o el Jurado de Tesis sin su persona, con lo que el papel dice de él.
+
+    «POSESION DEL CARGO DE PROFESOR DE HISTOLOGIA - 22-09-1936»: el cargo y el
+    día en que alguien lo tomó lo distinguen, y no lleva páginas de relleno
+    (el operador, 2026-12-07: «todo debería estar anclado al papel y ser
+    lógico»). «CEREMONIA DE GRADO - fecha» sigue siendo genérico.
+    """
+    return bool(partes) and partes[0].startswith(TITULOS_QUE_NO_SON_DE_GRADO) and any(
+        _FECHA_O_CEDULA.match(p) or p.startswith(("FOLIO ", SIN_DILIGENCIAR)) for p in partes[1:]
+    )
+
+
+def _paginas(paginas: tuple[int, int] | None) -> list[str]:
+    return [f"PAGINAS {paginas[0]}-{paginas[1]}"] if paginas else []
+
+
+def al_estandar_del_libro(
+    nombre: str,
+    *,
+    tipo: str | None,
+    libro: str | None,
+    paginas: tuple[int, int] | None,
+    conocidas: Collection[str] = (),
+    del_papel: Sequence[str] = (),
+) -> str:
+    """El nombre fuera del estándar escrito con la forma verídica del libro; tal cual si ya cumple.
+
+    ``del_papel`` es lo que la fila del PDF leyó en su papel y lo distingue --
+    su fecha, su folio --: va antes que sus páginas, que sólo entran si el
+    papel no dio nada.
+
+    Nada se inventa: sólo se quita lo que no va -- el tratamiento, el rótulo
+    ajeno -- y se pone lo que es verdad de todos los papeles del libro, su
+    tipo, con lo leído que sí identifica el acta -- su persona, su cédula, su
+    fecha -- y sus páginas, que siempre son verdad. Lo que ni así cumple, el
+    libro y sus páginas. En su orden:
+
+    * «DOCTORA PAULINA … - POSESION …» → «PAULINA … - POSESION …»;
+    * «VICTOR SANCHEZ» en las posesiones → «VICTOR SANCHEZ - DILIGENCIA DE POSESION»;
+    * «LISTA DE ALUMNOS - ALVEAR RAFAEL» en un libro de exámenes →
+      «<EXAMEN> VARIOS ESTUDIANTES - ALVEAR RAFAEL»;
+    * «ACTA DE GRADO - 18-08-1932 - PAGINAS 11-11» en las posesiones →
+      «DILIGENCIA DE POSESION - 18-08-1932 - PAGINAS 11-11».
+    """
+    if fuera_del_estandar(nombre, tipo=tipo, conocidas=conocidas) is None:
+        return nombre
+    # Las partes tal cual, con su Ñ; las comprobaciones, sobre su forma plana.
+    partes = [p.strip() for p in raiz_del_nombre(nombre).split(" - ") if p.strip()]
+    planas = [_plano(p) for p in partes]
+    if tratamiento := _TRATAMIENTO_DELANTE.match(planas[0]):
+        quitar = len(partes[0].split()) - len(planas[0][tratamiento.end() :].split())
+        partes[0] = " ".join(partes[0].split()[quitar:])
+        planas[0] = _plano(partes[0])
+    cabeza, resto, resto_plano = planas[0], partes[1:], planas[1:]
+    titulos = [p for p in resto_plano if es_un_titulo(p)]
+    no_de_grado = next((p for p in resto if _plano(p).startswith(TITULOS_QUE_NO_SON_DE_GRADO)), None)
+    examen = tipo if tipo and not tipo.startswith(TITULOS_QUE_NO_SON_DE_GRADO) else None
+    # Lo que el papel dio por un grado -- «ACTA DE GRADO - fecha», un título
+    # como «FARMACEUTICO» al frente -- en un libro de exámenes no se rebautiza
+    # examen: no se sabe qué es, y va por el libro (nunca inventar).
+    dice_grado = cabeza.startswith(("ACTA DE GRADO", _CEREMONIA)) or es_un_titulo(cabeza)
+    alumnos = [p for p, plano in zip(resto, resto_plano, strict=True) if _es_alumno(plano, conocidas) and not es_un_titulo(plano)]
+    candidatos: list[str] = []
+    if _es_alumno(cabeza, conocidas) and not cabeza.startswith(COLECTIVA):
+        candidatos.append(" - ".join([partes[0], *(resto if titulos else [*([tipo] if tipo else []), *resto])]))
+    if examen and alumnos and not no_de_grado and (not dice_grado or cabeza.startswith(COLECTIVA)):
+        # El examen de varios con su primer alumno, como el bloque estándar (2026-12-03).
+        candidatos.append(f"{examen} {VARIOS_ESTUDIANTES} - {alumnos[0]}")
+    lo_que_identifica = [p for p in resto_plano if _FECHA_O_CEDULA.match(p) or p.startswith(("FOLIO ", SIN_DILIGENCIAR))]
+    # Las páginas sólo cuando el papel no da nada más: «POSESION DEL CARGO DE
+    # PROFESOR - 22-09-1936 - PAGINAS 15-15» no es un nombre lógico (el
+    # operador, 2026-12-07: «todo debería estar anclado al papel»).
+    de_relleno = lo_que_identifica or [_plano(d) for d in del_papel if d] or _paginas(paginas)
+    if propio := no_de_grado or (tipo if not (examen and dice_grado) else None):
+        candidatos.append(" - ".join([propio, *de_relleno]))
+    if libro:
+        libro_raiz = re.sub(r"\.pdf$", "", re.split(r"[\\/]", libro)[-1], flags=re.IGNORECASE).strip()
+        candidatos.append(" - ".join([libro_raiz.upper(), *de_relleno]))
+    for candidato in candidatos:
+        if fuera_del_estandar(candidato, tipo=tipo, conocidas=conocidas) is None:
+            return candidato
+    return candidatos[-1] if candidatos else nombre
+
+
 def faltas_del_nombre(
     nombre: str,
     *,
@@ -193,13 +400,15 @@ def faltas_del_nombre(
     del_libro: Collection[str] = (),
     conocidas: Collection[str] = (),
     anios: tuple[int, int] | None = None,
+    tipo: str | None = None,
 ) -> list[FaltaAlEstandar]:
     """Lo que el nombre de un PDF no cumple del estándar; vacío si cumple.
 
     ``de_grado`` dice que el PDF es un acta de grado o de examen de un libro de
     actas, que lleva su alumno y su título. ``del_libro`` son los títulos que
     confieren las demás actas del libro (``titulos_del_libro``). ``anios``, los
-    que dice cubrir el nombre del libro (``rango_de_anios_del_nombre``).
+    que dice cubrir el nombre del libro (``rango_de_anios_del_nombre``);
+    ``tipo``, el de todos sus papeles (``tipo_del_libro``).
     """
     partes = _partes(nombre)
     if not partes:
@@ -208,7 +417,7 @@ def faltas_del_nombre(
     cabeza = partes[0]
     if _prohibida(cabeza, nombre):
         faltas.append(FaltaAlEstandar(PROHIBIDO, f"«{cabeza}» no es un nombre: nunca va al frente"))
-    elif es_nombre_simple(nombre):
+    elif es_nombre_simple(nombre) and not _propio_con_lo_del_papel(partes):
         faltas.append(FaltaAlEstandar(GENERICO, "nada en el nombre distingue a este PDF de otro"))
     if anios is not None:
         # La fecha que no cabe en los años del libro es una mala lectura: «13-05-1904»
@@ -225,6 +434,8 @@ def faltas_del_nombre(
                 )
     if not de_grado:
         return faltas
+    if motivo := fuera_del_estandar(nombre, tipo=tipo, conocidas=conocidas):
+        faltas.append(FaltaAlEstandar(FUERA_DEL_ESTANDAR, motivo))
     titulos = [parte for parte in partes if es_un_titulo(parte)]
     for titulo in titulos:
         if titulo_canonico(titulo, del_libro):
@@ -257,6 +468,9 @@ def faltas_del_nombre(
     if _es_alumno(cabeza, conocidas):
         if not titulos:
             faltas.append(FaltaAlEstandar(SIN_TITULO, "el alumno sin el título que confiere el acta"))
+        return faltas
+    if SIN_DILIGENCIAR in partes:
+        # La diligencia que el papel dejó en blanco no es de nadie: no le falta persona.
         return faltas
     if not any(f.regla in SIN_IDENTIFICADOR for f in faltas):
         # Ni alumno ni nada prohibido: el identificador del acta, válido pero sin alumno.
@@ -302,6 +516,7 @@ def cumplimiento_del_libro(
     conocidas: Collection[str] = (),
     titulos: Sequence[str | None] = (),
     anios: tuple[int, int] | None = None,
+    tipo: str | None = None,
 ) -> CumplimientoDelLibro:
     """El estándar medido sobre los nombres de los PDF de un libro, en su orden."""
     del_libro = titulos_del_libro(titulos)
@@ -310,7 +525,9 @@ def cumplimiento_del_libro(
     faltas: dict[str, tuple[str, ...]] = {}
     cumplen = 0
     for orden, (nombre, es_de_grado) in enumerate(zip(nombres, de_grado, strict=True)):
-        suyas = faltas_del_nombre(nombre, de_grado=es_de_grado, del_libro=del_libro, conocidas=conocidas, anios=anios)
+        suyas = faltas_del_nombre(
+            nombre, de_grado=es_de_grado, del_libro=del_libro, conocidas=conocidas, anios=anios, tipo=tipo
+        )
         if orden in repetido:
             suyas.append(FaltaAlEstandar(REPETIDO, "otro PDF del libro se llama igual"))
         if not suyas:

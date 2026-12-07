@@ -281,3 +281,53 @@ class TestNingunNombreRepetidoEnLaEntrega:
         usados = {"RESOLUCION 005-1925"}
         assert _sin_repetir("RESOLUCION 005-1925", [74, 75], usados) == "RESOLUCION 005-1925 - PAGINAS 74-75"
         assert _sin_repetir("RESOLUCION 006-1925", [76], usados) == "RESOLUCION 006-1925"
+
+
+class TestAncladoAlPapelYLogico:
+    """El operador, 2026-12-07, con la carpeta 13 de Medicina: «todo debería estar anclado al papel y ser lógico».
+
+    «15_DILIGENCIA DE POSESION NO. 5 - PAGINAS 25-25» y «13_POSESION DEL CARGO
+    DE PROFESOR - 22-09-1936 - PAGINAS 15-15» no son nombres: las páginas sólo
+    entran cuando el papel no da nada más. Nombres inventados.
+    """
+
+    LIBRO = "UPD1 POSESIONES DE CARGOS 1921-1936.pdf"
+
+    def test_la_formula_del_juramento_no_es_una_persona(self) -> None:
+        for nombre in ("BLANCO Y DECLARO", "CABALLERO CUMPLIR BIEN", "ROJO Y LE DIO"):
+            assert ALUMNO_NO_CREIBLE in _reglas(f"ACTA DE GRADO COLECTIVA - {nombre} - {TITULO}"), nombre
+
+    def test_al_reescribir_va_la_fecha_del_papel_y_no_las_paginas(self) -> None:
+        asegurada = asegurar_la_entrega(
+            ["BLANCO Y DECLARO - POSESION DEL CARGO DE PRACTICANTE", "ACTA DE GRADO - 18-08-1932"],
+            paginas=[(5, 5), (11, 11)],
+            de_grado=[True, True],
+            documento=self.LIBRO,
+            del_papel=[["15-03-1921"], []],
+        )
+        assert asegurada.nombres == (
+            "POSESION DEL CARGO DE PRACTICANTE - 15-03-1921",
+            "DILIGENCIA DE POSESION - 18-08-1932",
+        )
+
+    def test_la_posesion_sin_persona_con_su_fecha_no_lleva_paginas(self) -> None:
+        asegurada = asegurar_la_entrega(
+            ["POSESION DEL CARGO DE PROFESOR DEL CURSO DE HISTOLOGIA - 22-09-1936"],
+            paginas=[(15, 15)],
+            de_grado=[True],
+            documento=self.LIBRO,
+        )
+        assert asegurada.nombres == ("POSESION DEL CARGO DE PROFESOR DEL CURSO DE HISTOLOGIA - 22-09-1936",)
+
+    def test_la_diligencia_sin_diligenciar_cumple(self) -> None:
+        nombre = "DILIGENCIA DE POSESION NO. 5 - MIEMBRO DEL JURADO PARA LOS EXAMENES DE ADMISION - SIN DILIGENCIAR"
+        assert faltas_del_nombre(nombre, de_grado=True, tipo="DILIGENCIA DE POSESION") == []
+
+    def test_el_titulo_con_la_frase_pegada_se_limpia(self) -> None:
+        asegurada = asegurar_la_entrega(
+            ["PEDRO PEREZ ROA - DOCTOR EN MEDICINA Y CIRUGIA, PRESENTARON LOS", f"ANA DIAZ LUNA - {TITULO}", f"LUIS GIL MORA - {TITULO}"],
+            paginas=[(1, 1), (2, 2), (3, 3)],
+            de_grado=[True, True, True],
+            titulos=[TITULO, TITULO, TITULO],
+        )
+        assert asegurada.nombres[0] == f"PEDRO PEREZ ROA - {TITULO}"

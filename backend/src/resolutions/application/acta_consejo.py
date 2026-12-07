@@ -84,6 +84,7 @@ from ..domain.acta_grado import (
     HOLGURA_DEL_ORDEN_DEL_LIBRO,
     ROTULO_DE_CALIFICACIONES,
     ROTULO_DE_CEREMONIA,
+    TITULOS_QUE_NO_SON_DE_GRADO,
     ActaDelLibro,
     GraduadoDelActa,
     acta_anulada,
@@ -5554,6 +5555,11 @@ def _las_de_varios_alumnos(lecturas: list[_Lectura]) -> None:
     for lectura in lecturas:
         if lectura.acta.rotulo != ROTULO_DE_GRADO or lectura.tramo.ceremonia or lectura.colectiva:
             continue
+        if str(lectura.acta.titulo or "").startswith(TITULOS_QUE_NO_SON_DE_GRADO):
+            # La diligencia de posesión y el Jurado de Tesis son de una persona:
+            # «Miembro del Jurado para los exámenes de admisión» no la hace de
+            # varios alumnos (UPD3859678 hoja 25, 2026-12-07).
+            continue
         # Lo que leyó la IA antes que la capa del escáner, y la capa limpia antes
         # que la sucia: de la capa sucia los nombres salen partidos -- «CARRILLO
         # CFFL BALLERO GONZA LO» -- y el primero nombra el PDF (UPD3859700 págs.
@@ -6343,6 +6349,7 @@ def _con_el_estandar(
         conocidas=conocidas,
         documento=documento,
         anios=anios,
+        del_papel=[_lo_del_papel(primera_de.get(sesion.orden)) for sesion in sesiones],
     )
     nuevas = [
         replace(sesion, nombre=nombre) if nombre != sesion.nombre else sesion
@@ -6351,10 +6358,10 @@ def _con_el_estandar(
     motivos_de: dict[int, list[str]] = {}
     for sesion, antes, es_de_grado in zip(nuevas, sesiones, de_grado, strict=True):
         motivos = motivos_del_nombre(
-            sesion.nombre, de_grado=es_de_grado, titulos=titulos, conocidas=conocidas, anios=anios
+            sesion.nombre, de_grado=es_de_grado, titulos=titulos, conocidas=conocidas, anios=anios, documento=documento
         )
         if sesion.nombre != antes.nombre:
-            motivos.insert(0, f"el nombre «{antes.nombre}» no identificaba al PDF: se escribe «{sesion.nombre}»")
+            motivos.insert(0, f"el nombre «{antes.nombre}» no cumplía el estándar: se escribe «{sesion.nombre}»")
         if motivos:
             motivos_de[sesion.orden] = motivos
     con_nota = [
@@ -6366,6 +6373,15 @@ def _con_el_estandar(
         for fila in filas
     ]
     return nuevas, con_nota, asegurada.as_dict()
+
+
+def _lo_del_papel(fila: FilaDeActa | None) -> list[str]:
+    """Lo que la fila leyó en su papel y distingue a su PDF: la fecha y el folio de la esquina."""
+    if fila is None:
+        return []
+    fecha = fila.fecha if fila.fecha and fila.fecha != NO_APLICA else None
+    folio = fila.folio_inicial if isinstance(fila.folio_inicial, int) and fila.folio_inicial > 0 else None
+    return [*([fecha] if fecha else []), *([f"FOLIO {folio}"] if folio and not fecha else [])]
 
 
 def _con_el_titulo_del_libro(

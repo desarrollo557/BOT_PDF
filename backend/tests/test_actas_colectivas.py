@@ -498,8 +498,11 @@ class TestElInventario:
         assert fila_del_fuid({**base, "nombre": "PEREZ GOMEZ ANA LUCIA"}).asunto == (
             "PEREZ GOMEZ ANA LUCIA - ENFERMERA - ACTA DE GRADO COLECTIVA"
         )
-        # Sin nombre ni cédula, el número del acta, su fecha y sus páginas: el número es de toda la promoción.
-        assert fila_del_fuid({**base, "nombre": ""}).asunto == "ACTA NO. 05410249 A 05410253 - ENFERMERA - 29-10-2010 - PAGINAS 40-41"
+        # Sin nombre ni cédula, el número del acta y su fecha; sus páginas sólo si
+        # el papel no dice cuándo (el operador, 2026-12-07: «anclado al papel»).
+        assert fila_del_fuid({**base, "nombre": ""}).asunto == "ACTA NO. 05410249 A 05410253 - ENFERMERA - 29-10-2010"
+        sin_fecha = fila_del_fuid({**base, "nombre": "", "fecha": "N/A"}).asunto
+        assert sin_fecha == "ACTA NO. 05410249 A 05410253 - ENFERMERA - PAGINAS 40-41"
         con_cedula = fila_del_fuid({**base, "nombre": "", "cedula": "45761728"}).asunto
         assert con_cedula == "ACTA NO. 05410249 A 05410253 - ENFERMERA - 45761728 - 29-10-2010"
         assert _rango_de_la_colectiva("ACTA DE GRADO No. 03") == "03"
