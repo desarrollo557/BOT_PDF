@@ -13,6 +13,8 @@ Tesseract y la capa del escáner dieron en esas hojas; ninguno es de una persona
 
 from __future__ import annotations
 
+import pytest
+
 from resolutions.adapters.ocr_cascada import OcrEnCascada
 from resolutions.application.ports import OcrResult
 from resolutions.domain.lectura_de_manuscritos import (
@@ -381,3 +383,156 @@ class TestElPlazoDeLasConsultas:
         with caplog.at_level(logging.INFO, logger=mistral_resumen.__name__):
             lector.resumir("hoja")
         assert "mistral-paleografo contestó en" in caplog.text
+
+
+class ChatQueCalla:
+    """Un chat que acepta la consulta y no devuelve nada: el plazo de silencio, como el 9-dic."""
+
+    def __init__(self, respuestas=()) -> None:
+        self.respuestas, self.pedidos = list(respuestas), 0
+
+    def resumir(self, texto: str, imagen: bytes | None = None) -> str:
+        from resolutions.application.ports import ResumenNoDisponible
+
+        self.pedidos += 1
+        siguiente = self.respuestas.pop(0) if self.respuestas else None
+        if siguiente is None:
+            try:
+                raise TimeoutError("timed out")
+            except TimeoutError as error:
+                raise ResumenNoDisponible("Mistral no respondió (TimeoutError) tras 1 intento") from error
+        if isinstance(siguiente, BaseException):
+            raise siguiente
+        return siguiente
+
+
+class TestElDisyuntor:
+    """Con Mistral callado no se espera en vano: se deja de preguntarle un rato (2026-12-09).
+
+    El 9-dic, con un libro solo, 8 de 9 consultas del paleógrafo y del
+    conciliador agotaron el plazo, se repitieron, lo volvieron a agotar y la
+    hoja salió con la lectura del OCR que ya tenía: 0,05 hojas por segundo.
+    """
+
+    HOJA = _imagen(1200, 1700)
+
+    @staticmethod
+    def _disyuntor(**kw):
+        from resolutions.adapters.lector_de_manuscritos import Disyuntor
+
+        reloj = [1000.0]
+        return Disyuntor(reloj=lambda: reloj[0], **kw), reloj
+
+    def test_se_abre_cuando_la_mayoria_de_las_ultimas_callo(self):
+        disyuntor, _ = self._disyuntor(ventana=8, calladas_para_abrir=6, pausa=180)
+        for contesto in (True, True, False, False, False, False, False):
+            disyuntor.anotar(contesto)
+            assert disyuntor.deja_pasar(), "con menos de 8 consultas no se juzga"
+        disyuntor.anotar(False)
+        assert not disyuntor.deja_pasar()
+
+    def test_la_mitad_que_contesta_no_lo_abre(self):
+        """Con cinco libros, la mitad callaba y la otra mitad traía su lectura: eso vale la pena."""
+        disyuntor, _ = self._disyuntor(ventana=8, calladas_para_abrir=6)
+        for contesto in (True, False) * 8:
+            disyuntor.anotar(contesto)
+        assert disyuntor.deja_pasar()
+
+    def test_pasada_la_pausa_vuelve_a_probar_desde_cero(self, caplog):
+        disyuntor, reloj = self._disyuntor(ventana=4, calladas_para_abrir=3, pausa=180)
+        for _ in range(4):
+            disyuntor.anotar(False)
+        assert not disyuntor.deja_pasar() and not disyuntor.deja_pasar()
+        reloj[0] += 181
+        with caplog.at_level("WARNING", logger="resolutions.adapters.lector_de_manuscritos"):
+            assert disyuntor.deja_pasar()
+        assert "2 consultas no se hicieron" in caplog.text
+        disyuntor.anotar(False)
+        assert disyuntor.deja_pasar(), "lo de antes de la pausa no cuenta"
+
+    def test_con_el_disyuntor_abierto_la_hoja_sale_con_el_ocr_sin_preguntar(self):
+        from resolutions.adapters.lector_de_manuscritos import LectorDeManuscritos
+
+        disyuntor, _ = self._disyuntor(ventana=2, calladas_para_abrir=2)
+        disyuntor.anotar(False)
+        disyuntor.anotar(False)
+        paleografo, conciliador = ChatFalso("otra lectura"), ChatFalso("conciliada")
+        lector = LectorDeManuscritos(MotorFalso("lo del OCR"), paleografo, conciliador, disyuntor=disyuntor)
+        assert lector.read(self.HOJA).text == "lo del OCR"
+        assert paleografo.pedidos == [] and conciliador.pedidos == []
+
+    def test_lo_que_calla_se_repite_si_las_demas_contestan(self):
+        from resolutions.adapters.lector_de_manuscritos import LectorDeManuscritos
+
+        disyuntor, _ = self._disyuntor()
+        for _ in range(6):
+            disyuntor.anotar(True)
+        paleografo = ChatQueCalla([None, "Acta Nº 1 En Cartagena a los 21 días"])
+        lector = LectorDeManuscritos(MotorFalso("Acta Nº 1. En Cartagena, a los 21 días"), paleografo, ChatFalso(), disyuntor=disyuntor)
+        lector.read(self.HOJA)
+        assert paleografo.pedidos == 2
+
+    def test_lo_que_calla_no_se_repite_si_las_demas_tambien_callan(self, caplog):
+        from resolutions.adapters.lector_de_manuscritos import LectorDeManuscritos
+
+        disyuntor, _ = self._disyuntor()
+        for _ in range(4):
+            disyuntor.anotar(False)
+        paleografo = ChatQueCalla([None, "no debería pedirse"])
+        lector = LectorDeManuscritos(MotorFalso("lo del OCR"), paleografo, ChatFalso(), disyuntor=disyuntor)
+        with caplog.at_level("WARNING", logger="resolutions.adapters.lector_de_manuscritos"):
+            assert lector.read(self.HOJA).text == "lo del OCR"
+        assert paleografo.pedidos == 1
+        assert "se queda la lectura que había" in caplog.text
+
+    def test_un_fallo_que_no_es_silencio_no_cuenta(self):
+        """Una respuesta cortada por el tope de tokens sí contestó: no dice nada de la saturación."""
+        from resolutions.adapters.lector_de_manuscritos import LectorDeManuscritos
+        from resolutions.application.ports import ResumenNoDisponible
+
+        disyuntor, _ = self._disyuntor(ventana=2, calladas_para_abrir=1)
+        paleografo = ChatQueCalla([ResumenNoDisponible("la respuesta de Mistral se cortó por el tope de tokens")])
+        lector = LectorDeManuscritos(MotorFalso("lo del OCR"), paleografo, ChatFalso(), disyuntor=disyuntor)
+        assert lector.read(self.HOJA).text == "lo del OCR"
+        assert paleografo.pedidos == 1 and disyuntor.deja_pasar()
+
+    @pytest.mark.parametrize("codigo, callo", [(429, True), (503, True), (524, True), (400, False), (401, False)])
+    def test_que_cuenta_como_silencio(self, codigo, callo):
+        import urllib.error
+
+        from resolutions.adapters.lector_de_manuscritos import callo as es_silencio
+        from resolutions.application.ports import ResumenNoDisponible
+
+        try:
+            raise urllib.error.HTTPError("u", codigo, "x", {}, None)
+        except urllib.error.HTTPError as http:
+            try:
+                raise ResumenNoDisponible("no") from http
+            except ResumenNoDisponible as error:
+                assert es_silencio(error) is callo
+        assert es_silencio(ConnectionResetError()) and es_silencio(urllib.error.URLError("timed out"))
+
+    def test_detener_no_se_traga_como_un_fallo(self):
+        """El operador pulsa «Detener»: la hoja no sigue al conciliador ni a la siguiente consulta."""
+        from resolutions.adapters.lector_de_manuscritos import LectorDeManuscritos
+        from resolutions.application.control import Cancelled
+
+        paleografo = ChatQueCalla([Cancelled("detenido")])
+        conciliador = ChatFalso("conciliada")
+        lector = LectorDeManuscritos(MotorFalso("lo del OCR"), paleografo, conciliador, disyuntor=self._disyuntor()[0])
+        with pytest.raises(Cancelled):
+            lector.read(self.HOJA)
+        assert conciliador.pedidos == []
+
+    def test_el_taller_comparte_el_disyuntor_y_apaga_la_repeticion_del_chat(self):
+        from types import SimpleNamespace
+
+        from resolutions.adapters.lector_de_manuscritos import DISYUNTOR_DEL_CHAT
+        from resolutions.api.worker.taller import Taller
+
+        taller = SimpleNamespace(consumo=None, turnos_de_ia=None, control=SimpleNamespace(check=lambda: None))
+        uno = Taller.lector_de_manuscritos(taller, object(), "llave")
+        otro = Taller.lector_de_manuscritos(taller, object(), "llave")
+        assert uno._disyuntor is otro._disyuntor is DISYUNTOR_DEL_CHAT
+        assert uno._paleografo._config.repetir_tras_enviar is False
+        assert uno._conciliador._config.repetir_tras_enviar is False

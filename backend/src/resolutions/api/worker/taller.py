@@ -153,6 +153,7 @@ class Taller:
         o una esquina siguen con el OCR sólo.
         """
         from ...adapters.lector_de_manuscritos import (
+            DISYUNTOR_DEL_CHAT,
             ENCABEZADO_DEL_CONCILIADOR,
             ENCABEZADO_DEL_PALEOGRAFO,
             INSTRUCCIONES_DEL_CONCILIADOR,
@@ -173,6 +174,9 @@ class Taller:
                     # lo que tarda la hoja entera (2026-12-09).
                     timeout_seconds=PLAZO_DE_UNA_CONSULTA,
                     streaming=True,
+                    # La repetición de lo que calló la decide el lector, con
+                    # el disyuntor: sólo si Mistral viene contestando (2026-12-09).
+                    repetir_tras_enviar=False,
                 ),
                 consumo=self.consumo,
                 turnos=self.turnos_de_ia,
@@ -186,6 +190,7 @@ class Taller:
             ocr,
             paleografo=chat(INSTRUCCIONES_DEL_PALEOGRAFO, ENCABEZADO_DEL_PALEOGRAFO, "mistral-paleografo"),
             conciliador=chat(INSTRUCCIONES_DEL_CONCILIADOR, ENCABEZADO_DEL_CONCILIADOR, "mistral-conciliador"),
+            disyuntor=DISYUNTOR_DEL_CHAT,
         )
 
     def vision(self):

@@ -43,17 +43,36 @@ manuscrita tardaba de 9 a 33 s. El OCR y el paleógrafo no dependen uno del otro
 y se piden **a la vez**; sólo el conciliador espera a los dos. Un lote de hojas
 (``read_many``) se lee de ``HOJAS_A_LA_VEZ`` en ``HOJAS_A_LA_VEZ``. El tope común
 de la IA (``turnos_de_ia``) sigue marcando el paso de todo el equipo.
+
+**Cuando Mistral se satura** (2026-12-09). Ese día el paleógrafo y el
+conciliador aceptaban la consulta y callaban: en un libro solo, de las 9
+consultas de dos minutos 8 agotaron el plazo de silencio, se repitieron, lo
+volvieron a agotar y la hoja se quedó con la lectura del OCR que ya tenía a
+los 5 s: unos 2,5 minutos por hoja para nada, 0,05 hojas por segundo, el
+libro de 321 hojas en casi dos horas. El ``Disyuntor`` mira cómo vienen
+contestando las últimas consultas de los dos chats: si la mayoría calló,
+deja de preguntarles un rato y la hoja sale con la lectura del OCR -- la
+misma con la que habría salido tras las esperas --; pasado el rato vuelve a
+probar. Y la consulta que calla sólo se repite si las demás vienen
+contestando: el 4-dic el reintento contestaba siempre; el 9, casi nunca.
 """
 
 from __future__ import annotations
 
 import difflib
+import http.client
 import io
 import logging
 import re
+import threading
+import time
 import unicodedata
+import urllib.error
+from collections import deque
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
+from ..application.control import Cancelled
 from ..application.ports import OcrResult
 from ..domain.consenso_de_lectores import FAMILIA_OCR, FAMILIA_VISION, Lectura
 
@@ -110,6 +129,105 @@ HOJAS_A_LA_VEZ = 8
 #: y el plazo cortó 33 respuestas vivas en 30 minutos. La respuesta entera
 #: tiene su propio tope (``MistralResumenConfig.tope_seconds``, 300 s).
 PLAZO_DE_UNA_CONSULTA = 75
+#: El disyuntor (2026-12-09): de las últimas ``VENTANA_DEL_DISYUNTOR``
+#: consultas del paleógrafo y del conciliador, si ``CALLADAS_PARA_ABRIR``
+#: no contestaron se deja de preguntarles ``PAUSA_DEL_DISYUNTOR`` segundos. El
+#: 9-dic, con el libro solo, calló 8 de 9; con cinco libros a la vez, minutos
+#: antes, la mitad -- y la otra mitad traía su lectura --: 6 de 8 abre con lo
+#: primero y no con lo segundo.
+VENTANA_DEL_DISYUNTOR = 8
+CALLADAS_PARA_ABRIR = 6
+PAUSA_DEL_DISYUNTOR = 180.0
+
+#: Lo que dice que Mistral recibió la consulta y no devolvió nada: el plazo de
+#: silencio, la conexión cortada, un 429 o un 5xx agotados. Una respuesta que
+#: se cortó por el tope de tokens, o una que no es JSON, sí contestó.
+_CALLADA = (TimeoutError, ConnectionError, http.client.HTTPException)
+
+
+def callo(error: BaseException) -> bool:
+    """Si la consulta falló porque Mistral no contestó, mirando también lo que la causó."""
+    visto: BaseException | None = error
+    while visto is not None:
+        if isinstance(visto, urllib.error.HTTPError):
+            return visto.code == 429 or visto.code >= 500
+        if isinstance(visto, (*_CALLADA, urllib.error.URLError)):
+            return True
+        visto = visto.__cause__
+    return False
+
+
+class Disyuntor:
+    """Deja de preguntarle al chat mientras la mayoría de sus consultas se quedan sin respuesta.
+
+    Lo comparten todas las hojas y todos los trabajos de un mismo proceso
+    (``DISYUNTOR_DEL_CHAT``): cada proceso del ``ProcessPoolExecutor`` del
+    servicio juzga con lo que él vio. Seguro entre hilos; nunca espera nada
+    bajo su cerrojo.
+    """
+
+    def __init__(
+        self,
+        ventana: int = VENTANA_DEL_DISYUNTOR,
+        calladas_para_abrir: int = CALLADAS_PARA_ABRIR,
+        pausa: float = PAUSA_DEL_DISYUNTOR,
+        reloj: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._ventana = ventana
+        self._calladas_para_abrir = calladas_para_abrir
+        self._pausa = pausa
+        self._reloj = reloj
+        self._ultimas: deque[bool] = deque(maxlen=ventana)
+        self._abierto_hasta: float | None = None
+        self._saltadas = 0
+        self._cerrojo = threading.Lock()
+
+    def deja_pasar(self) -> bool:
+        """Si se le puede preguntar al chat ahora; en la pausa, no, y se cuenta."""
+        with self._cerrojo:
+            if self._abierto_hasta is None:
+                return True
+            if self._reloj() < self._abierto_hasta:
+                self._saltadas += 1
+                return False
+            logger.warning(
+                "el chat de manuscritos vuelve a preguntarse tras %.0f s de pausa; "
+                "en la pausa %d consultas no se hicieron y sus hojas quedaron con la lectura del OCR",
+                self._pausa,
+                self._saltadas,
+            )
+            self._abierto_hasta = None
+            self._saltadas = 0
+            # Lo que contestaron las consultas que ya iban en el aire es de antes.
+            self._ultimas.clear()
+            return True
+
+    def anotar(self, contesto: bool) -> None:
+        """Lo que pasó con una consulta: si contestó o si calló."""
+        with self._cerrojo:
+            if self._abierto_hasta is not None:
+                return
+            self._ultimas.append(contesto)
+            calladas = self._ultimas.count(False)
+            if len(self._ultimas) == self._ventana and calladas >= self._calladas_para_abrir:
+                self._abierto_hasta = self._reloj() + self._pausa
+                self._ultimas.clear()
+                logger.warning(
+                    "Mistral no contestó %d de las últimas %d consultas del chat de manuscritos: "
+                    "se deja de preguntarle %.0f s y las hojas salen con la lectura del OCR",
+                    calladas,
+                    self._ventana,
+                    self._pausa,
+                )
+
+    def contestando(self) -> bool:
+        """Si vale la pena repetir una consulta que calló: menos de la mitad de las últimas calló."""
+        with self._cerrojo:
+            return self._abierto_hasta is None and self._ultimas.count(False) * 2 < self._ventana
+
+
+#: El del proceso: lo comparten todos sus lectores de manuscritos (``taller``).
+DISYUNTOR_DEL_CHAT = Disyuntor()
 
 
 def _palabras(texto: str) -> list[str]:
@@ -176,10 +294,12 @@ class LectorDeManuscritos:
     del OCR, si no la visual. Nunca se pierde lo que ya se leyó.
     """
 
-    def __init__(self, ocr, paleografo, conciliador) -> None:
+    def __init__(self, ocr, paleografo, conciliador, disyuntor: Disyuntor | None = None) -> None:
         self._ocr = ocr
         self._paleografo = paleografo
         self._conciliador = conciliador
+        #: Uno propio si no se da: el del servicio lo pasa ``taller``.
+        self._disyuntor = disyuntor or Disyuntor()
 
     @property
     def consumo(self):
@@ -233,12 +353,31 @@ class LectorDeManuscritos:
         with ThreadPoolExecutor(max_workers=HOJAS_A_LA_VEZ, thread_name_prefix="hojas-manuscritas") as pool:
             return [lectura.text for lectura in pool.map(self.read, imagenes)]
 
-    @staticmethod
-    def _preguntar(quien, texto: str, imagen: bytes, nombre: str) -> str:
-        try:
-            respuesta = quien.resumir(texto, imagen)
-        except Exception as error:  # noqa: BLE001 - la consulta que falla deja la lectura que había
-            logger.warning("%s no contestó (%s); se queda la lectura que había", nombre, error)
-            return ""
-        respuesta = (respuesta or "").strip()
-        return "" if respuesta.startswith("[FALLO") else respuesta
+    def _preguntar(self, quien, texto: str, imagen: bytes, nombre: str) -> str:
+        """Lo que contesta el chat, o "" para que quede la lectura que había.
+
+        Con el disyuntor abierto no se pregunta. La consulta que calla se repite
+        una vez sólo si las demás vienen contestando. «Detener» no es un fallo
+        de la consulta: sube, y la hoja no sigue pagando (2026-12-09).
+        """
+        for intento in (1, 2):
+            if not self._disyuntor.deja_pasar():
+                return ""
+            try:
+                respuesta = quien.resumir(texto, imagen)
+            except Cancelled:
+                raise
+            except Exception as error:  # noqa: BLE001 - la consulta que falla deja la lectura que había
+                if not callo(error):
+                    logger.warning("%s no contestó (%s); se queda la lectura que había", nombre, error)
+                    return ""
+                self._disyuntor.anotar(False)
+                if intento == 1 and self._disyuntor.contestando():
+                    logger.warning("%s no contestó (%s); se repite una vez", nombre, error)
+                    continue
+                logger.warning("%s no contestó (%s); se queda la lectura que había", nombre, error)
+                return ""
+            self._disyuntor.anotar(True)
+            respuesta = (respuesta or "").strip()
+            return "" if respuesta.startswith("[FALLO") else respuesta
+        return ""

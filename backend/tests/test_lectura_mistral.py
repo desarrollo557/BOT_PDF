@@ -1104,3 +1104,35 @@ class TestElChatEnStreaming:
         for chat in (lector._paleografo, lector._conciliador):
             assert chat._config.streaming is True
             assert chat._config.timeout_seconds == PLAZO_DE_UNA_CONSULTA
+
+
+class TestLaRepeticionTrasEnviarSeApaga:
+    """El lector de manuscritos decide él si repetir lo que calló, con su disyuntor (2026-12-09)."""
+
+    def test_sin_repeticion_un_silencio_es_un_solo_pedido(self, monkeypatch):
+        from resolutions.adapters.mistral_resumen import (
+            MistralResumenConfig,
+            MistralResumidor,
+        )
+
+        pedidas = TestElChatRepiteLoQueSeCortoPorLaRed._contestando(
+            monkeypatch, TimeoutError("timed out"), _RespuestaDelChat.con("Listo.")
+        )
+        chat = MistralResumidor("llave", config=MistralResumenConfig(repetir_tras_enviar=False), esperar=lambda _: None)
+        with pytest.raises(ResumenNoDisponible) as error:
+            chat.resumir("t")
+        assert len(pedidas) == 1
+        assert isinstance(error.value.__cause__, TimeoutError), "el lector necesita saber que fue silencio"
+
+    def test_lo_que_no_se_mando_se_sigue_repitiendo(self, monkeypatch):
+        """Un corte sin enviar es gratis: se repite igual."""
+        from resolutions.adapters.mistral_resumen import (
+            MistralResumenConfig,
+            MistralResumidor,
+        )
+
+        pedidas = TestElChatRepiteLoQueSeCortoPorLaRed._contestando(
+            monkeypatch, urllib.error.URLError(TimeoutError("timed out")), _RespuestaDelChat.con("Listo.")
+        )
+        chat = MistralResumidor("llave", config=MistralResumenConfig(repetir_tras_enviar=False), esperar=lambda _: None)
+        assert chat.resumir("t") == "Listo." and len(pedidas) == 2

@@ -111,6 +111,10 @@ class MistralResumenConfig:
     #: Con streaming, lo más que se espera una respuesta entera aunque no deje
     #: de llegar: una que escribe para siempre también está colgada.
     tope_seconds: float = 300.0
+    #: Si un corte con la petición ya enviada se repite una vez aquí. El
+    #: lector de manuscritos lo apaga y decide él si repetir, según cómo esté
+    #: contestando Mistral (``lector_de_manuscritos.Disyuntor``, 2026-12-09).
+    repetir_tras_enviar: bool = True
 
 
 class MistralResumidor:
@@ -323,7 +327,7 @@ class MistralResumidor:
                 raise self._sin_respuesta(error, intento + 1) from error
             except _TRAS_ENVIAR as error:
                 # Llegó y pudo cobrarse: una vez más como mucho, y que se vea.
-                if intento < self._config.reintentos and not repetida_tras_enviar:
+                if self._config.repetir_tras_enviar and intento < self._config.reintentos and not repetida_tras_enviar:
                     repetida_tras_enviar = True
                     espera = self._espera(intento)
                     logger.warning(
