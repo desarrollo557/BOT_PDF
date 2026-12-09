@@ -45,6 +45,16 @@ from resolutions.domain.acta_consejo import (
     texto_para_resumir,
 )
 
+
+def _entregar_y_cerrar(runner, run, trabajo, origen):
+    """Entrega un PDF y cierra su constancia, como la corrida: sus filas del FUID
+    son de la corrida sólo cuando queda cerrado (la garantía de la entrega, F6)."""
+    entrega = runner._deliver(run, trabajo, origen)
+    if not entrega.fallos:
+        runner._sumar_lo_cerrado(run, origen)
+        runner._escribir_los_pendientes(run)
+    return entrega
+
 # Lo que traen de verdad las páginas del acta de ejemplo, recortado.
 PORTADA = ",/■ '■?\n■;\nNo. 22 -17 DE DICIEMBRE DE\n2012\nj."
 CITACION = (
@@ -800,10 +810,13 @@ class TestElFuidDeLaCarpeta:
         from resolutions.api.jobs import Job
 
         runner, run = corrida
+        # Sólo inventariar, declarado: con «dividir», la copia del original
+        # -- que aquí no existe -- fallaba, y el FUID salía igual (la fuga F6).
+        run.task = "inventory"
         for numero, nombre in ((22, "1N°22.pdf"), (23, "2N°23.pdf")):
             job = Job(id=f"j{numero}", filename=nombre, source=run.source / nombre, owns_source=False)
             job.report = {"inventario_actas": [{**_fila(f"ACTA ORDINARIA No. 0{numero}", nombre), "numero": f"0{numero}"}]}
-            runner._deliver(run, job, run.source / nombre)
+            _entregar_y_cerrar(runner, run, job, run.source / nombre)
 
         # Sólo inventariar: el FUID en su carpeta espejo, sin ningún PDF ni otro Excel.
         assert sorted(p.relative_to(run.destination).as_posix() for p in run.destination.rglob("*.*") if ".bot-" not in p.as_posix()) == [

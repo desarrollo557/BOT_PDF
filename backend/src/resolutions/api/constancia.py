@@ -74,6 +74,10 @@ VERSION = 1
 class EstadoDeEntrega(StrEnum):
     ENTREGANDO = "entregando"
     COMPLETA = "completa"
+    #: Entregado lo que salió, pero el libro no se pudo dividir (la garantía de
+    #: la entrega lo retiene): no cuenta como entregado y la corrida siguiente
+    #: lo vuelve a intentar. Su original se queda donde está.
+    RETENIDA = "retenida"
 
 
 class Vigencia(StrEnum):
@@ -387,6 +391,27 @@ def _peso(tamano: int) -> str:
     return f"{tamano / 1024 / 1024:.1f} MB" if tamano >= 1024 * 1024 else f"{max(1, tamano // 1024)} KB"
 
 
+def _salidas_del_proceso(constancia: Constancia) -> int:
+    """Los PDF que su proceso dijo haber escrito (``proceso["salidas"]``); 0 si no lo dice."""
+    salidas = (constancia.proceso or {}).get("salidas")
+    return salidas if type(salidas) is int and salidas > 0 else 0
+
+
+def _sin_los_pdf_que_declaro(constancia: Constancia) -> bool:
+    """Si una constancia completa no lista ningún PDF y su proceso declaró que escribió alguno.
+
+    Una completa sin archivos sigue siendo válida cuando su proceso declara 0
+    salidas -- el inventario de actas sin dividir no copia ningún PDF --, y
+    también la de antes de que el proceso lo declarara.
+    """
+    if not _salidas_del_proceso(constancia):
+        return False
+    return not any(
+        isinstance(archivo, dict) and str(archivo.get("ruta") or "").lower().endswith(".pdf")
+        for archivo in constancia.archivos
+    )
+
+
 def verificar(
     constancia: Constancia | None,
     origen: Path,
@@ -409,13 +434,26 @@ def verificar(
         return Verificacion(Vigencia.SIN_CONSTANCIA, "no tiene constancia de entrega: no se había entregado")
     if not isinstance(constancia.fecha, str):
         return Verificacion(Vigencia.INCOMPLETA, "la constancia tiene una fecha inválida")
-    # Una entrega completa sin archivos es válida: el inventario de actas sin
-    # dividir no copia ningún PDF. Rehacerla volvería a pagar su lectura.
+    # Una entrega completa sin archivos es válida si su proceso no declaró
+    # PDF: el inventario de actas sin dividir no copia ninguno. Rehacerla
+    # volvería a pagar su lectura (``_sin_los_pdf_que_declaro``).
     if not isinstance(constancia.archivos, list):
         return Verificacion(Vigencia.INCOMPLETA, "la constancia tiene una lista de archivos inválida")
+    if constancia.estado == EstadoDeEntrega.RETENIDA:
+        return Verificacion(
+            Vigencia.INCOMPLETA,
+            f"el libro no se pudo dividir y quedó retenido ({_cuando(constancia.fecha)}): se vuelve a intentar",
+        )
     if constancia.estado != EstadoDeEntrega.COMPLETA:
         return Verificacion(
             Vigencia.INCOMPLETA, f"la entrega anterior se cortó a mitad ({_cuando(constancia.fecha)})"
+        )
+    if _sin_los_pdf_que_declaro(constancia):
+        # La búsqueda de las salidas falló y la constancia salió «completa» sin
+        # un solo PDF (la fuga F1 de la garantía de la entrega): no es una entrega.
+        return Verificacion(
+            Vigencia.INCOMPLETA,
+            f"la entrega anterior quedó sin sus PDF: su proceso declaró {_salidas_del_proceso(constancia)}",
         )
     try:
         tamano, modificado = huella if huella and huella != (0, 0) else huella_del_origen(origen)

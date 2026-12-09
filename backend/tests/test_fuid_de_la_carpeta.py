@@ -66,6 +66,16 @@ def _resolucion(numero: str, pagina: int) -> dict:
     }
 
 
+def _entregar_y_cerrar(runner, run, trabajo, origen):
+    """Entrega un PDF y cierra su constancia, como la corrida: sus filas del FUID
+    son de la corrida sólo cuando queda cerrado (la garantía de la entrega, F6)."""
+    entrega = runner._deliver(run, trabajo, origen)
+    if not entrega.fallos:
+        runner._sumar_lo_cerrado(run, origen)
+        runner._escribir_los_pendientes(run)
+    return entrega
+
+
 def _entregar_las_dos(runner, run, settings, *, resumen: str = "N/A"):
     from resolutions.api.jobs import Job
 
@@ -85,7 +95,7 @@ def _entregar_las_dos(runner, run, settings, *, resumen: str = "N/A"):
         "stats": {"document_type": "resolucion"},
         "filas_del_fuid": [_resolucion("00030", 1), _resolucion("00031", 3)],
     }
-    runner._deliver(run, trabajo, resoluciones)
+    _entregar_y_cerrar(runner, run, trabajo, resoluciones)
 
     libro = Job(id="act", filename=f"{CAJA}/{actas.name}", source=actas, owns_source=False)
     libro.report = {
@@ -95,7 +105,7 @@ def _entregar_las_dos(runner, run, settings, *, resumen: str = "N/A"):
              "observaciones": "", "pagina_inicial": 1, "pagina_final": 7},
         ],
     }
-    runner._deliver(run, libro, actas)
+    _entregar_y_cerrar(runner, run, libro, actas)
     runner._escribir_inventario_de_actas(run)
 
 
@@ -203,7 +213,7 @@ def test_un_pdf_que_se_rehace_no_suma_sus_filas_dos_veces(corrida):
         "stats": {"document_type": "resolucion"},
         "filas_del_fuid": [_resolucion("00030", 1), _resolucion("00031", 3)],
     }
-    runner._deliver(run, otra_vez, resoluciones)
+    _entregar_y_cerrar(runner, run, otra_vez, resoluciones)
 
     assert len(run.inventario_filas) == antes
 
@@ -219,7 +229,7 @@ def test_los_libros_de_diplomas_no_suman_filas_hechas(corrida):
     trabajo = Job(id="dip", filename=libro.name, source=libro, owns_source=False, tipo="diploma")
     trabajo.task = "both"
     trabajo.report = {"stats": {"document_type": "diploma"}, "filas_del_fuid": [_resolucion("1", 1)]}
-    runner._deliver(run, trabajo, libro)
+    _entregar_y_cerrar(runner, run, trabajo, libro)
 
     assert run.inventario_filas == []
 
@@ -276,7 +286,7 @@ def test_los_pdf_sueltos_en_la_raiz_dejan_su_fuid_junto_al_general(tmp_path):
             }
         ],
     }
-    runner._deliver(run, trabajo, examenes)
+    _entregar_y_cerrar(runner, run, trabajo, examenes)
     runner._escribir_inventario_de_actas(run)
 
     fuid = leer_fuid(run.destination / carpeta / f"{carpeta}__FUID.xlsx")

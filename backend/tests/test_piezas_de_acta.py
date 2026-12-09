@@ -30,6 +30,16 @@ from resolutions.domain.piezas_de_acta import (
     tipo_de_pagina,
 )
 
+
+def _entregar_y_cerrar(runner, run, trabajo, origen):
+    """Entrega un PDF y cierra su constancia, como la corrida: sus filas del FUID
+    son de la corrida sólo cuando queda cerrado (la garantía de la entrega, F6)."""
+    entrega = runner._deliver(run, trabajo, origen)
+    if not entrega.fallos:
+        runner._sumar_lo_cerrado(run, origen)
+        runner._escribir_los_pendientes(run)
+    return entrega
+
 MEMBRETE = (
     "FACULTAD DE ODONTOLOGÍA\nDEPARTAMENTO ACADEMICO\nDirección: Campus de Zaragocilla\n"
     "UNIVERSIDAD DE CARTAGENA\nFUNDADA EN 1827\nNIT 890 480123 -5\n"
@@ -389,7 +399,7 @@ class TestLaEntregaEnCarpeta:
             "outputs": ["libro/01_ACTA-ORDINARIA-NO-002.pdf", "libro/02_ACTA-EXTRAORDINARIA-NO-017.pdf"],
         }
 
-        runner._deliver(run, job, run.source / "libro.pdf")
+        _entregar_y_cerrar(runner, run, job, run.source / "libro.pdf")
 
         entregados = sorted(p.relative_to(run.destination).as_posix() for p in run.destination.rglob("*.*") if ".bot-" not in p.as_posix())
         # Espejo de la fuente: la carpeta elegida delante, el libro dividido
@@ -417,7 +427,7 @@ class TestLaEntregaEnCarpeta:
             ],
         }
 
-        runner._deliver(run, job, sub / "acta.pdf")
+        _entregar_y_cerrar(runner, run, job, sub / "acta.pdf")
 
         entregados = sorted(p.relative_to(run.destination).as_posix() for p in run.destination.rglob("*.*") if ".bot-" not in p.as_posix())
         assert entregados == [
@@ -448,7 +458,7 @@ class TestLaEntregaEnCarpeta:
             "nombre_del_pdf": nombre,
         }
 
-        runner._deliver(run, job, sub / "1N°22-17 DE DICIEMBRE DE 2012.pdf")
+        _entregar_y_cerrar(runner, run, job, sub / "1N°22-17 DE DICIEMBRE DE 2012.pdf")
 
         entregados = sorted(p.relative_to(run.destination).as_posix() for p in run.destination.rglob("*.*") if ".bot-" not in p.as_posix())
         assert entregados == sorted(["UPD/UPD2/UPD2__FUID.xlsx", f"UPD/UPD2/{nombre}"])
@@ -484,8 +494,8 @@ class TestLaEntregaEnCarpeta:
         primera = self._suelta(run, sub, "1N°22.pdf", nombre, b"%PDF primera", "j4")
         segunda = self._suelta(run, sub, "2N°22 copia.pdf", nombre, b"%PDF segunda", "j5")
 
-        runner._deliver(run, primera, sub / "1N°22.pdf")
-        runner._deliver(run, segunda, sub / "2N°22 copia.pdf")
+        _entregar_y_cerrar(runner, run, primera, sub / "1N°22.pdf")
+        _entregar_y_cerrar(runner, run, segunda, sub / "2N°22 copia.pdf")
 
         espejo = run.destination / "UPD" / "UPD2"
         assert (espejo / nombre).read_bytes() == b"%PDF primera"
@@ -495,7 +505,7 @@ class TestLaEntregaEnCarpeta:
         assert segunda.report["inventario_actas"][0]["resultado"] == YA_ERA_UN_ACTA
         assert any("2N°22 copia.pdf" in aviso and "1N°22.pdf" in aviso for aviso in run.avisos)
         # Volver a entregar la primera no la aparta de su nombre: es suyo.
-        runner._deliver(run, self._suelta(run, sub, "1N°22.pdf", nombre, b"%PDF primera", "j6"), sub / "1N°22.pdf")
+        _entregar_y_cerrar(runner, run, self._suelta(run, sub, "1N°22.pdf", nombre, b"%PDF primera", "j6"), sub / "1N°22.pdf")
         assert (espejo / nombre).read_bytes() == b"%PDF primera"
 
     def test_un_archivo_que_ya_estaba_y_nadie_reclama_no_se_pisa(self, corrida):
@@ -508,7 +518,7 @@ class TestLaEntregaEnCarpeta:
         espejo.mkdir(parents=True)
         (espejo / nombre).write_bytes(b"%PDF puesto a mano")
 
-        runner._deliver(run, self._suelta(run, sub, "1N°22.pdf", nombre, b"%PDF nueva", "j7"), sub / "1N°22.pdf")
+        _entregar_y_cerrar(runner, run, self._suelta(run, sub, "1N°22.pdf", nombre, b"%PDF nueva", "j7"), sub / "1N°22.pdf")
 
         assert (espejo / nombre).read_bytes() == b"%PDF puesto a mano"
         assert (espejo / "1N°22.pdf").read_bytes() == b"%PDF nueva"

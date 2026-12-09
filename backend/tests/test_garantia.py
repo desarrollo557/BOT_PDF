@@ -83,6 +83,9 @@ class TestLaToma:
     def test_sin_copia_frena(self):
         assert frena(auditar_la_toma(1000, None, (3, 1234)))
 
+    def test_sin_tamano_del_origen_no_hay_con_que_comparar(self):
+        assert not frena(auditar_la_toma(None, 1000, (3, 1234)))
+
     @pytest.mark.parametrize("huella", [(0, 0), None])
     def test_huella_vacia_anota_y_protege_el_original(self, huella):
         hallazgos = auditar_la_toma(1000, 1000, huella)
@@ -140,6 +143,17 @@ class TestElProceso:
         assert [p["tipo"] for p in problemas] == ["no_abre", "hojas"]
         # El texto para el operador no cambió.
         assert problemas[0]["texto"] == "a.pdf no se dejó abrir después de escribirlo"
+
+
+class TestSalidasDeclaradas:
+    def test_cuenta_los_pdf(self):
+        from resolutions.domain.garantia import salidas_declaradas
+
+        assert salidas_declaradas({"outputs": ["a.pdf", "CAJA/b.PDF", "00.INDICE.xlsx"]}) == 2
+        assert salidas_declaradas({"outputs": 3}) == 3
+        assert salidas_declaradas({}) == 0
+        assert salidas_declaradas(None) == 0
+        assert salidas_declaradas({"outputs": [{"file_name": "a.pdf"}]}) == 1
 
 
 class TestLaEntrega:

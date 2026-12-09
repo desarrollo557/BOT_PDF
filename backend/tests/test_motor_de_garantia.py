@@ -130,6 +130,40 @@ class TestElCamino:
         assert datos["cerrados"] == 2 and datos["ya_entregados"] == 2
         assert datos["descubiertos"] == 2 and datos["dictamen"] == "completa"
 
+    def test_anotar_no_mueve(self):
+        m = motor()
+        hasta_cerrado(m, "a.pdf")
+        m.anotar("a.pdf", Hallazgo(Etapa.ORIGINAL, Severidad.ANOTA, "sin huella"))
+        assert m.estado("a.pdf") is Estado.CERRADO
+        assert m.as_dict()["hallazgos"]["original"] == 1
+        assert MotorDeGarantia.desde_el_libro(m.libro).as_dict() == m.as_dict()
+
+    def test_carpeta_sin_leer_cuenta_una_vez(self):
+        m = motor()
+        m.carpeta_sin_leer("x", "a")
+        m.carpeta_sin_leer("x", "b")
+        assert m.as_dict()["carpetas_sin_leer"] == 1
+
+    def test_lo_entregado_por_otro_cierra_un_fallido(self):
+        m = motor()
+        m.descubierto("a.pdf", 1)
+        m.en_la_etapa("a.pdf", Etapa.TOMA, [FRENA])
+        m.ya_entregado("a.pdf", 1)
+        assert m.estado("a.pdf") is Estado.CERRADO and m.as_dict()["fallidos"] == 0
+
+    def test_un_retenido_sigue_su_camino_sin_salir_de_retenido(self):
+        m = motor()
+        m.descubierto("libro.pdf", 9)
+        m.en_la_etapa("libro.pdf", Etapa.TOMA)
+        retiene = m.en_la_etapa("libro.pdf", Etapa.PROCESO, [Hallazgo(Etapa.PROCESO, Severidad.RETIENE, "sin dividir")])
+        assert not retiene.puede_seguir
+        assert m.en_la_etapa("libro.pdf", Etapa.ENTREGA).puede_seguir
+        assert m.en_la_etapa("libro.pdf", Etapa.CONSTANCIA).puede_seguir
+        assert m.estado("libro.pdf") is Estado.RETENIDO
+        assert not m.puede_disponer_el_original("libro.pdf")
+        assert not m.en_la_etapa("libro.pdf", Etapa.ENTREGA, [FRENA]).puede_seguir
+        assert m.estado("libro.pdf") is Estado.FALLIDO
+
     def test_carpeta_sin_leer(self):
         m = motor()
         m.carpeta_sin_leer("\\\\servidor\\caja\\03", "acceso denegado")

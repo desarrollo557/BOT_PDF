@@ -80,7 +80,8 @@ TRANSICIONES: Mapping[Estado, frozenset[Estado]] = {
     Estado.CERRADO: frozenset({Estado.ORIGINAL_DISPUESTO}),
     Estado.ORIGINAL_DISPUESTO: frozenset(),
     Estado.FALLIDO: frozenset({Estado.DESCUBIERTO, Estado.TOMADO}),
-    Estado.RETENIDO: frozenset({Estado.DESCUBIERTO}),
+    # Un retenido cuya entrega después falla, falló.
+    Estado.RETENIDO: frozenset({Estado.DESCUBIERTO, Estado.FALLIDO}),
 }
 
 #: En qué estado queda un PDF cuando la etapa cumple. Las que no aparecen
@@ -148,13 +149,15 @@ def auditar_la_toma(
 ) -> list[Hallazgo]:
     """La copia local tiene que ser el original: el mismo tamaño y una huella.
 
-    Otros bytes FRENAN: lo que se procese no sería lo que hay en la red. Una
+    Otros bytes FRENAN: lo que se procese no sería lo que hay en la red; sin
+    copia, también. ``bytes_origen`` es ``None`` cuando no se sabe -- el
+    recorrido no trajo la huella --, y entonces no hay con qué comparar. Una
     huella vacía o ausente no frena la copia, pero sin ella no se puede probar
     después que el original que se mueve o se borra es el que se copió: se
     anota con la etapa ``original`` y ``puede_disponer_el_original`` dirá que no.
     """
     hallazgos: list[Hallazgo] = []
-    if bytes_origen is None or bytes_copia is None or bytes_origen != bytes_copia:
+    if bytes_copia is None or (bytes_origen is not None and bytes_origen != bytes_copia):
         hallazgos.append(
             Hallazgo(
                 Etapa.TOMA,
@@ -196,6 +199,24 @@ def _tipo_por_el_texto(texto: str) -> str:
     if " hojas y debía tener " in texto:
         return "hojas"
     return "ajena"
+
+
+def salidas_declaradas(informe: Mapping[str, object] | None) -> int:
+    """Cuántos PDF dice el informe que escribió (``outputs``): los que la entrega tiene que llevar.
+
+    Sin ``outputs`` no se sabe, y se dice 0: nada que exigir.
+    """
+    salidas = (informe or {}).get("outputs")
+    if isinstance(salidas, int) and not isinstance(salidas, bool):
+        return max(0, salidas)
+    if not isinstance(salidas, (list, tuple)):
+        return 0
+    cuantas = 0
+    for salida in salidas:
+        nombre = salida.get("file_name") or salida.get("name") if isinstance(salida, Mapping) else salida
+        if str(nombre or "").lower().endswith(".pdf"):
+            cuantas += 1
+    return cuantas
 
 
 def auditar_el_proceso(informe: Mapping[str, object] | None) -> list[Hallazgo]:

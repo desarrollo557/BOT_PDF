@@ -29,6 +29,7 @@ from ..adapters.excel_inventory import (
     NOMBRE_DEL_CONTROL_DE_ENTREGA,
     NOMBRE_DEL_INVENTARIO_DE_PROCESOS,
 )
+from ..adapters.libro_de_garantias import LibroDeGarantiasJsonl
 from ..application.coordinacion import (
     CORRIDA_TERMINADA,
     MODOS_DE_PARAR,
@@ -40,8 +41,20 @@ from ..application.coordinacion import (
     resumen_de_la_corrida_sola,
     resumen_de_los_equipos,
 )
+from ..application.entrega import copia_exacta
+from ..application.motor_de_garantia import LibroEnMemoria, MotorDeGarantia, Veredicto
 from ..application.orden_del_recorrido import lo_pendiente_primero, nombre_de_la_carpeta
 from ..application.revisor_de_cortes import AgenteDeLaCorrida
+from ..domain.garantia import (
+    Estado,
+    Etapa,
+    Hallazgo,
+    Severidad,
+    auditar_el_proceso,
+    auditar_la_entrega,
+    auditar_la_toma,
+    salidas_declaradas,
+)
 from ..domain.ritmo import AvanceDeLaDescarga, Ritmo
 from . import constancia as constancias
 from .constancia import Constancia, EstadoDeEntrega, Vigencia
@@ -212,6 +225,25 @@ class EntregaIncompleta(RuntimeError):
     """La copia al destino no terminó: el documento cuenta como fallido."""
 
     para_el_operador = True
+
+
+class GarantiaFrena(RuntimeError):
+    """Un auditor de la garantía de la entrega frenó el PDF.
+
+    Ni constancia ni original: el PDF cuenta como fallido, se anota con lo que
+    no cuadró y vuelve en la vuelta de reintento (``merece_otra_vuelta``).
+    """
+
+    para_el_operador = True
+
+    def __init__(self, relativa: str, etapa: Etapa, veredicto: Veredicto) -> None:
+        motivos = "; ".join(h.motivo for h in veredicto.hallazgos if h.severidad is Severidad.FRENA)
+        super().__init__(
+            f"La garantía de la entrega frenó «{relativa}» en la {etapa}: "
+            f"{motivos or 'la etapa no se pudo cerrar'}. Se reintenta; el original no se tocó."
+        )
+        self.etapa = etapa
+        self.veredicto = veredicto
 
 
 class SinRespuestaDeLaRed(TimeoutError):
@@ -602,6 +634,14 @@ class FolderRun:
     parando: dict | None = None
     #: Quién lo detuvo con una orden de parar, en palabras: completa «Detenido por …».
     detenido_por: str | None = None
+    #: La garantía de la entrega (2026-12-09): el estado de cada PDF por etapa
+    #: y el cuadre de la corrida, en vivo y sin releer la red. Con su libro en
+    #: el disco local cuando la lanza ``FolderRunner.start``.
+    garantia: MotorDeGarantia = field(default_factory=lambda: MotorDeGarantia(LibroEnMemoria()), repr=False)
+    #: Las filas del FUID de cada PDF entregado y todavía sin cerrar, con las
+    #: carpetas cuyo FUID tocan: se suman a la corrida sólo cuando su
+    #: constancia queda cerrada (la fuga F6). Por la ruta del origen.
+    filas_por_sumar: dict[str, tuple[list[dict], set[str]]] = field(default_factory=dict, repr=False)
 
     @property
     def current(self) -> str | None:
@@ -620,6 +660,11 @@ class FolderRun:
             RunState.WATCHING,
             RunState.RECOVERING,
         )
+
+    def garantia_al_cerrar(self) -> dict[str, object]:
+        """El cuadre final de la garantía de la entrega, con su libro ya en el disco."""
+        self.garantia.vaciar()
+        return self.garantia.as_dict(terminada=True)
 
     def record(self, delivery: Delivery) -> None:
         self.deliveries.append(delivery)
@@ -720,6 +765,8 @@ class FolderRun:
             "en_otro_equipo": len(self.ajenos),
             "fallidos_en_otro": len(self.fallidos_en_otro),
             "repetidos": self.repetidos[:50],
+            # La garantía de la entrega: cada PDF por su estado y el cuadre.
+            "garantia": self.garantia.as_dict(terminada=not self.active),
             # Newest first: the live view reads from the top.
             "deliveries": [item.as_dict() for item in reversed(self.deliveries)],
         }
@@ -1406,6 +1453,10 @@ class FolderRunner:
             minutos_sin_avance=float(getattr(self._settings, "minutos_sin_avance", 0) or 0),
             paralelo_maximo=self._paralelo_maximo(),
         )
+        # El libro de la garantía, en el directorio de datos local: nunca en la red.
+        run.garantia = MotorDeGarantia(
+            LibroDeGarantiasJsonl(Path(self._settings.output_dir).parent / "garantias" / f"{run.id}.jsonl")
+        )
         if paralelo:
             # Si pide más que las ranuras del servicio, se abren más: si no,
             # la cifra elegida se quedaría en papel.
@@ -2051,6 +2102,7 @@ class FolderRunner:
         run.contados_de_otro.add(clave)
         run.contados_sin_constancia.add(clave)
         run.seen.add(clave)
+        run.garantia.ya_entregado(str(self._relative(run, path)))
         run.ajenos.pop(clave, None)
         run.ya_entregados += 1
         run.de_otros_equipos += 1
@@ -2550,9 +2602,11 @@ class FolderRunner:
         def no_se_pudo(error: OSError) -> None:
             if Path(str(error.filename or "")) == run.source:
                 raise FolderError(f"No se pudo leer la carpeta de origen: {error}")
+            carpeta = str(self._relative(run, Path(str(error.filename))))
+            run.garantia.carpeta_sin_leer(carpeta, str(error.strerror or error))
             self._avisar(
                 run,
-                f"No se pudo leer la carpeta «{self._relative(run, Path(str(error.filename)))}»: "
+                f"No se pudo leer la carpeta «{carpeta}»: "
                 f"{error.strerror or error}. Sus PDF no entraron en esta corrida.",
             )
 
@@ -2606,6 +2660,7 @@ class FolderRunner:
         """
 
         def no_se_pudo(carpeta: str, error: OSError) -> None:
+            run.garantia.carpeta_sin_leer(str(self._relative(run, Path(carpeta))), str(error.strerror or error))
             self._avisar(
                 run,
                 f"No se pudo leer la carpeta «{self._relative(run, Path(carpeta))}»: "
@@ -2744,6 +2799,8 @@ class FolderRunner:
                 )
             pending.append(path)
 
+        for path in pending:
+            run.garantia.descubierto(str(self._relative(run, path)))
         return pending, entregados
 
     def _mirar_las_constancias(
@@ -2933,6 +2990,8 @@ class FolderRunner:
         from ..adapters.indice_electronico import NOMBRE_DEL_INDICE
 
         relativa = str(self._relative(run, path))
+        paginas = (constancia.proceso or {}).get("paginas") if constancia is not None else None
+        run.garantia.ya_entregado(relativa, paginas if isinstance(paginas, int) else None)
         carpeta = self._output_dir(run, path)
         nota = (
             "ya estaba entregado: no se volvió a procesar"
@@ -2942,7 +3001,10 @@ class FolderRunner:
         fila = None
         if constancia and constancia.proceso:
             try:
-                fila = FilaDeProceso(**{**constancia.proceso, "estado": "Ya entregado", "observaciones": nota})
+                # Sólo sus campos: la constancia guarda además lo que declaró
+                # para la garantía de la entrega («salidas»).
+                campos = {k: v for k, v in constancia.proceso.items() if k in FilaDeProceso.__dataclass_fields__}
+                fila = FilaDeProceso(**{**campos, "estado": "Ya entregado", "observaciones": nota})
             except TypeError:
                 fila = None
         run.procesos[relativa] = fila or FilaDeProceso(
@@ -3026,6 +3088,39 @@ class FolderRunner:
             run.version_de_carpeta[carpeta] = run.version_de_carpeta.get(carpeta, 0) + 1
 
     @staticmethod
+    def _apartar_hasta_cerrar(run: FolderRun, origin: Path, filas: list[dict], carpeta: str) -> None:
+        """Las filas del FUID de un PDF, apartadas hasta que su constancia quede cerrada (F6).
+
+        Se sumaban al copiar, antes de saber si el PDF llegaba: un PDF cuya
+        entrega fallaba dejaba sus filas en el FUID de su carpeta. Con el
+        cerrojo de la corrida tomado.
+        """
+        apartadas, carpetas = run.filas_por_sumar.setdefault(str(origin), ([], set()))
+        apartadas.extend(filas)
+        carpetas.add(carpeta)
+
+    def _sumar_lo_cerrado(self, run: FolderRun, origin: Path) -> bool:
+        """Las filas del FUID de un PDF ya cerrado, a la corrida. Dice si había alguna."""
+        with run.cerrojo:
+            filas, carpetas = run.filas_por_sumar.pop(str(origin), ([], set()))
+            if filas:
+                self._sumar_filas_de_actas(run, filas)
+            # El FUID de cada subcarpeta, en cuanto se suelte el cerrojo.
+            run.fuid_pendientes.update(carpetas)
+        return bool(filas or carpetas)
+
+    def _retirar_lo_no_cerrado(self, run: FolderRun, origin: Path) -> None:
+        """Lo que sumó un PDF que no quedó cerrado sale de la corrida (F6).
+
+        Sus filas no estaban en el FUID todavía; sus unidades y sus cuentas sí.
+        Se quitan ahora, y no en su reintento: un PDF que no vuelve a
+        intentarse no puede dejar nada suyo en lo que se entrega.
+        """
+        with run.cerrojo:
+            if str(origin) in run.aportes or str(origin) in run.filas_por_sumar:
+                self._retirar_lo_que_sumo(run, origin)
+
+    @staticmethod
     def _retirar_lo_que_sumo(run: FolderRun, origin: Path) -> None:
         """Quita lo que este PDF sumó en un intento anterior de la misma corrida.
 
@@ -3034,6 +3129,8 @@ class FolderRunner:
         unidades dos veces en el manifiesto (2026-10-27). Se quita por
         identidad, no por contenido: dos actas iguales de dos libros son dos.
         """
+        # Lo que esperaba a que su PDF se cerrara, también (F6).
+        run.filas_por_sumar.pop(str(origin), None)
         antes = run.aportes.pop(str(origin), None)
         if antes is None:
             return
@@ -3502,6 +3599,7 @@ class FolderRunner:
                 procesarlo, contado = tomando.result()
             except Exception as error:  # noqa: BLE001 - el destino que no contesta: se reintenta luego
                 self._avisar(run, f"No se pudo reclamar «{relativa}» en el destino: {explicar_fallo(error)}")
+                self._frenar_la_toma(run, relativa, f"no se pudo reclamar en el destino: {explicar_fallo(error)}")
                 run.failed += 1
                 run.fallidos[str(path)] = explicar_fallo(error)
                 self._publish(run)
@@ -3526,6 +3624,9 @@ class FolderRunner:
         escribiendo: asyncio.Task | None = None
         #: Si al cancelarlo ya había quedado entregado entero, con su constancia completa.
         entregado_al_cancelar = False
+        #: Si su constancia quedó cerrada: sólo entonces sus filas del FUID son
+        #: de la corrida (F6).
+        cerrado = False
         # De una carpeta de red se procesa una copia local, bajada justo antes
         # y borrada al terminar (ver `_copia_local`).
         local = self._copia_local(run, path)
@@ -3540,12 +3641,15 @@ class FolderRunner:
                     await self._bajar_sin_trabajo(run, path, relativa, local)
                 except Exception as error:  # noqa: BLE001 - un PDF que no baja no tumba la carpeta
                     self._avisar(run, f"No se pudo traer «{relativa}» de la red: {explicar_fallo(error)}")
+                    self._frenar_la_toma(run, relativa, f"no se pudo traer de la red: {explicar_fallo(error)}")
                     run.failed += 1
                     run.fallidos[str(path)] = explicar_fallo(error)
                     self._publish(run)
                     return
             control, paginas, seguir = await self._mirar_el_destino(run, path, relativa, local, mirada)
             if not seguir:
+                # Nada que hacer con él: ya está en el destino.
+                run.garantia.ya_entregado(relativa)
                 self._borrar_la_copia(path, local)
                 self._pedir_generales(run)
                 self._publish(run)
@@ -3641,11 +3745,23 @@ class FolderRunner:
             # que vale es la de ese momento, la del PDF que de verdad se lee.
             if local == path:
                 huella = await asyncio.to_thread(_esperar_a_que_termine_de_copiarse, path) or huella
+            # La toma: lo que se va a leer es el original que se descubrió.
+            await self._garantizar_la_toma(run, relativa, local, huella)
             await self._run_job(job)
 
             run.bytes_total += job.bytes
             run.pages_total += job.progress.page_count
             if job.state is JobState.DONE:
+                # El proceso, contra su contrato: lo no íntegro no se entrega;
+                # el libro sin dividir se entrega retenido (F4).
+                del_proceso = run.garantia.auditar(
+                    relativa,
+                    Etapa.PROCESO,
+                    lambda: auditar_el_proceso(job.report),
+                    paginas=job.progress.page_count,
+                )
+                if not del_proceso.puede_seguir and run.garantia.estado(relativa) is not Estado.RETENIDO:
+                    raise GarantiaFrena(relativa, Etapa.PROCESO, del_proceso)
                 run.processed += 1
                 run.resolutions += len(((job.report or {}).get("groups")) or [])
                 for vez in range(self.VECES_QUE_SE_RECOPIA + 1):
@@ -3702,6 +3818,15 @@ class FolderRunner:
                         f"copiaron al destino ({'; '.join(entrega.fallos[:3])}). Vuelva a lanzar "
                         "la carpeta: este PDF se rehará."
                     )
+                if entrega.garantia is None:
+                    # La entrega que se terminó de copiar al reintentar (``_recopiar``).
+                    entrega.garantia = await asyncio.to_thread(self._auditar_la_entrega, run, job, path, entrega)
+                if not entrega.garantia.puede_seguir:
+                    # Lo que no llegó entero no se cierra: ni constancia ni
+                    # original, y se rehace en la vuelta de reintento.
+                    run.processed -= 1
+                    run.resolutions -= len(((job.report or {}).get("groups")) or [])
+                    raise GarantiaFrena(relativa, Etapa.ENTREGA, entrega.garantia)
                 escribiendo = asyncio.create_task(
                     asyncio.to_thread(self._dejar_constancia, run, job, path, huella, entrega)
                 )
@@ -3712,6 +3837,9 @@ class FolderRunner:
                     raise
                 escribiendo = None
                 if cerrada:
+                    run.garantia.en_la_etapa(relativa, Etapa.CONSTANCIA)
+                    cerrado = True
+                    await self._cerrar_las_filas(run, path, relativa)
                     reclamo = run.reclamos.pop(str(path), None)
                     if reclamo is not None:
                         # «Hecho» para los demás equipos: ninguno lo vuelve a tomar.
@@ -3723,9 +3851,16 @@ class FolderRunner:
                         except SinRespuestaDeLaRed as error:
                             # Ya está entregado con su constancia: quien lo reclame la verá.
                             self._avisar(run, f"{error} Ya está entregado; los demás equipos lo verán por su constancia.")
-                elif run.coordinacion is not None:
-                    # Sin su constancia completa no es una entrega: se suelta con
-                    # el motivo y se rehace (lo entregado se aparta al rehacerlo).
+                else:
+                    # Sin su constancia completa no es una entrega, sola o con
+                    # otros equipos: se suelta con el motivo y se rehace (lo
+                    # entregado se aparta al rehacerlo). Sola, contaba como
+                    # procesado y se movía o borraba el original (F2).
+                    run.garantia.en_la_etapa(
+                        relativa,
+                        Etapa.CONSTANCIA,
+                        [Hallazgo(Etapa.CONSTANCIA, Severidad.FRENA, "no se pudo guardar la constancia")],
+                    )
                     run.processed -= 1
                     run.resolutions -= len(((job.report or {}).get("groups")) or [])
                     run.incompletas.add(str(path))
@@ -3745,14 +3880,18 @@ class FolderRunner:
                         run,
                         f"«{relativa}» no se pudo dividir ({no_se_dividio}); el original se dejó en su sitio.",
                     )
-                else:
+                elif run.garantia.estado(relativa) is Estado.CERRADO:
+                    # Sólo el original de un PDF cerrado se mueve o se borra.
                     try:
-                        await self._con_tope(
+                        dispuesto = await self._con_tope(
                             asyncio.to_thread(self._dispose, run, path, huella), f"Apartar el original de «{relativa}»"
                         )
                     except SinRespuestaDeLaRed as error:
                         # Entregado: el original sólo se queda donde estaba.
                         self._avisar(run, f"{error} El original se dejó en su sitio.")
+                    else:
+                        if dispuesto:
+                            run.garantia.en_la_etapa(relativa, Etapa.ORIGINAL)
                 if control is not None:
                     await self._comprobar_el_destino(run, path, control, local)
             elif job.state is JobState.CANCELLED:
@@ -3760,6 +3899,11 @@ class FolderRunner:
                 if control is not None:
                     control.accion = "cancelado"
             else:
+                run.garantia.en_la_etapa(
+                    relativa,
+                    Etapa.PROCESO,
+                    [Hallazgo(Etapa.PROCESO, Severidad.FRENA, job.error or "el procesamiento no terminó")],
+                )
                 run.failed += 1
                 if control is not None:
                     control.accion = "falló"
@@ -3779,6 +3923,10 @@ class FolderRunner:
                 # el «finally»). Soltado antes, otro equipo lo tomaba sin ver aún
                 # su constancia y lo entregaba encima: «01_UPD022 (2).pdf» (2026-11-26).
                 entregado_al_cancelar = await self._esperar_lo_que_escribe(escribiendo, relativa)
+                if entregado_al_cancelar:
+                    run.garantia.en_la_etapa(relativa, Etapa.CONSTANCIA)
+                    self._sumar_lo_cerrado(run, path)
+                    cerrado = True
                 if not entregado_al_cancelar:
                     # No es una entrega: lo cuenta quien lo rehaga.
                     run.processed -= 1
@@ -3812,6 +3960,9 @@ class FolderRunner:
                 # lo pagan otra vez -- y se reintenta aquí, en la vuelta final.
                 # Antes se quedaba «en curso» para siempre y la corrida no cerraba.
                 perdido_propio = str(error)
+                run.garantia.en_la_etapa(
+                    relativa, Etapa.ENTREGA, [Hallazgo(Etapa.ENTREGA, Severidad.FRENA, f"no se pudo entregar: {error}")]
+                )
                 job.reintentable = True
                 run.failed += 1
                 run.fallidos[str(path)] = f"no se pudo entregar: {error}"
@@ -3823,8 +3974,18 @@ class FolderRunner:
                 run.ajenos[str(path)] = "otro equipo"
                 self._avisar(run, f"«{relativa}»: {error}. Lo entrega el otro equipo.")
         except Exception as error:  # noqa: BLE001 - un documento no tumba la carpeta
-            if not isinstance(error, EntregaIncompleta):
+            if not isinstance(error, (EntregaIncompleta, GarantiaFrena)):
                 logger.exception("no se pudo terminar %s", relativa)
+            if not isinstance(error, GarantiaFrena) and run.garantia.estado(relativa) not in (
+                Estado.FALLIDO,
+                Estado.CERRADO,
+                Estado.ORIGINAL_DISPUESTO,
+            ):
+                # Lo que la garantía no frenó por sí misma también es un PDF fallido.
+                etapa = Etapa.ENTREGA if job.state is JobState.DONE else Etapa.PROCESO
+                run.garantia.en_la_etapa(
+                    relativa, etapa, [Hallazgo(etapa, Severidad.FRENA, explicar_fallo(error))]
+                )
             run.failed += 1
             job.reintentable = merece_otra_vuelta(error)
             if job.state is not JobState.FAILED:
@@ -3853,6 +4014,9 @@ class FolderRunner:
                     )
                 except (asyncio.CancelledError, Exception):  # noqa: BLE001 - el latido lo dará por libre
                     logger.warning("no se pudo soltar el reclamo de %s", relativa, exc_info=True)
+            if not cerrado:
+                # Lo que sumó un PDF que no quedó cerrado no es de la entrega (F6).
+                self._retirar_lo_no_cerrado(run, path)
             self._borrar_la_copia(path, local)
             run.en_curso.pop(job.id, None)
             self._anotar_el_proceso(run, job, relativa)
@@ -3879,6 +4043,66 @@ class FolderRunner:
     TOPE_DE_LA_ENTREGA = 60 * 60.0
     #: Lo más que se espera reclamar un PDF en el destino compartido.
     ESPERA_DE_LA_TOMA = 120.0
+
+    # -- la garantía de la entrega (2026-12-09) --------------------------------
+
+    @staticmethod
+    def _frenar_la_toma(run: FolderRun, relativa: str, motivo: str) -> None:
+        """Un PDF que no se pudo tomar: fallido para la garantía, con su motivo."""
+        run.garantia.en_la_etapa(relativa, Etapa.TOMA, [Hallazgo(Etapa.TOMA, Severidad.FRENA, motivo)])
+
+    async def _garantizar_la_toma(
+        self, run: FolderRun, relativa: str, local: Path, huella: tuple[int, int]
+    ) -> None:
+        """Que lo que se va a leer sea el original que se descubrió. Lanza ``GarantiaFrena`` si no.
+
+        El tamaño de la copia, en un hilo: puede ser el original mismo en una
+        unidad de red. El del origen es el de su huella, sin otra pregunta a la red.
+        """
+        bytes_copia = await asyncio.to_thread(_tamano_o_nada, local)
+        bytes_origen = huella[0] if tuple(huella) != (0, 0) else None
+        veredicto = run.garantia.auditar(
+            relativa, Etapa.TOMA, lambda: auditar_la_toma(bytes_origen, bytes_copia, tuple(huella))
+        )
+        if not veredicto.puede_seguir:
+            raise GarantiaFrena(relativa, Etapa.TOMA, veredicto)
+
+    def _auditar_la_entrega(self, run: FolderRun, job: Job, origin: Path, entrega: Entrega) -> Veredicto:
+        """Lo copiado al destino, leído de vuelta y comparado con su salida local.
+
+        Cada copia con ``copia_exacta`` -- el tamaño y el primer y último MiB --,
+        y nada copiado cuando el proceso declaró PDF es la fuga F1 (la búsqueda
+        de las salidas falló y la constancia salía completa sin archivos).
+        Desde un hilo, fuera de ``run.cerrojo``: lee el destino.
+        """
+        relativa = str(self._relative(run, origin))
+
+        def auditor() -> list[Hallazgo]:
+            esperadas: dict[str, int] = {}
+            entregadas: dict[str, tuple[int, bool | None]] = {}
+            for desde, hasta in entrega.copias:
+                clave = _relativa_a(hasta, entrega.base)
+                # Sin su salida local no hay con qué comparar: no cuadra.
+                local = _tamano_o_nada(desde)
+                esperadas[clave] = -1 if local is None else local
+                tamano = _tamano_o_nada(hasta)
+                if tamano is not None:
+                    entregadas[clave] = (tamano, copia_exacta(desde, hasta))
+            return auditar_la_entrega(salidas_declaradas(job.report), esperadas, entregadas)
+
+        return run.garantia.auditar(relativa, Etapa.ENTREGA, auditor)
+
+    async def _cerrar_las_filas(self, run: FolderRun, path: Path, relativa: str) -> None:
+        """Las filas del FUID de un PDF ya cerrado, a la corrida, y el FUID de su subcarpeta (F6)."""
+        if not self._sumar_lo_cerrado(run, path):
+            return
+        try:
+            await self._con_tope(
+                asyncio.to_thread(self._escribir_los_pendientes, run), f"El FUID de la carpeta de «{relativa}»"
+            )
+        except Exception as error:  # noqa: BLE001 - el PDF ya está entregado; el FUID se reescribe al cerrar
+            logger.warning("no se pudo escribir el FUID de la carpeta de %s", relativa, exc_info=True)
+            self._avisar(run, f"El FUID de la carpeta de «{relativa}» se escribirá al cerrar: {explicar_fallo(error)}")
 
     async def _con_tope(self, trabajo: Awaitable, que: str, *, tope: float | None = None):
         """Lo que devuelve ``trabajo`` -- un hilo que habla con la red --, o ``SinRespuestaDeLaRed`` pasado el tope.
@@ -3996,6 +4220,7 @@ class FolderRunner:
                     continue
                 if entrega.archivos is not None and hasta not in entrega.archivos:
                     entrega.archivos.append(hasta)
+                entrega.copias.append((desde, hasta))
                 with run.cerrojo:
                     run.record(
                         Delivery(
@@ -4491,6 +4716,7 @@ class FolderRunner:
                     f"Al cerrar, faltaban {len(nunca)} PDF en el destino que la corrida no había tomado "
                     "(una carpeta que no se dejó leer, un listado cortado): se procesan antes de terminar.",
                 )
+                self._soltar_lo_nunca_intentado(run, nunca)
                 await self._procesar_por_lotes(run)
                 comparacion, entregas = await asyncio.to_thread(cuadrar, self, run, detener=detener)
             run.comparacion = comparacion
@@ -4562,6 +4788,24 @@ class FolderRunner:
                 f"La auditoría de cierre no se pudo hacer ({explicar_fallo(error)}). Lo entregado no cambia.",
             )
         self._publish(run)
+
+    @staticmethod
+    def _soltar_lo_nunca_intentado(run: FolderRun, nunca: list[dict]) -> None:
+        """Lo que la auditoría de cierre halló sin entregar y sin intentar, fuera de lo ya visto (F5).
+
+        El recorrido salta lo que está en ``run.seen``, y lo nunca intentado
+        seguía ahí -- lo tomó otro equipo y no lo entregó, un «hecho» sin
+        constancia --: el aviso decía «se procesan antes de terminar» y no se
+        procesaba ninguno. Lo que la garantía ya tiene por cerrado -- lo que
+        al retomar ya estaba completo -- no se suelta: se contaría dos veces.
+        """
+        for falta in nunca:
+            relativa = str(falta.get("pdf") or "")
+            if not relativa or run.garantia.estado(relativa) in (Estado.CERRADO, Estado.ORIGINAL_DISPUESTO):
+                continue
+            clave = str(run.source / relativa)
+            run.seen.discard(clave)
+            run.encolados.discard(clave)
 
     def _juez_de_la_auditoria(self, run: FolderRun):
         """La IA que decide las dudas de la muestra, sólo si la corrida se hizo con ella."""
@@ -5173,9 +5417,13 @@ class FolderRunner:
                 self._confirmar(run, origin)
                 with run.cerrojo:
                     entrega = self._entregar(run, job, origin, huella)
-        # Los FUID de las subcarpetas que cambiaron, fuera del cerrojo: las
-        # demás entregas siguen mientras se escriben.
-        self._escribir_los_pendientes(run)
+                # La lectura de vuelta, con el turno de su carpeta y fuera del
+                # cerrojo de la corrida: nadie mueve lo copiado mientras se lee.
+                if not entrega.fallos:
+                    entrega.garantia = self._auditar_la_entrega(run, job, origin, entrega)
+        # Los FUID de las subcarpetas, cuando la constancia de este PDF quede
+        # cerrada (``_sumar_lo_cerrado``): antes, se escribían aunque la
+        # entrega fallara (F6).
         return entrega
 
     def _entrega_en_el_nic(self, run: FolderRun, job: Job) -> bool:
@@ -5227,7 +5475,19 @@ class FolderRunner:
             entrega = self._entregar_plano(run, job, origin, huella, preparada)
             if entrega.ya_estaba is not None or entrega.fallos:
                 return entrega
+            # La lectura de vuelta, antes de la constancia: lo que no llegó
+            # entero no se cierra (F1 y la copia exacta).
+            entrega.garantia = self._auditar_la_entrega(run, job, origin, entrega)
+            if not entrega.garantia.puede_seguir:
+                # Nada a medias en la carpeta del NIC, como cuando una copia
+                # falla: lo que esta entrega copió se borra y se rehace entera.
+                for copiado in entrega.archivos or []:
+                    with contextlib.suppress(OSError):
+                        copiado.unlink(missing_ok=True)
+                return entrega
             constancia = self._constancia_completa(run, job, origin, huella, entrega)
+            # El libro de la garantía, en el disco antes de lo que no tiene vuelta atrás.
+            run.garantia.vaciar()
             # Otra vez la barrera, justo antes de lo que no tiene vuelta atrás.
             self._confirmar(run, origin)
             try:
@@ -5383,10 +5643,12 @@ class FolderRunner:
                     with contextlib.suppress(OSError):
                         copiado.unlink(missing_ok=True)
                 entrega.archivos = []
+                entrega.copias.clear()
                 entrega.tamanos.clear()
                 entrega.citas.clear()
                 return entrega
             entrega.archivos.append(hasta)
+            entrega.copias.append((desde, hasta))
             entrega.tamanos[hasta] = copiados
             if desde in preparada.citas:
                 entrega.citas[hasta] = preparada.citas[desde]
@@ -5523,7 +5785,8 @@ class FolderRunner:
             suyas = [{**fila, "carpeta": carpeta} for fila in filas]
             for fila in suyas:
                 self._con_los_folios_del_cliente(run, fila, origin)
-            self._sumar_filas_de_actas(run, suyas)
+            # A la corrida cuando su constancia quede cerrada (F6), no antes.
+            self._apartar_hasta_cerrar(run, origin, suyas, carpeta)
             # Las actas son sus unidades: un libro cuenta tantas como trae. Las
             # historias académicas ya las contó su informe («groups»): sumarlas
             # aquí otra vez daba el doble de estudiantes en la pantalla.
@@ -5531,9 +5794,9 @@ class FolderRunner:
             run.resolutions += unidades
             run.aportes[str(origin)] = (suyas, self._record(run, job, origin), unidades)
             entrega = self._entregar_actas(run, job, origin, huella)
-            # El de su subcarpeta, en cuanto se suelte el cerrojo; el general,
-            # cada tanto (ver `INVENTARIO_GENERAL_CADA`). Al terminar, todos.
-            run.fuid_pendientes.add(carpeta)
+            # El de su subcarpeta, cuando su constancia quede cerrada
+            # (``_sumar_lo_cerrado``); el general, cada tanto (ver
+            # `INVENTARIO_GENERAL_CADA`). Al terminar, todos.
             return entrega
 
         produced = self._settings.output_dir / job.id
@@ -5672,6 +5935,7 @@ class FolderRunner:
             try:
                 target = unique_path(carpeta, name)
                 _copiar(source_file, target, self._al_entregar(run, origin))
+                entrega.copias.append((source_file, target))
                 if entrega.archivos is not None:
                     entrega.archivos.append(target)
             except OSError as error:
@@ -5761,10 +6025,10 @@ class FolderRunner:
                 )
             )
         with run.cerrojo:
-            self._sumar_filas_de_actas(run, suyas)
+            # A la corrida cuando su constancia quede cerrada (F6), no antes.
+            self._apartar_hasta_cerrar(run, origin, suyas, carpeta)
             filas, unidades, resoluciones = run.aportes.get(str(origin), ([], [], 0))
             run.aportes[str(origin)] = (list(filas) + suyas, unidades, resoluciones)
-            run.fuid_pendientes.add(carpeta)
 
     def _entregar_fuid(
         self, run: FolderRun, job: Job, origin: Path, carpeta: Path, renombres: dict[str, str]
@@ -6129,6 +6393,7 @@ class FolderRunner:
             try:
                 hasta.parent.mkdir(parents=True, exist_ok=True)
                 _copiar(desde, hasta, self._al_entregar(run, origin))
+                entrega.copias.append((desde, hasta))
             except OSError as error:
                 logger.warning("no se pudo entregar %s: %s", hasta.name, error)
                 entrega.fallos.append(f"«{hasta.name}»: {_explicar_la_entrega(error, hasta)}")
@@ -6366,13 +6631,25 @@ class FolderRunner:
                     run.avisos.append(aviso)
                     del run.avisos[:-AVISOS_EN_PANTALLA]
 
-    def _dispose(self, run: FolderRun, path: Path, huella: tuple[int, int] = (0, 0)) -> None:
-        """Leave, move aside, or delete the original, as the operator chose."""
+    def _dispose(self, run: FolderRun, path: Path, huella: tuple[int, int] = (0, 0)) -> bool:
+        """Leave, move aside, or delete the original, as the operator chose. Dice si lo movió o lo borró."""
         # El original de una carpeta de red no se toca nunca (`start` ya sólo
         # admite «Dejarlo» ahí; esto es la segunda llave).
         if run.disposition is SourceDisposition.LEAVE or red_smb.por_smb(path):
-            return
+            return False
         relativa = self._relative(run, path)
+        if tuple(huella) == (0, 0):
+            # Sin huella no se puede probar que el original de ahora es el que
+            # se leyó y se entregó (F9): se deja y se anota.
+            run.garantia.anotar(
+                str(relativa), Hallazgo(Etapa.ORIGINAL, Severidad.ANOTA, "sin huella: el original se dejó en su sitio")
+            )
+            self._avisar(
+                run,
+                f"El original «{relativa}» se dejó en su sitio: no se tomó su huella al leerlo y no se "
+                "puede probar que es el mismo que se entregó.",
+            )
+            return False
         # Sólo el PDF que se leyó. Si cambió desde entonces -- una copia que
         # seguía llegando, alguien que lo sobrescribió --, lo entregado no es
         # lo que hay ahora y borrarlo o apartarlo perdería lo que se añadió.
@@ -6387,12 +6664,14 @@ class FolderRunner:
                     f"El original «{relativa}» cambió mientras se procesaba: se dejó en su sitio. "
                     "Vuelva a lanzar la carpeta para procesar la versión nueva.",
                 )
-                return
+                return False
         verbo = "borrar" if run.disposition is SourceDisposition.DELETE else "mover"
+        # El libro de la garantía, en el disco antes de lo que no tiene vuelta atrás.
+        run.garantia.vaciar()
         try:
             if run.disposition is SourceDisposition.DELETE:
                 path.unlink(missing_ok=True)
-                return
+                return True
             # Bajo `_procesados`, con la misma estructura que tenían. Aplanarlo
             # mezclaría cien expedientes en una carpeta y haría irreversible lo
             # que hasta ahora sólo era moverlos de sitio.
@@ -6406,6 +6685,8 @@ class FolderRunner:
             self._avisar(
                 run, f"El original «{relativa}» no se pudo {verbo}: {explicar_fallo(error)}"
             )
+            return False
+        return True
 
     def _publish(self, run: FolderRun) -> None:
         """Avisa a la pantalla. Desde un hilo de entrega, a través del bucle.
@@ -6483,11 +6764,18 @@ class FolderRunner:
             origen=str(self._relative(run, origin)),
             tamano=huella[0],
             modificado_ns=huella[1],
-            estado=EstadoDeEntrega.COMPLETA,
+            # Un libro que no se pudo dividir queda retenido: la corrida
+            # siguiente lo vuelve a intentar (F4).
+            estado=EstadoDeEntrega.RETENIDA if informe.get("division_error") else EstadoDeEntrega.COMPLETA,
             archivos=constancias.archivos_de(entrega.base, sorted(rutas), tamanos=entrega.tamanos),
             habilidad=habilidad_del_proceso(job),
             job_id=job.id,
-            proceso=asdict(fila_de_proceso(job, self._destino_relativo(run, job))),
+            # Con los PDF que declaró haber escrito: una completa sin ninguno
+            # sólo vale si declaró 0 (F1, ``constancia.verificar``).
+            proceso={
+                **asdict(fila_de_proceso(job, self._destino_relativo(run, job))),
+                "salidas": salidas_declaradas(informe),
+            },
             actas=aportadas or [{**fila, "carpeta": carpeta} for fila in informe.get("inventario_actas") or []],
             unidades=[
                 {**item, "source_document": origin.name}
@@ -6554,6 +6842,8 @@ class FolderRunner:
         if entrega.cerrada is not None:
             cerrada = entrega.cerrada
         else:
+            # El libro de la garantía, en el disco antes de lo que no tiene vuelta atrás.
+            run.garantia.vaciar()
             constancia = self._constancia_completa(run, job, origin, huella, entrega)
             cerrada = True
             if self._plana(run):
@@ -7249,6 +7539,11 @@ class Entrega:
     #: Si la entrega plana ya cerró su constancia en su turno (``True``/``False``);
     #: ``None`` si la cierra después ``_dejar_constancia``.
     cerrada: bool | None = None
+    #: Cada PDF copiado, con la salida local de la que salió: (local, destino).
+    #: Con ellos la garantía lee de vuelta lo entregado (``copia_exacta``).
+    copias: list[tuple[Path, Path]] = field(default_factory=list)
+    #: Lo que dijo la garantía de esta entrega, si ya la auditó; ``None`` si no.
+    garantia: Veredicto | None = None
 
 
 #: Lo que se decide de cada PDF al verificar lo ya entregado (el análisis de la entrega).
@@ -7736,6 +8031,14 @@ def _copiar_directo(
                 logger.debug("no se pudo anotar la velocidad de %s", hasta, exc_info=True)
         return hasta, copiados
     raise FileExistsError(errno.EEXIST, "no quedó un nombre libre", str(carpeta / nombre))
+
+
+def _tamano_o_nada(ruta: Path) -> int | None:
+    """El tamaño de ``ruta`` en bytes, o ``None`` si no se deja mirar."""
+    try:
+        return ruta.stat().st_size
+    except OSError:
+        return None
 
 
 def _relativa_a(ruta: Path, base: Path) -> str:

@@ -94,6 +94,9 @@ class MotorDeGarantia:
         self._pdfs: dict[str, tuple[Estado, int]] = {}
         #: Los PDF cuyo original no se puede mover ni borrar (huella vacía).
         self._intocables: set[str] = set()
+        #: Las carpetas sin leer ya contadas: el recorrido de la auditoría de
+        #: cierre vuelve a pasar por ellas y no son dos.
+        self._sin_leer: set[str] = set()
 
     # --- lo que cuenta la corrida ---------------------------------------------
 
@@ -147,6 +150,11 @@ class MotorDeGarantia:
             ]
         return self.en_la_etapa(pdf, etapa, hallazgos, paginas)
 
+    def anotar(self, pdf: str, hallazgo: Hallazgo) -> None:
+        """Un hallazgo de ``pdf`` que no lo mueve de estado: el original que se
+        deja en su sitio, un aviso de una etapa que ya pasó."""
+        self._registrar({"t": "anota", "pdf": pdf, "hallazgo": _a_dict(hallazgo)})
+
     def carpeta_sin_leer(self, ruta: str, motivo: str = "") -> None:
         """Una carpeta del origen que no se dejó recorrer: sus PDF no se cuentan (F3)."""
         self._registrar({"t": "carpeta_sin_leer", "ruta": str(ruta), "motivo": str(motivo)})
@@ -195,7 +203,10 @@ class MotorDeGarantia:
         """Lo que el evento hace con los contadores. Sin cerrojo: quien llama lo tiene."""
         tipo = evento["t"]
         if tipo == "carpeta_sin_leer":
-            self._cuadre.carpeta_sin_leer()
+            ruta = str(evento.get("ruta") or "")
+            if ruta not in self._sin_leer:
+                self._sin_leer.add(ruta)
+                self._cuadre.carpeta_sin_leer()
             return Veredicto(True)
         pdf = str(evento["pdf"])
         paginas = int(evento.get("paginas") or 0)
@@ -212,10 +223,17 @@ class MotorDeGarantia:
             estado = self._pdfs[pdf][0]
             if estado in (Estado.CERRADO, Estado.ORIGINAL_DISPUESTO):
                 return Veredicto(True)
-            if transicion(estado, Estado.CERRADO) is None:
+            # Lo entregó otro equipo, también si aquí había fallado o se retuvo.
+            if estado in (Estado.FALLIDO, Estado.RETENIDO) or transicion(estado, Estado.CERRADO) is None:
                 self._mover(pdf, Estado.CERRADO, paginas)
                 self._cuadre.ya_entregados += 1
             return Veredicto(True)
+        if tipo == "anota":
+            if pdf not in self._pdfs:
+                self._descubrir(pdf, paginas)
+            hallazgo = _de_dict(evento["hallazgo"])
+            self._cuadre.sumar_hallazgo(pdf, hallazgo)
+            return Veredicto(True, (hallazgo,))
         if tipo == "etapa":
             return self._etapa(pdf, Etapa(evento["etapa"]), [_de_dict(h) for h in evento.get("hallazgos") or ()], paginas)
         raise ValueError(f"evento desconocido: {tipo}")
@@ -240,6 +258,10 @@ class MotorDeGarantia:
         estado = self._pdfs[pdf][0]
         if frena(hallazgos):
             hacia = Estado.FALLIDO
+        elif estado is Estado.RETENIDO:
+            # Un retenido sigue su camino -- su entrega, su constancia
+            # «retenida» -- sin dejar de serlo: la corrida siguiente lo rehace.
+            hacia = Estado.RETENIDO
         elif retiene(hallazgos):
             hacia = Estado.RETENIDO
         else:
@@ -254,4 +276,6 @@ class MotorDeGarantia:
         if invalida is not None:
             return Veredicto(False, tuple(hallazgos))
         self._mover(pdf, hacia, paginas)
-        return Veredicto(hacia not in (Estado.FALLIDO, Estado.RETENIDO), tuple(hallazgos))
+        # La etapa que lo retiene lo para; las de un PDF ya retenido, sólo si frenan.
+        sigue = hacia is not Estado.FALLIDO and not (hacia is Estado.RETENIDO and estado is not Estado.RETENIDO)
+        return Veredicto(sigue, tuple(hallazgos))
