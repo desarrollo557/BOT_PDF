@@ -356,6 +356,73 @@ class TestAlTerminarUnaCaja:
         assert openpyxl.load_workbook(ruta).sheetnames == ["UPD2320047", "UPD2321099"]
 
 
+class TestLosLibrosDelLoteUnenEscrituras:
+    """Excel #10 (2026-12-09): con N PDF del lote terminando a la vez eran N
+    reescrituras de los tres libros, cada una con todo. Quien termina mientras
+    otra espera turno no encola una más: la que espera ya lo cuenta."""
+
+    def test_los_que_llegan_mientras_otra_espera_no_encolan_otra(self, monkeypatch):
+        import asyncio
+
+        from resolutions.api import ejecucion
+
+        escrituras: list[str] = []
+
+        async def ir():
+            suelta = asyncio.Event()
+
+            async def escribir(ctx, batch_id):
+                escrituras.append(batch_id)
+                if len(escrituras) == 1:
+                    await suelta.wait()
+
+            monkeypatch.setattr(ejecucion, "_escribir_los_libros_del_lote", escribir)
+            primera = asyncio.create_task(ejecucion._indice_del_lote(None, "lote-unir"))
+            await asyncio.sleep(0)
+            # La primera escribe; la segunda espera turno; la tercera y la cuarta, nada.
+            segunda = asyncio.create_task(ejecucion._indice_del_lote(None, "lote-unir"))
+            await asyncio.sleep(0)
+            await ejecucion._indice_del_lote(None, "lote-unir")
+            await ejecucion._indice_del_lote(None, "lote-unir")
+            suelta.set()
+            await asyncio.gather(primera, segunda)
+
+        asyncio.run(ir())
+        assert escrituras == ["lote-unir", "lote-unir"]
+        assert "lote-unir" not in ejecucion._LOTES_EN_ESPERA
+
+    def test_la_que_esperaba_y_se_cancela_no_deja_al_lote_sin_escribir(self, monkeypatch):
+        import asyncio
+
+        from resolutions.api import ejecucion
+
+        escrituras: list[str] = []
+
+        async def ir():
+            suelta = asyncio.Event()
+
+            async def escribir(ctx, batch_id):
+                escrituras.append(batch_id)
+                if len(escrituras) == 1:
+                    await suelta.wait()
+
+            monkeypatch.setattr(ejecucion, "_escribir_los_libros_del_lote", escribir)
+            primera = asyncio.create_task(ejecucion._indice_del_lote(None, "lote-cancelar"))
+            await asyncio.sleep(0)
+            esperando = asyncio.create_task(ejecucion._indice_del_lote(None, "lote-cancelar"))
+            await asyncio.sleep(0)
+            esperando.cancel()
+            await asyncio.gather(esperando, return_exceptions=True)
+            suelta.set()
+            await primera
+            # La siguiente que termina sí escribe.
+            await ejecucion._indice_del_lote(None, "lote-cancelar")
+
+        asyncio.run(ir())
+        assert escrituras == ["lote-cancelar", "lote-cancelar"]
+        assert "lote-cancelar" not in ejecucion._LOTES_EN_ESPERA
+
+
 class TestInventarioDeProcesos:
     """El general del bot: una fila por PDF procesado, termine bien o falle."""
 

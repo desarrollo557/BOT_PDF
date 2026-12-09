@@ -452,6 +452,49 @@ class TestLaPlanilla:
             (1, "100C000236", "UPD0000003"),
         ]
 
+    def test_el_general_no_vuelve_a_abrir_las_planillas_que_no_cambiaron(self, tmp_path, monkeypatch):
+        """Excel #9 (2026-12-09): la corrida lo reescribe cada poco y abría todas las planillas cada vez."""
+        import os
+
+        from resolutions.api.worker import kingspan
+
+        def upd(caja, numero, desde):
+            fila = FilaKingspan(asunto="NOTAS INTERNAS", desde=desde, hasta=desde)
+            celdas = celdas_kingspan(
+                fila, orden=1, caja=caja, upd=numero, settings={}, inventariado=date(2026, 10, 26)
+            )
+            ruta = tmp_path / caja / numero / f"{numero}{INVENTORY_SUFFIX}"
+            escritor().write_cells([celdas], ruta)
+            return ruta
+
+        upd("100C000235", "UPD0000002", "B")
+        primera = upd("100C000235", "UPD0000001", "A")
+        abiertas: list = []
+        leer = kingspan._filas_escritas
+
+        def contar(planilla):
+            abiertas.append(planilla.name)
+            return leer(planilla)
+
+        monkeypatch.setattr(kingspan, "_filas_escritas", contar)
+        lecturas: dict = {}
+
+        def filas():
+            general = inventario_general(tmp_path, lecturas=lecturas)
+            hoja = openpyxl.load_workbook(general)[HOJA]
+            return [(f[0], f[15]) for f in hoja.iter_rows(min_row=PRIMERA_FILA, max_col=27, values_only=True)]
+
+        assert filas() == [(1, "UPD0000001"), (2, "UPD0000002")]
+        assert len(abiertas) == 2
+        # Otra vez: ninguna se abre, y el N° ORDEN sale igual (lo guardado no se numera encima).
+        assert filas() == [(1, "UPD0000001"), (2, "UPD0000002")]
+        assert len(abiertas) == 2
+        # Una que cambió se vuelve a abrir, y sólo ésa; una nueva también.
+        os.utime(primera, ns=(primera.stat().st_atime_ns, primera.stat().st_mtime_ns + 10**9))
+        upd("100C000236", "UPD0000003", "C")
+        assert filas() == [(1, "UPD0000001"), (2, "UPD0000002"), (1, "UPD0000003")]
+        assert sorted(abiertas[2:]) == [primera.name, f"UPD0000003{INVENTORY_SUFFIX}"]
+
     def test_sin_inventarios_no_hay_general(self, tmp_path):
         assert inventario_general(tmp_path) is None
 

@@ -540,6 +540,8 @@ class FolderRun:
     indices: dict[str, Path] = field(default_factory=dict, repr=False)
     #: Lo ya leído de cada FUID del destino, para no releerlos todos cada vez.
     lecturas_de_fuid: dict = field(default_factory=dict, repr=False)
+    #: Y de cada inventario de UPD de Kingspan, para su general (Excel #9).
+    lecturas_de_kingspan: dict = field(default_factory=dict, repr=False)
     #: Y de cada Índice Electrónico entregado, para el libro general.
     lecturas_de_indices: dict = field(default_factory=dict, repr=False)
     #: La versión de cada índice de NIC, por su ruta: sube cada vez que la
@@ -5238,7 +5240,11 @@ class FolderRunner:
             # la entrega, no uno por UPD.
             from .worker.kingspan import NOMBRE_DEL_GENERAL, inventario_general
 
-            self._escribir_general(run, NOMBRE_DEL_GENERAL, lambda: inventario_general(run.destination))
+            self._escribir_general(
+                run,
+                NOMBRE_DEL_GENERAL,
+                lambda: inventario_general(run.destination, lecturas=run.lecturas_de_kingspan),
+            )
         self._escribir_el_analisis(run, analisis, avisos)
 
     @staticmethod

@@ -35,6 +35,11 @@ logger = logging.getLogger(__name__)
 #: Uno por lote: dos cajas del mismo lote que terminan a la vez no escriben el
 #: mismo libro a la vez.
 _LIBROS_DE_LOTE: dict[str, asyncio.Lock] = {}
+#: La escritura de cada lote que espera su turno. Quien termina mientras
+#: otra espera no encola una más: la que espera lee el lote al entrar y ya
+#: lo cuenta. Con N PDF terminando a la vez eran N reescrituras de los tres
+#: libros del lote, cada una con todo (Excel #10, 2026-12-09).
+_LOTES_EN_ESPERA: dict[str, object] = {}
 
 
 async def _indice_del_lote(ctx: Contexto, batch_id: str) -> None:
@@ -51,7 +56,29 @@ async def _indice_del_lote(ctx: Contexto, batch_id: str) -> None:
     que los libros se rehacen cada vez que termina uno. Siempre dicen todo lo
     terminado, y con el último quedan completos. Que fallen no toca la entrega
     de cada PDF, que ya está en el disco.
+
+    Si ya hay una escritura del lote esperando su turno, no se encola otra:
+    ésa lee el lote cuando entra y cuenta también este PDF.
     """
+    if batch_id in _LOTES_EN_ESPERA:
+        return
+    turno = object()
+    _LOTES_EN_ESPERA[batch_id] = turno
+    candado = _LIBROS_DE_LOTE.setdefault(batch_id, asyncio.Lock())
+    try:
+        async with candado:
+            # Ya dentro: quien termine desde aquí necesita otra escritura.
+            if _LOTES_EN_ESPERA.get(batch_id) is turno:
+                del _LOTES_EN_ESPERA[batch_id]
+            await _escribir_los_libros_del_lote(ctx, batch_id)
+    finally:
+        # Cancelada mientras esperaba: que la siguiente no se quede sin escribir.
+        if _LOTES_EN_ESPERA.get(batch_id) is turno:
+            del _LOTES_EN_ESPERA[batch_id]
+
+
+async def _escribir_los_libros_del_lote(ctx: Contexto, batch_id: str) -> None:
+    """Los tres libros del lote con lo que el registro dice ahora. Con el candado del lote tomado."""
     lote = ctx.registry.get_batch(batch_id)
     if lote is None:
         return
@@ -60,29 +87,27 @@ async def _indice_del_lote(ctx: Contexto, batch_id: str) -> None:
         t.id for t in trabajos if t.state is JobState.DONE and (t.report or {}).get("indice_electronico")
     ]
     carpeta = carpeta_del_lote(ctx.settings.output_dir, batch_id)
-    candado = _LIBROS_DE_LOTE.setdefault(batch_id, asyncio.Lock())
-    async with candado:
-        try:
-            if con_indice:
-                await asyncio.to_thread(libro_de_indices, ctx.settings.output_dir, con_indice, carpeta)
-            await asyncio.to_thread(
-                fuid_general,
-                ctx.settings.output_dir,
-                trabajos,
-                carpeta,
-                destino_de=lambda t: document_folder(t.filename),
-            )
-            await asyncio.to_thread(
-                inventario_de_procesos,
-                trabajos,
-                carpeta,
-                origen=lote.name,
-                clase_de_origen="Lote",
-                operador=next((t.operator for t in trabajos if t.operator), None),
-                destino_de=lambda t: document_folder(t.filename),
-            )
-        except Exception:  # noqa: BLE001 - los PDF ya están entregados
-            logger.warning("no se pudieron escribir los inventarios del lote %s", batch_id, exc_info=True)
+    try:
+        if con_indice:
+            await asyncio.to_thread(libro_de_indices, ctx.settings.output_dir, con_indice, carpeta)
+        await asyncio.to_thread(
+            fuid_general,
+            ctx.settings.output_dir,
+            trabajos,
+            carpeta,
+            destino_de=lambda t: document_folder(t.filename),
+        )
+        await asyncio.to_thread(
+            inventario_de_procesos,
+            trabajos,
+            carpeta,
+            origen=lote.name,
+            clase_de_origen="Lote",
+            operador=next((t.operator for t in trabajos if t.operator), None),
+            destino_de=lambda t: document_folder(t.filename),
+        )
+    except Exception:  # noqa: BLE001 - los PDF ya están entregados
+        logger.warning("no se pudieron escribir los inventarios del lote %s", batch_id, exc_info=True)
 
 
 #: El cupo de cada lote -- o de las cargas sueltas -- cuando el operador eligió

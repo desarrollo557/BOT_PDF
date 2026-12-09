@@ -653,12 +653,16 @@ def _filas_escritas(planilla: Path) -> list[list[object]]:
         libro.close()
 
 
-def inventario_general(destino: Path) -> Path | None:
+def inventario_general(destino: Path, *, lecturas: dict | None = None) -> Path | None:
     """El inventario de toda la carpeta: las filas de cada UPD en un solo libro.
 
     Es como se entrega el oficial: un libro, ordenado por caja y UPD, con el
     N° ORDEN empezando en 1 en cada caja. Se arma con lo que hay en el destino,
     así que también cuenta las UPD de una corrida anterior que se retoma.
+
+    ``lecturas`` guarda lo leído de cada planilla con su fecha: la corrida lo
+    reescribe cada poco y abría con openpyxl todas las planillas del destino
+    cada vez (Excel #9, 2026-12-09). Una que cambió se vuelve a leer.
     """
     filas: list[list[object]] = []
     raiz = Path(destino)
@@ -668,7 +672,7 @@ def inventario_general(destino: Path) -> Path | None:
         if any(parte.startswith("_") for parte in planilla.relative_to(raiz).parts[:-1]):
             continue
         try:
-            filas.extend(_filas_escritas(planilla))
+            filas.extend(_filas_de_la_planilla(planilla, lecturas))
         except Exception:  # noqa: BLE001 - una planilla ilegible no tumba el general
             logger.warning("no se pudo leer el inventario %s", planilla, exc_info=True)
     if not filas:
@@ -680,6 +684,18 @@ def inventario_general(destino: Path) -> Path | None:
         caja_anterior = fila[_CAJA]
         fila[_ORDEN] = orden
     return escritor().write_cells(filas, Path(destino) / NOMBRE_DEL_GENERAL)
+
+
+def _filas_de_la_planilla(planilla: Path, lecturas: dict | None) -> list[list[object]]:
+    """Sus filas, de ``lecturas`` si no cambió desde que se leyó; siempre una copia, que el general numera."""
+    if lecturas is None:
+        return _filas_escritas(planilla)
+    fecha = planilla.stat().st_mtime_ns
+    guardada = lecturas.get(str(planilla))
+    if guardada is None or guardada[0] != fecha:
+        guardada = (fecha, _filas_escritas(planilla))
+        lecturas[str(planilla)] = guardada
+    return [list(fila) for fila in guardada[1]]
 
 
 def _open_source(taller: Taller):
