@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 from datetime import date
+from pathlib import Path
 
 import pytest
 
@@ -161,6 +162,77 @@ class TestElLibroGeneralNoReleeLoQueNoCambio:
         assert leidas[2:] == [cambiado]
         assert primero == segundo
         assert openpyxl.load_workbook(segundo).sheetnames == ["UPD1", "UPD2"]
+
+
+class TestElLibroGeneralNoMiraElDiscoSinMotivo:
+    """H7 (2026-12-09): además de no releerlos, a mitad de corrida no se mira la
+    fecha en el disco de los índices que la corrida no tocó: con 6 000 NIC eran
+    6 000 consultas a la red en cada escritura del general."""
+
+    def test_solo_mira_los_que_subieron_de_version(self, tmp_path, monkeypatch):
+        import os
+
+        from resolutions.api import indices
+
+        rutas = []
+        for caja in ("UPD1", "UPD2"):
+            escribir_indice(tmp_path / caja, _filas(2, caja), territorial="CESAR", nombre_del_expediente=caja)
+            rutas.append((caja, tmp_path / caja / indice_electronico.NOMBRE_DEL_INDICE))
+        de_los_indices = {ruta for _, ruta in rutas}
+        miradas: list = []
+        leidas: list = []
+        mirar = Path.stat
+        leer = indices.leer_indice
+
+        def mirar_contando(self, *args, **kwargs):
+            if self in de_los_indices:
+                miradas.append(self)
+            return mirar(self, *args, **kwargs)
+
+        def leer_contando(ruta):
+            leidas.append(ruta)
+            return leer(ruta)
+
+        monkeypatch.setattr(Path, "stat", mirar_contando)
+        monkeypatch.setattr(indices, "leer_indice", leer_contando)
+        lecturas: dict = {}
+        vistos: dict = {}
+        versiones = {str(ruta): 1 for _, ruta in rutas}
+
+        def escribir():
+            return indices.libro_de_indices_de(
+                rutas, tmp_path / "general", lecturas=lecturas, vistos=vistos, versiones=dict(versiones)
+            )
+
+        primero = escribir()
+        assert len(miradas) == 2 and len(leidas) == 2
+        # Sin tocar ninguno: ni se mira el disco ni se lee.
+        escribir()
+        assert len(miradas) == 2 and len(leidas) == 2
+        # La corrida reescribe uno: sube de versión y sólo ése se mira y se lee.
+        cambiado = rutas[0][1]
+        os.utime(cambiado, ns=(cambiado.stat().st_atime_ns, cambiado.stat().st_mtime_ns + 10**9))
+        del miradas[2:]
+        versiones[str(cambiado)] += 1
+        segundo = escribir()
+        assert miradas[2:] == [cambiado] and leidas[2:] == [cambiado]
+        # La revisión de todos (cada tanto, y al cerrar): se mira cada uno, y
+        # sólo se relee lo que cambió en el disco, aquí nada.
+        vistos.clear()
+        del miradas[:]
+        escribir()
+        assert sorted(miradas) == sorted(de_los_indices) and len(leidas) == 3
+        assert primero == segundo
+        assert openpyxl.load_workbook(segundo).sheetnames == ["UPD1", "UPD2"]
+
+    def test_sin_versiones_mira_cada_uno_como_siempre(self, tmp_path):
+        from resolutions.api import indices
+
+        escribir_indice(tmp_path / "UPD1", _filas(2, "UPD1"), territorial="CESAR", nombre_del_expediente="UPD1")
+        ruta = tmp_path / "UPD1" / indice_electronico.NOMBRE_DEL_INDICE
+        vistos: dict = {}
+        indices.libro_de_indices_de([("UPD1", ruta)], tmp_path / "general", lecturas={}, vistos=vistos)
+        assert vistos == {}
 
 
 class TestUnaHojaPorCaja:

@@ -2574,9 +2574,9 @@ class TestElPrincipalEnUnaCorridaDeVerdad:
         for n, motor in enumerate(motores):
             escribir = motor._escribir_generales
 
-            def anotando(run, con_indice=True, n=n, escribir=escribir):
+            def anotando(run, con_indice=True, n=n, escribir=escribir, **opciones):
                 escritos.append((n, con_indice))
-                escribir(run, con_indice=con_indice)
+                escribir(run, con_indice=con_indice, **opciones)
 
             motor._escribir_generales = anotando
 

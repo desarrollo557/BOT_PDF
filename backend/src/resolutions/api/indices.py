@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 from ..adapters.indice_electronico import (
@@ -94,6 +94,8 @@ def libro_de_indices_de(
     nombre_del_archivo: str = NOMBRE_DEL_INDICE,
     *,
     lecturas: dict | None = None,
+    vistos: dict[str, int] | None = None,
+    versiones: Mapping[str, int] | None = None,
 ) -> Path | None:
     """El libro con estos índices: (nombre de la caja, su «00.INDICE ELECTRONICO.xlsx»).
 
@@ -105,11 +107,17 @@ def libro_de_indices_de(
     general: el libro se reescribe cada 45 s, y releer todos los índices cada
     vez eran minutos con treinta mil cajas (2026-10-27). Uno que cambió en el
     disco se vuelve a leer.
+
+    ``vistos`` y ``versiones``: la versión con la que se leyó cada índice y
+    la que tiene ahora en la corrida. Si son la misma, ni siquiera se mira
+    su fecha en el disco: con 6 000 NIC eran 6 000 consultas a la red en
+    cada escritura (H7, 2026-12-09). Sin ellos, se mira cada uno.
     """
     cajas = []
     for nombre, ruta in rutas:
         try:
-            indice = _filas_de(ruta, lecturas, leer_indice)
+            version = versiones.get(str(ruta), 0) if versiones is not None else None
+            indice = _filas_de(ruta, lecturas, leer_indice, version=version, vistos=vistos)
         except Exception:  # noqa: BLE001 - una caja ilegible no tumba el libro
             logger.warning("no se pudo leer el índice %s", ruta, exc_info=True)
             continue
@@ -439,14 +447,31 @@ def fuid_general_de(
     )
 
 
-def _filas_de(ruta: Path, lecturas: dict | None, leer):
-    """Las filas de un FUID, de ``lecturas`` si no cambió desde que se leyó."""
+def _filas_de(
+    ruta: Path,
+    lecturas: dict | None,
+    leer,
+    *,
+    version: int | None = None,
+    vistos: dict[str, int] | None = None,
+):
+    """Las filas de un FUID, de ``lecturas`` si no cambió desde que se leyó.
+
+    Con ``version`` y ``vistos``: si se leyó con esa misma versión, sin mirar
+    el disco; si no, se mira su fecha y se apunta la versión.
+    """
     if lecturas is None:
         return leer(ruta)
-    fecha = ruta.stat().st_mtime_ns
-    guardada = lecturas.get(str(ruta))
-    if guardada is not None and guardada[0] == fecha:
+    clave = str(ruta)
+    guardada = lecturas.get(clave)
+    if guardada is not None and vistos is not None and version is not None and vistos.get(clave) == version:
         return guardada[1]
-    leidas = leer(ruta)
-    lecturas[str(ruta)] = (fecha, leidas)
+    fecha = ruta.stat().st_mtime_ns
+    if guardada is not None and guardada[0] == fecha:
+        leidas = guardada[1]
+    else:
+        leidas = leer(ruta)
+        lecturas[clave] = (fecha, leidas)
+    if vistos is not None and version is not None:
+        vistos[clave] = version
     return leidas

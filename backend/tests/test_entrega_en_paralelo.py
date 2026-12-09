@@ -696,7 +696,7 @@ class TestLosGeneralesDeUnoSolo:
     def test_a_mitad_los_escribe_solo_el_principal_y_sin_el_indice_general(self, ajustes, tmp_path, monkeypatch):
         motor = _motor(ajustes, {})
         escritos: list[bool] = []
-        monkeypatch.setattr(motor, "_escribir_generales", lambda run, con_indice=True: escritos.append(con_indice))
+        monkeypatch.setattr(motor, "_escribir_generales", lambda run, con_indice=True, **_: escritos.append(con_indice))
         monkeypatch.setattr(motor, "_escribir_control", lambda run: None)
         # El que no es el principal: no escribe, ni pregunta por el turno, y no lo reintenta en el acto.
         otro = _CoordinacionDePrueba(principal=False)
@@ -726,7 +726,7 @@ class TestLosGeneralesDeUnoSolo:
         # de este arreglo nadie los escribía (2026-11-27).
         motor = _motor(ajustes, {})
         escritos: list[bool] = []
-        monkeypatch.setattr(motor, "_escribir_generales", lambda run, con_indice=True: escritos.append(con_indice))
+        monkeypatch.setattr(motor, "_escribir_generales", lambda run, con_indice=True, **_: escritos.append(con_indice))
         monkeypatch.setattr(motor, "_escribir_control", lambda run: None)
         nadie = _CoordinacionDePrueba(principal=False, sin_principal=True)
         run = self._corrida(tmp_path, nadie)
@@ -736,7 +736,7 @@ class TestLosGeneralesDeUnoSolo:
     def test_un_equipo_solo_los_escribe_como_siempre(self, ajustes, tmp_path, monkeypatch):
         motor = _motor(ajustes, {})
         escritos: list[bool] = []
-        monkeypatch.setattr(motor, "_escribir_generales", lambda run, con_indice=True: escritos.append(con_indice))
+        monkeypatch.setattr(motor, "_escribir_generales", lambda run, con_indice=True, **_: escritos.append(con_indice))
         monkeypatch.setattr(motor, "_escribir_control", lambda run: None)
         run = self._corrida(tmp_path, None)
         motor._escribir_todo_lo_general(run, a_mitad=True)
@@ -746,6 +746,64 @@ class TestLosGeneralesDeUnoSolo:
         run = self._corrida(tmp_path, _CoordinacionDePrueba(principal=False, vivos=1))
         motor._escribir_todo_lo_general(run, a_mitad=True)
         assert escritos == [True, True]
+
+
+class TestLosGeneralesAMitadDeCorrida:
+    """H7 (2026-12-09): la espera entre dos escrituras crece con lo que tardan, y los
+    índices de NIC se miran todos en el disco sólo cada tanto, al detener y al cerrar."""
+
+    def test_la_espera_es_como_poco_tres_veces_lo_que_duro_la_ultima(self, ajustes, tmp_path, monkeypatch):
+        motor = _motor(ajustes, {})
+        run = FolderRun(id="r1", source=tmp_path / "origen", destination=tmp_path / "destino", task="segment")
+        esperas: list[float] = []
+
+        async def dormir(segundos):
+            esperas.append(segundos)
+
+        monkeypatch.setattr(folders.asyncio, "sleep", dormir)
+        monkeypatch.setattr(motor, "_escribir_todo_lo_general", lambda run, **_: None)
+        run.generales_pendientes = True
+        run.generales_en = time.monotonic()
+        run.generales_duran = 100.0
+        asyncio.run(motor._escribir_generales_luego(run))
+        assert len(esperas) == 1 and 290 < esperas[0] <= 300
+        # Con una escritura corta, el plazo de siempre.
+        run.generales_pendientes = True
+        run.generales_en = time.monotonic()
+        run.generales_duran = 2.0
+        asyncio.run(motor._escribir_generales_luego(run))
+        assert folders.INVENTARIO_GENERAL_CADA - 10 < esperas[1] <= folders.INVENTARIO_GENERAL_CADA
+
+    def test_los_indices_se_revisan_todos_cada_tanto_al_detener_y_al_cerrar(self, ajustes, tmp_path, monkeypatch):
+        motor = _motor(ajustes, {})
+        revisiones: list[bool] = []
+        monkeypatch.setattr(
+            motor,
+            "_escribir_generales",
+            lambda run, con_indice=True, revisar_indices=True: revisiones.append(revisar_indices),
+        )
+        monkeypatch.setattr(motor, "_escribir_control", lambda run: None)
+        for lo_demas in ("_escribir_inventario_de_actas", "_write_manifest", "_limpiar_las_copias"):
+            monkeypatch.setattr(motor, lo_demas, lambda run, **_: None)
+        run = FolderRun(id="r1", source=tmp_path / "origen", destination=tmp_path / "destino", task="segment")
+        run.coordinacion = _CoordinacionDePrueba(principal=True, vivos=1)
+        motor._escribir_todo_lo_general(run, a_mitad=True)
+        run.indices_revisados_en = time.monotonic()
+        motor._escribir_todo_lo_general(run, a_mitad=True)
+        run.indices_revisados_en = time.monotonic() - folders.INDICES_REVISADOS_CADA
+        motor._escribir_todo_lo_general(run, a_mitad=True)
+        run.indices_revisados_en = time.monotonic()
+        motor._dejar_escrito_al_detener(run)
+        motor._escribir_todo_lo_general(run)
+        assert revisiones == [True, False, True, True, True]
+        assert run.generales_duran >= 0
+
+    def test_anotar_un_indice_sube_su_version(self, tmp_path):
+        run = FolderRun(id="r1", source=tmp_path / "origen", destination=tmp_path / "destino", task="segment")
+        ruta = tmp_path / "destino" / "1000265" / "00.INDICE ELECTRONICO.xlsx"
+        run.anotar_indice("1000265", ruta)
+        run.anotar_indice("1000265", ruta)
+        assert run.indices == {"1000265": ruta} and run.indices_version == {str(ruta): 2}
 
 
 class TestLaSegundaPasada:

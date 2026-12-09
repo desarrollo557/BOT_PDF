@@ -171,6 +171,17 @@ FUID_DE_CARPETA_CADA = 20.0
 #: vueltas al día contra el destino (2026-11-25). Los definitivos, con todo,
 #: los escribe el principal al cerrar.
 INVENTARIO_GENERAL_CADA_COMPARTIDA = 15 * 60.0
+#: La espera entre dos escrituras de los generales a mitad de corrida es, como
+#: poco, tantas veces lo que duró la última: con 6 000 NIC una escritura podía
+#: pasar de los 45 s y la siguiente empezaba al terminar, sin respiro para la
+#: red (H7, 2026-12-09). Así escribir los generales es, como mucho, un cuarto
+#: del tiempo de la corrida.
+GENERALES_VECES_LO_QUE_DURAN = 3
+#: A mitad de corrida, el índice de un NIC que la corrida no tocó desde que lo
+#: leyó no se vuelve a mirar en el disco: era una consulta a la red por cada
+#: NIC en cada escritura (H7). Cada tanto, y siempre al cerrar o detener, se
+#: miran todos, por si otro -- otro equipo, la corrección del RE -- lo cambió.
+INDICES_REVISADOS_CADA = 10 * 60.0
 #: Cuánto espera el turno de los generales quien escribe los de a mitad de
 #: corrida: si está ocupado, ya los está escribiendo otro.
 ESPERA_DEL_TURNO_A_MITAD = 30.0
@@ -531,6 +542,16 @@ class FolderRun:
     lecturas_de_fuid: dict = field(default_factory=dict, repr=False)
     #: Y de cada Índice Electrónico entregado, para el libro general.
     lecturas_de_indices: dict = field(default_factory=dict, repr=False)
+    #: La versión de cada índice de NIC, por su ruta: sube cada vez que la
+    #: corrida lo escribe o lo anota (``anotar_indice``). Y la versión con la
+    #: que se leyó por última vez para el libro general: si es la misma, a
+    #: mitad de corrida no se vuelve a mirar el disco (H7, 2026-12-09).
+    indices_version: dict[str, int] = field(default_factory=dict, repr=False)
+    indices_vistos: dict[str, int] = field(default_factory=dict, repr=False)
+    #: Cuándo se miraron en el disco todos los índices por última vez.
+    indices_revisados_en: float = 0.0
+    #: Lo que duró la última escritura de los generales (segundos).
+    generales_duran: float = 0.0
     #: Lo que cada PDF entregado sumó a la corrida -- sus filas de actas, sus
     #: unidades del manifiesto, sus resoluciones --, para retirarlo si el mismo
     #: PDF se rehace en la vuelta final: se sumaba dos veces.
@@ -674,6 +695,11 @@ class FolderRun:
             RunState.WATCHING,
             RunState.RECOVERING,
         )
+
+    def anotar_indice(self, clave: str, ruta: Path) -> None:
+        """El índice de una caja en el libro general, con su versión al día: se volverá a leer."""
+        self.indices[clave] = ruta
+        self.indices_version[str(ruta)] = self.indices_version.get(str(ruta), 0) + 1
 
     def garantia_al_cerrar(self) -> dict[str, object]:
         """El cuadre final de la garantía de la entrega, con su libro ya en el disco."""
@@ -1866,7 +1892,7 @@ class FolderRunner:
         toca --, y los definitivos el principal que cierre.
         """
         self._escribir_inventario_de_actas(run)
-        self._escribir_todo_lo_general(run, a_mitad=run.coordinacion is not None)
+        self._escribir_todo_lo_general(run, a_mitad=run.coordinacion is not None, revisar_indices=True)
         self._write_manifest(run)
         self._limpiar_las_copias(run)
 
@@ -3066,12 +3092,12 @@ class FolderRunner:
             # carpeta del NIC sin volver a procesarlo.
             run.cajas_por_ordenar.add(carpeta)
         elif self._plana(run) and constancia.indice is not None:
-            run.indices[carpeta.name] = carpeta / NOMBRE_DEL_INDICE
+            run.anotar_indice(carpeta.name, carpeta / NOMBRE_DEL_INDICE)
         elif nombre_del_indice in entregados:
-            run.indices[self._clave_del_indice(run, path, carpeta)] = carpeta / nombre_del_indice
+            run.anotar_indice(self._clave_del_indice(run, path, carpeta), carpeta / nombre_del_indice)
         elif self._plana(run) and NOMBRE_DEL_INDICE in entregados:
             # Una entrega de antes, en su subcarpeta UPD: su índice está ahí.
-            run.indices[path.stem] = self._entrega_de_antes(run, path) / NOMBRE_DEL_INDICE
+            run.anotar_indice(path.stem, self._entrega_de_antes(run, path) / NOMBRE_DEL_INDICE)
 
     @staticmethod
     def _clave_del_indice(run: FolderRun, origin: Path, carpeta: Path) -> str:
@@ -4876,6 +4902,7 @@ class FolderRunner:
     async def _escribir_generales_luego(self, run: FolderRun) -> None:
         while run.generales_pendientes:
             cada = INVENTARIO_GENERAL_CADA if run.coordinacion is None else INVENTARIO_GENERAL_CADA_COMPARTIDA
+            cada = max(cada, GENERALES_VECES_LO_QUE_DURAN * run.generales_duran)
             espera = cada - (time.monotonic() - run.generales_en)
             if run.generales_en and espera > 0:
                 await asyncio.sleep(espera)
@@ -4943,7 +4970,9 @@ class FolderRunner:
         except Exception:  # noqa: BLE001 - la entrega ya está
             logger.warning("no se pudo escribir la auditoría de la corrida", exc_info=True)
 
-    def _escribir_todo_lo_general(self, run: FolderRun, *, a_mitad: bool = False) -> None:
+    def _escribir_todo_lo_general(
+        self, run: FolderRun, *, a_mitad: bool = False, revisar_indices: bool | None = None
+    ) -> None:
         """Los Excel generales de la raíz del destino.
 
         ``a_mitad``: los que se escriben mientras la carpeta corre. Con otros
@@ -4960,6 +4989,9 @@ class FolderRunner:
         """
         coordinacion = run.coordinacion
         compartida = coordinacion is not None and not coordinacion.retirado
+        # Los definitivos -- al cerrar, al detener -- miran en el disco cada índice.
+        if revisar_indices is None:
+            revisar_indices = not a_mitad or time.monotonic() - run.indices_revisados_en >= INDICES_REVISADOS_CADA
         # Con otros equipos, los Excel de la raíz de uno en uno entre todos:
         # dos reemplazando el mismo archivo a la vez lo dejarían roto.
         if compartida and (coordinacion.desplazado or coordinacion.por_que_no_vale() is not None):
@@ -4991,9 +5023,11 @@ class FolderRunner:
         )
         try:
             with turno, run.cerrojo_generales:
+                inicio = time.monotonic()
                 self._escribir_control(run)
-                self._escribir_generales(run, con_indice=not a_mitad)
+                self._escribir_generales(run, con_indice=not a_mitad, revisar_indices=revisar_indices)
                 run.generales_en = time.monotonic()
+                run.generales_duran = run.generales_en - inicio
         except CerrojoOcupado as error:
             # Se vuelven a pedir en su plazo, no en el acto: reintentarlo enseguida
             # eran otros diez minutos preguntando por el turno.
@@ -5117,7 +5151,9 @@ class FolderRunner:
                 "estar al día, vuelva a lanzar la carpeta.",
             )
 
-    def _escribir_generales(self, run: FolderRun, *, con_indice: bool = True) -> None:
+    def _escribir_generales(
+        self, run: FolderRun, *, con_indice: bool = True, revisar_indices: bool = True
+    ) -> None:
         """Los dos inventarios generales en la raíz del destino.
 
         Lo pidió el operador: dentro de la carpeta de cada PDF, el inventario de
@@ -5142,6 +5178,9 @@ class FolderRunner:
         with run.cerrojo:
             filas = list(run.procesos.values())
             indices = sorted(run.indices.items())
+            # Antes de mirar el disco: un índice que se reescriba mientras
+            # tanto sube de versión y se vuelve a leer la vez siguiente.
+            versiones = dict(run.indices_version)
             carpetas_con_fuid = self._carpetas_con_fuid(run)
             analisis = self._filas_del_analisis(run)
             avisos = list(run.avisos)
@@ -5171,9 +5210,21 @@ class FolderRunner:
         )
         if con_indice:
             if indices:
+                if revisar_indices:
+                    run.indices_vistos.clear()
                 self._escribir_general(
-                    run, NOMBRE_DEL_INDICE, lambda: libro_de_indices_de(indices, run.destination, lecturas=run.lecturas_de_indices)
+                    run,
+                    NOMBRE_DEL_INDICE,
+                    lambda: libro_de_indices_de(
+                        indices,
+                        run.destination,
+                        lecturas=run.lecturas_de_indices,
+                        vistos=run.indices_vistos,
+                        versiones=versiones,
+                    ),
                 )
+                if revisar_indices:
+                    run.indices_revisados_en = time.monotonic()
             self._escribir_general(
                 run, NOMBRE_DEL_FUID_GENERAL, lambda: self._escribir_el_fuid_general(run, fuids, del_inventario)
             )
@@ -5951,7 +6002,7 @@ class FolderRunner:
                         carpeta, self._nombre_del_indice(run, origin, hoja.name)
                     )
                     _copiar(hoja, destino_del_indice)
-                    run.indices[self._clave_del_indice(run, origin, carpeta)] = destino_del_indice
+                    run.anotar_indice(self._clave_del_indice(run, origin, carpeta), destino_del_indice)
                     if entrega.archivos is not None:
                         entrega.archivos.append(destino_del_indice)
             except OSError as error:
@@ -7502,7 +7553,7 @@ class FolderRunner:
                         # En el libro general, una hoja por NIC y no una por UPD.
                         for _, constancia in leidas:
                             run.indices.pop(Path(constancia.origen).stem, None)
-                        run.indices[carpeta.name] = indice
+                        run.anotar_indice(carpeta.name, indice)
                     if len(filas) != len(plan):
                         self._avisar(
                             run,
@@ -7511,7 +7562,7 @@ class FolderRunner:
                         )
                 elif NOMBRE_DEL_INDICE in nombres:
                     with run.cerrojo:
-                        run.indices[carpeta.name] = carpeta / NOMBRE_DEL_INDICE
+                        run.anotar_indice(carpeta.name, carpeta / NOMBRE_DEL_INDICE)
             except Exception as error:  # noqa: BLE001 - las entregas ya están hechas
                 logger.warning("no se pudo ordenar la carpeta %s", carpeta, exc_info=True)
                 self._avisar(run, f"«{carpeta.name}»: no se pudo ordenar la carpeta del NIC: {explicar_fallo(error)}")
