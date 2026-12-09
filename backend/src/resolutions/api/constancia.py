@@ -190,6 +190,16 @@ def leer_si_hay(ruta: Path) -> tuple[Constancia | None, bool]:
     return _de_los_datos(datos, ruta), True
 
 
+def como_se_leeria(constancia: Constancia, ruta: Path) -> Constancia | None:
+    """La constancia que ``leer`` daría tras ``escribir`` esta: el mismo JSON, sin ir al disco.
+
+    Para quien la acaba de escribir con el turno de su carpeta tomado y la
+    necesita otra vez (el orden del NIC, H3a 2026-12-09): una copia propia, que
+    puede cambiar sin tocar la de quien la escribió.
+    """
+    return _de_los_datos(json.loads(json.dumps(constancia.as_dict(), ensure_ascii=False)), ruta)
+
+
 def _de_los_datos(datos: object, ruta: Path) -> Constancia | None:
     if not isinstance(datos, dict):
         return None

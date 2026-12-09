@@ -154,9 +154,15 @@ WATCH_INTERVAL = 5.0
 #: Cada cuánto, como mucho, se reescribe el Excel general mientras la carpeta
 #: corre. Con 2.600 filas cuesta doce segundos, y reescribirlo tras cada PDF
 #: sumaba seis minutos a una corrida de 41. El de la subcarpeta del PDF que
-#: acaba de terminar sí se escribe siempre, y al terminar, detener o vaciarse
-#: una carpeta vigilada se escriben todos.
+#: acaba de terminar, como mucho cada ``FUID_DE_CARPETA_CADA``; y al terminar,
+#: detener o vaciarse una carpeta vigilada se escriben todos.
 INVENTARIO_GENERAL_CADA = 45.0
+#: El FUID de una subcarpeta se reescribía entero tras cada PDF cerrado: con
+#: k PDF en la carpeta, k reescrituras que crecen, cuadrático (H4,
+#: 2026-12-09). A mitad de corrida se escribe como mucho cada tantos
+#: segundos, con todo lo que se cerró entre tanto; el cierre, detener y la
+#: carpeta vigilada que se vacía siguen escribiéndolos todos.
+FUID_DE_CARPETA_CADA = 20.0
 #: Y con varios equipos sobre el mismo destino: los escribe uno solo -- el
 #: principal desde el 2026-11-27; antes, el del rol «generales» --, y menos a
 #: menudo. Los siete reescribían los mismos Excel cada 45 s, cada reescritura
@@ -447,6 +453,10 @@ class FolderRun:
     #: a cuatro segundos, y dentro del cerrojo las entregas en paralelo hacían
     #: cola detrás (diez actas: 22 s en vez de 3, medido el 2026-10-30).
     fuid_pendientes: set[str] = field(default_factory=set, repr=False)
+    #: Cuándo se escribieron por última vez los FUID de las subcarpetas, y la
+    #: tarea que escribe los que esperan (``FUID_DE_CARPETA_CADA``).
+    fuid_escrito_en: float = 0.0
+    escritor_fuid: asyncio.Task | None = field(default=None, repr=False)
     #: Cuántas veces cambiaron las filas de cada subcarpeta, y en qué versión se
     #: escribió su FUID: al terminar se reescriben sólo las que cambiaron.
     version_de_carpeta: dict[str, int] = field(default_factory=dict, repr=False)
@@ -457,6 +467,10 @@ class FolderRun:
     #: espejo: {nombre en minúsculas: el origen que lo tiene}. Dos sueltas que
     #: se llamaran igual se pisaban al copiar (la revisión, 2026-11-13).
     nombres_de_sueltas: dict[str, dict[str, str]] = field(default_factory=dict, repr=False)
+    #: Qué orígenes reclaman cada nombre en las constancias de cada carpeta
+    #: espejo, con la versión de su carpeta de constancias: se leían todas
+    #: por cada acta suelta, bajo el cerrojo de la corrida (H5, 2026-12-09).
+    duenos_por_espejo: dict[str, tuple[int, dict[str, list[str]]]] = field(default_factory=dict, repr=False)
     #: Por qué no se pudo escribir, si falló.
     inventario_error: str | None = None
     #: El control de calidad del último inventario escrito: filas completas,
@@ -4100,6 +4114,10 @@ class FolderRunner:
         """Las filas del FUID de un PDF ya cerrado, a la corrida, y el FUID de su subcarpeta (F6)."""
         if not self._sumar_lo_cerrado(run, path):
             return
+        if time.monotonic() - run.fuid_escrito_en < FUID_DE_CARPETA_CADA:
+            # Se escribió hace poco: lo de este PDF va con la próxima tanda (H4).
+            self._pedir_los_fuid(run)
+            return
         try:
             await self._con_tope(
                 asyncio.to_thread(self._escribir_los_pendientes, run), f"El FUID de la carpeta de «{relativa}»"
@@ -4107,6 +4125,23 @@ class FolderRunner:
         except Exception as error:  # noqa: BLE001 - el PDF ya está entregado; el FUID se reescribe al cerrar
             logger.warning("no se pudo escribir el FUID de la carpeta de %s", relativa, exc_info=True)
             self._avisar(run, f"El FUID de la carpeta de «{relativa}» se escribirá al cerrar: {explicar_fallo(error)}")
+
+    def _pedir_los_fuid(self, run: FolderRun) -> None:
+        """Que los FUID de las subcarpetas que esperan se escriban al cumplirse ``FUID_DE_CARPETA_CADA``. No espera."""
+        if run.escritor_fuid is None or run.escritor_fuid.done():
+            run.escritor_fuid = asyncio.get_running_loop().create_task(self._escribir_los_fuid_luego(run))
+
+    async def _escribir_los_fuid_luego(self, run: FolderRun) -> None:
+        espera = FUID_DE_CARPETA_CADA - (time.monotonic() - run.fuid_escrito_en)
+        if espera > 0:
+            await asyncio.sleep(espera)
+        if not run.fuid_pendientes:
+            return
+        try:
+            await self._con_tope(asyncio.to_thread(self._escribir_los_pendientes, run), "Los FUID de las carpetas")
+        except Exception as error:  # noqa: BLE001 - lo entregado ya está; los FUID se reescriben al cerrar
+            logger.warning("no se pudieron escribir los FUID de las carpetas de %s", run.source, exc_info=True)
+            self._avisar(run, f"Los FUID de las carpetas se escribirán al cerrar: {explicar_fallo(error)}")
 
     async def _con_tope(self, trabajo: Awaitable, que: str, *, tope: float | None = None):
         """Lo que devuelve ``trabajo`` -- un hilo que habla con la red --, o ``SinRespuestaDeLaRed`` pasado el tope.
@@ -5523,8 +5558,14 @@ class FolderRunner:
                 logger.warning("no se pudo cerrar la constancia de %s: %s", origin.name, error)
                 self._avisar(run, f"No se pudo guardar la constancia de «{origin.name}»: {explicar_fallo(error)}")
             # La carpeta del NIC, con este UPD ya dentro: numerada seguida y con
-            # un solo índice. Con el mismo turno, que es reentrante.
-            self._ordenar_la_caja(run, carpeta)
+            # un solo índice. Con el mismo turno, que es reentrante; sin volver
+            # a listarla ni a leer la constancia que se acaba de escribir (H3a).
+            self._ordenar_la_caja(
+                run,
+                carpeta,
+                listado=entrega.listado,
+                recien=(entrega.constancia, constancia) if entrega.cerrada else None,
+            )
         return entrega
 
     def _preparar_la_entrega_plana(self, job: Job) -> _EntregaPreparada:
@@ -5684,6 +5725,10 @@ class FolderRunner:
             for entregado in entregas:
                 run.record(entregado)
         self._sumar_las_filas_hechas(run, job, origin, renombres)
+        if all(archivo.parent == carpeta for archivo in entrega.archivos):
+            entrega.listado = sorted(
+                {*listado, *(archivo.name for archivo in entrega.archivos), ruta_de_la_constancia.name}
+            )
         return entrega
 
     def _copiar_con_reintentos(
@@ -5793,6 +5838,7 @@ class FolderRunner:
             run.fuid_pendientes.clear()
         for carpeta in pendientes:
             self._escribir_inventario_de_actas(run, solo_carpeta=carpeta)
+        run.fuid_escrito_en = time.monotonic()
 
     def _entregar(
         self, run: FolderRun, job: Job, origin: Path, huella: tuple[int, int] = (0, 0)
@@ -6314,7 +6360,9 @@ class FolderRunner:
         espejo = self._espejo(run, origin)
         propio = str(self._relative(run, origin))
         duenos = run.nombres_de_sueltas.setdefault(str(espejo), {})
-        dueno = duenos.get(nombre.lower()) or self._dueno_del_nombre(espejo, nombre, propio)
+        dueno = duenos.get(nombre.lower()) or self._dueno_del_nombre(
+            espejo, nombre, propio, run.duenos_por_espejo
+        )
         if dueno is None or dueno == propio:
             duenos[nombre.lower()] = propio
             return filas
@@ -6332,30 +6380,64 @@ class FolderRunner:
         return sin_el_nombre
 
     @staticmethod
-    def _dueno_del_nombre(espejo: Path, nombre: str, propio: str) -> str | None:
+    def _dueno_del_nombre(
+        espejo: Path,
+        nombre: str,
+        propio: str,
+        memoria: dict[str, tuple[int, dict[str, list[str]]]] | None = None,
+    ) -> str | None:
         """Qué otro origen tiene ya ``nombre`` en ``espejo``, por las constancias de sus PDF; ``None`` si nadie.
 
         Un archivo con ese nombre que no reclama ninguna constancia -- de una
         entrega sin constancia, o puesto a mano -- tampoco se pisa.
+
+        Las constancias del espejo se leían enteras por cada acta suelta: con
+        cientos de actas en una carpeta, cuadrático y bajo el cerrojo de la
+        corrida (H5, 2026-12-09). Con ``memoria`` se leen una vez por versión
+        de su carpeta -- la fecha de modificación cambia cuando alguien deja
+        otra constancia --, y cada pregunta después es un ``stat``.
         """
         clave = nombre.lower()
-        try:
-            rutas = sorted((espejo / constancias.CARPETA_DE_ACTAS).glob("*.json"))
-        except OSError:
-            rutas = []
-        reclamado = False
-        for ruta in rutas:
-            otra = constancias.leer(ruta)
-            if otra is None or not any(str(a.get("ruta") or "").lower() == clave for a in otra.archivos):
-                continue
-            if otra.origen != propio:
-                return otra.origen
-            reclamado = True
+        reclaman = FolderRunner._quienes_reclaman(espejo, memoria).get(clave, [])
+        otro = next((origen for origen in reclaman if origen != propio), None)
+        if otro is not None:
+            return otro
+        reclamado = propio in reclaman
         try:
             existe = (espejo / nombre).exists()
         except OSError:
             existe = False
         return f"{nombre} (ya estaba en la carpeta)" if existe and not reclamado else None
+
+    @staticmethod
+    def _quienes_reclaman(
+        espejo: Path, memoria: dict[str, tuple[int, dict[str, list[str]]]] | None
+    ) -> dict[str, list[str]]:
+        """Cada nombre en minúsculas y los orígenes cuyas constancias lo reclaman, en el orden de sus constancias."""
+        carpeta = espejo / constancias.CARPETA_DE_ACTAS
+        try:
+            version = carpeta.stat().st_mtime_ns
+        except OSError:
+            version = -1
+        guardado = memoria.get(str(espejo)) if memoria is not None else None
+        if guardado is not None and guardado[0] == version and version != -1:
+            return guardado[1]
+        reclaman: dict[str, list[str]] = {}
+        try:
+            rutas = sorted(carpeta.glob("*.json")) if version != -1 else []
+        except OSError:
+            rutas = []
+        for ruta in rutas:
+            otra = constancias.leer(ruta)
+            if otra is None:
+                continue
+            for archivo in otra.archivos:
+                quienes = reclaman.setdefault(str(archivo.get("ruta") or "").lower(), [])
+                if otra.origen not in quienes:
+                    quienes.append(otra.origen)
+        if memoria is not None:
+            memoria[str(espejo)] = (version, reclaman)
+        return reclaman
 
     def _entregar_actas(
         self, run: FolderRun, job: Job, origin: Path, huella: tuple[int, int] = (0, 0)
@@ -7185,7 +7267,14 @@ class FolderRunner:
         self._ordenar_la_caja(run, carpeta)
         return avisos
 
-    def _ordenar_la_caja(self, run: FolderRun, carpeta: Path) -> None:
+    def _ordenar_la_caja(
+        self,
+        run: FolderRun,
+        carpeta: Path,
+        *,
+        listado: list[str] | None = None,
+        recien: tuple[Path, Constancia] | None = None,
+    ) -> None:
         """La carpeta de un NIC como un solo expediente: sus PDF seguidos y un índice.
 
         Lo dictó el operador el 2026-10-22 ante «DESTINO\\1002194» con dos UPD:
@@ -7211,6 +7300,12 @@ class FolderRunner:
         Sólo toca lo que las constancias completas dicen que entregó el bot: lo
         de una entrega en curso o cortada se ordena cuando termine. Un fallo
         aquí no deshace ninguna entrega: se avisa y la carpeta queda como esté.
+
+        ``listado`` y ``recien``: lo que la entrega plana ya sabe de la carpeta
+        -- qué hay en ella y la constancia que acaba de cerrar --, con el
+        turno de la carpeta tomado desde entonces. Tras cada UPD se volvía a
+        listar la carpeta y a leer esa constancia por la red; en un NIC nuevo
+        era todo lo que se leía (H3a, 2026-12-09).
         """
         from ..adapters.indice_electronico import (
             NOMBRE_DEL_INDICE,
@@ -7228,7 +7323,7 @@ class FolderRunner:
         with self._turno_de(run, carpeta), cerrojo_de_la_carpeta(carpeta):
             # Un solo listado de la carpeta para todo el orden: qué constancias
             # hay, qué nombres están tomados, qué dejó un orden cortado.
-            listado = _listado(carpeta)
+            listado = _listado(carpeta) if listado is None else dict.fromkeys(listado)
             sello_de_las_constancias = f"{Path(constancias.NOMBRE).stem}-"
             rutas = sorted(
                 carpeta / nombre
@@ -7237,7 +7332,11 @@ class FolderRunner:
             )
             todas = []
             for ruta in rutas:
-                constancia, esta = constancias.leer_si_hay(ruta)
+                if recien is not None and ruta == recien[0]:
+                    # La que se acaba de escribir: la misma que se leería del disco.
+                    constancia, esta = constancias.como_se_leeria(recien[1], ruta), True
+                else:
+                    constancia, esta = constancias.leer_si_hay(ruta)
                 if constancia is None and esta:
                     # Una constancia que está y no se dejó leer: sin saber qué es
                     # de quién no se renumera ni se aparta nada. Al relanzar la
@@ -7564,6 +7663,11 @@ class Entrega:
     #: Si la entrega plana ya cerró su constancia en su turno (``True``/``False``);
     #: ``None`` si la cierra después ``_dejar_constancia``.
     cerrada: bool | None = None
+    #: Lo que hay en la carpeta del NIC al terminar la entrega plana: el
+    #: listado de antes de copiar, lo copiado y su constancia. Con su turno
+    #: tomado nadie más escribe en ella, así que el orden del NIC no la
+    #: vuelve a listar (H3a, 2026-12-09). ``None``: hay que listarla.
+    listado: list[str] | None = None
     #: Cada PDF copiado, con la salida local de la que salió: (local, destino).
     #: Con ellos la garantía lee de vuelta lo entregado (``copia_exacta``).
     copias: list[tuple[Path, Path]] = field(default_factory=list)

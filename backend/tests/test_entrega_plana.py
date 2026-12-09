@@ -646,3 +646,89 @@ class TestLaEntregaDeAntes:
         # Y la próxima vez sigue saltándolos: sus constancias dicen los nombres nuevos.
         otra = _correr(_motor(ajustes, JobRegistry(), hechos), tmp_path / "origen", tmp_path / "destino", task="segment")
         assert hechos == [] and otra.ya_entregados == 2
+
+
+class TestElOrdenDelNicNoVuelveALeerLaCarpeta:
+    """H3a (2026-12-09): tras entregar cada UPD, el orden del NIC volvía a listar
+    la carpeta y a leer la constancia que se acababa de escribir. En un NIC
+    nuevo de un destino de red lento era todo lo que se leía. Con el turno de
+    la carpeta tomado desde la entrega, lo que ésta sabe vale igual."""
+
+    def test_usa_lo_que_la_entrega_ya_sabe_y_el_resultado_es_el_mismo(self, ajustes, tmp_path, monkeypatch):
+        import threading
+
+        from resolutions.api import folders
+
+        dentro = threading.local()
+        ordenes: list[dict] = []
+        ordenar = FolderRunner._ordenar_la_caja
+        listar = folders._listado
+        leer = constancias.leer_si_hay
+
+        def ordenar_vigilado(self, run, carpeta, **opciones):
+            dentro.orden = {"opciones": opciones, "listados": 0, "leidas": []}
+            ordenes.append(dentro.orden)
+            try:
+                return ordenar(self, run, carpeta, **opciones)
+            finally:
+                dentro.orden = None
+
+        def listar_vigilado(carpeta, **opciones):
+            if getattr(dentro, "orden", None) is not None:
+                dentro.orden["listados"] += 1
+            return listar(carpeta, **opciones)
+
+        def leer_vigilado(ruta):
+            if getattr(dentro, "orden", None) is not None:
+                dentro.orden["leidas"].append(Path(ruta).name)
+            return leer(ruta)
+
+        monkeypatch.setattr(FolderRunner, "_ordenar_la_caja", ordenar_vigilado)
+        monkeypatch.setattr(folders, "_listado", listar_vigilado)
+        monkeypatch.setattr(constancias, "leer_si_hay", leer_vigilado)
+
+        _caja(tmp_path / "origen", "1000265", "UPD1", "UPD2")
+        _caja(tmp_path / "origen", "210847", "UPD3")
+        run = _correr(_motor(ajustes, JobRegistry(), []), tmp_path / "origen", tmp_path / "destino", task="segment")
+
+        assert run.state is RunState.DONE and run.processed == 3
+        tras_entregar = [o for o in ordenes if o["opciones"].get("listado") is not None]
+        assert len(tras_entregar) == 3
+        for orden in tras_entregar:
+            assert orden["listados"] == 0
+            recien = orden["opciones"]["recien"]
+            assert recien is not None and recien[0].name not in orden["leidas"]
+        # Lo mismo que listando y leyendo del disco.
+        caja = tmp_path / "destino" / "1000265"
+        assert _nombres(caja) == [
+            ".bot-entrega-UPD1.json",
+            ".bot-entrega-UPD2.json",
+            INDICE,
+            "01_RECLAMO.pdf",
+            "02_RECLAMO.pdf",
+        ]
+        assert (caja / "02_RECLAMO.pdf").read_bytes().endswith(b"UPD2.pdf")
+        assert [(f.orden, f.nombre) for f in leer_indice(caja / INDICE).filas] == [
+            (1, "RECLAMO DE UPD1"),
+            (2, "RECLAMO DE UPD2"),
+        ]
+        assert _nombres(tmp_path / "destino" / "210847") == [".bot-entrega-UPD3.json", INDICE, "01_RECLAMO.pdf"]
+        assert _huerfanos(caja) == []
+
+    def test_la_constancia_que_lee_el_orden_es_la_misma_que_la_del_disco(self, tmp_path):
+        constancia = constancias.Constancia(
+            origen="1000265/UPD1.pdf",
+            tamano=10,
+            modificado_ns=5,
+            estado=constancias.EstadoDeEntrega.COMPLETA,
+            archivos=[{"ruta": "01_RECLAMO.pdf", "bytes": 3}],
+            habilidad="Caja de correspondencia",
+        )
+        ruta = tmp_path / ".bot-entrega-UPD1.json"
+        constancias.escribir(ruta, constancia)
+
+        copia = constancias.como_se_leeria(constancia, ruta)
+
+        assert copia == constancias.leer(ruta)
+        copia.archivos.append({"ruta": "02_RECLAMO.pdf", "bytes": 4})
+        assert len(constancia.archivos) == 1

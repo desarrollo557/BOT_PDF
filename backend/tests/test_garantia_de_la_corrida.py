@@ -439,3 +439,31 @@ class TestLasDosFuentesAlCerrar:
         garantia = run.garantia.as_dict(terminada=True)
         assert garantia["pendientes"] == 0 and garantia["cerrados"] == 1
         assert garantia["ya_entregados"] == 1 and garantia["dictamen"] == "completa"
+
+
+class TestElFuidDeLaCarpetaPorTandas:
+    """H4 (2026-12-09): el FUID de la subcarpeta no se reescribe entero tras cada PDF cerrado."""
+
+    def test_tres_cerrados_seguidos_una_escritura_y_una_tanda(self, workspace, tmp_path, monkeypatch):
+        monkeypatch.setattr(folders, "FUID_DE_CARPETA_CADA", 0.2)
+        engine, _ = runner(workspace, JobRegistry())
+        run = FolderRun(id="x", source=tmp_path / "origen", destination=tmp_path / "destino")
+        escritas: list[str | None] = []
+        monkeypatch.setattr(engine, "_sumar_filas_de_actas", lambda run, filas: None)
+        monkeypatch.setattr(
+            engine, "_escribir_inventario_de_actas", lambda run, solo_carpeta=None: escritas.append(solo_carpeta)
+        )
+
+        async def go():
+            for i in range(3):
+                origen = tmp_path / "origen" / f"{i}.pdf"
+                run.filas_por_sumar[str(origen)] = ([{"archivo": f"{i}.pdf"}], {"UPD1"})
+                await engine._cerrar_las_filas(run, origen, f"{i}.pdf")
+            # El primero se escribe al momento; los otros dos esperan la tanda.
+            assert escritas == ["UPD1"]
+            assert run.fuid_pendientes == {"UPD1"}
+            await asyncio.sleep(0.5)
+            assert escritas == ["UPD1", "UPD1"]
+            assert not run.fuid_pendientes
+
+        asyncio.run(go())

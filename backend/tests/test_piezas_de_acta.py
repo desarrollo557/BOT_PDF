@@ -706,3 +706,44 @@ class TestLosLibrosViejos:
         acta = leer_acta([self._apertura("06", escrito)])
 
         assert acta.fecha.isoformat() == esperada
+
+
+class TestElDuenoDeCadaNombreSeLeeUnaVez:
+    """H5 (2026-12-09): las constancias del espejo, una vez por versión de su carpeta, no por cada acta."""
+
+    @staticmethod
+    def _constancia(espejo, origen: str, archivo: str) -> None:
+        import time
+
+        from resolutions.api import constancia as constancias
+
+        carpeta = espejo / constancias.CARPETA_DE_ACTAS
+        carpeta.mkdir(parents=True, exist_ok=True)
+        ruta = carpeta / f"{origen.replace('/', '_')}.json"
+        constancias.escribir(
+            ruta,
+            constancias.Constancia(
+                origen=origen, tamano=1, modificado_ns=1, estado=constancias.EstadoDeEntrega.COMPLETA,
+                archivos=[{"ruta": archivo, "bytes": 1}],
+            ),
+            carpeta_existe=True,
+        )
+        time.sleep(0.02)
+
+    def test_se_lee_una_vez_y_otra_vez_si_cambia(self, tmp_path, monkeypatch):
+        from resolutions.api import constancia as constancias
+        from resolutions.api.folders import FolderRunner
+
+        espejo = tmp_path / "espejo"
+        for i in range(3):
+            self._constancia(espejo, f"UPD1/acta{i}.pdf", f"0{i}_ACTA {i}.pdf")
+        leidas = []
+        original = constancias.leer
+        monkeypatch.setattr(constancias, "leer", lambda ruta: leidas.append(ruta) or original(ruta))
+        memoria: dict = {}
+        assert FolderRunner._dueno_del_nombre(espejo, "01_acta 1.pdf", "UPD1/otra.pdf", memoria) == "UPD1/acta1.pdf"
+        assert FolderRunner._dueno_del_nombre(espejo, "02_ACTA 2.pdf", "UPD1/acta2.pdf", memoria) is None
+        assert len(leidas) == 3
+        self._constancia(espejo, "UPD1/acta9.pdf", "09_ACTA 9.pdf")
+        assert FolderRunner._dueno_del_nombre(espejo, "09_ACTA 9.pdf", "UPD1/otra.pdf", memoria) == "UPD1/acta9.pdf"
+        assert len(leidas) == 3 + 4
