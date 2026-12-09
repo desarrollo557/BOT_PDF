@@ -191,6 +191,7 @@ def _con_el_estandar_de_nombres(payload: dict, report: dict) -> None:
             habilidad=habilidad,
             de_la_universidad=es_de_la_universidad(habilidad),
             conocidas=nombres_conocidos(),
+            documento=payload.get("filename"),
         )
     except Exception:  # noqa: BLE001 - medir el estándar es un control: el trabajo ya terminó bien
         logger.warning("no se pudo medir el estándar de nombres de %s", payload.get("filename"), exc_info=True)

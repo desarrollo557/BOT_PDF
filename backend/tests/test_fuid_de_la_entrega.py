@@ -453,3 +453,36 @@ def test_sin_oficina_la_cabecera_queda_como_la_plantilla(tmp_path):
 def test_el_fuid_de_una_subcarpeta_va_dentro_de_ella(tmp_path):
     carpeta = tmp_path / "15. ODONTOLOGIA" / "00C003284" / "UPD3859771"
     assert ruta_del_fuid(carpeta) == carpeta / "UPD3859771__FUID.xlsx"
+
+
+class TestElReglamentoEnElInventario:
+    """El operador, 2026-12-09: «en el inventario, haz también que se hagan cumplir las reglas»."""
+
+    def test_la_persona_sola_lleva_lo_que_dice_su_pdf(self) -> None:
+        from resolutions.adapters.fuid_de_la_entrega import fila_del_fuid
+
+        fila = {
+            "tipo": "MATRICULA",
+            "asunto": "TOMAS LARA PINO",
+            "archivo_generado": "03_TOMAS LARA PINO - MATRICULA.pdf",
+            "archivo": "UPD1 MATRICULAS.pdf",
+        }
+        assert fila_del_fuid(fila).asunto == "TOMAS LARA PINO - MATRICULA"
+
+    def test_sin_pdf_que_la_complete_lo_que_es_el_papel(self) -> None:
+        from resolutions.adapters.fuid_de_la_entrega import fila_del_fuid
+
+        fila = {"tipo": "MATRICULA", "asunto": "TOMAS LARA PINO", "acta": "CALIFICACIONES", "archivo": "UPD1.pdf"}
+        assert fila_del_fuid(fila).asunto == "TOMAS LARA PINO - CALIFICACIONES"
+
+    def test_el_asunto_cortado_en_un_conector_lo_pierde(self) -> None:
+        from resolutions.adapters.fuid_de_la_entrega import fila_del_fuid
+
+        fila = {"tipo": "MATRICULA", "asunto": "TOMAS LARA PINO - DOCTOR EN MEDICINA Y", "archivo": "UPD1.pdf"}
+        assert fila_del_fuid(fila).asunto == "TOMAS LARA PINO - DOCTOR EN MEDICINA"
+
+    def test_nunca_documento_por_asunto(self) -> None:
+        from resolutions.adapters.fuid_de_la_entrega import fila_generica
+
+        fila = {"nombre": "TOMAS LARA PINO", "archivo_generado": "04_TOMAS LARA PINO - RECIBO.pdf"}
+        assert "DOCUMENTO" not in fila_generica(fila).asunto

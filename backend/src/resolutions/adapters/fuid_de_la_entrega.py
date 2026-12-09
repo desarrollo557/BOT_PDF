@@ -96,8 +96,12 @@ def fila_generica(fila: Mapping[str, object]) -> FuidRow:
     caja, upd = ubicacion(str(fila.get("carpeta") or ""), str(fila.get("archivo") or ""))
     asunto = str(fila.get("asunto") or "").strip()
     if not asunto:
-        nombre = str(fila.get("nombre") or "").strip() or NO_LEIDO
-        asunto = f"{nombre} - {fila.get('tipo') or 'DOCUMENTO'}"
+        # Su nombre y su tipo; sin ellos, el de su PDF. Nunca «DOCUMENTO», que
+        # no es el nombre de nada (2026-11-28, el reglamento del 2026-12-09).
+        from ..domain.nombre_con_identificador import raiz_del_nombre
+
+        leidos = [str(fila.get(campo) or "").strip() for campo in ("nombre", "tipo")]
+        asunto = " - ".join(p for p in leidos if p and p != NO_LEIDO) or raiz_del_nombre(_pdf_generado(fila)) or NO_LEIDO
     consecutivo = str(fila.get("consecutivo") or "").strip()
     folios = _entero(fila.get("folios"))
     return FuidRow(
@@ -384,6 +388,7 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
             convertida, tomo=tomo_de_la_ruta(str(fila.get("carpeta") or ""), str(fila.get("archivo") or ""))
         )
     convertida = _sin_asunto_simple(fila, convertida)
+    convertida = _asunto_al_reglamento(fila, convertida)
     archivo = archivo_de(fila)
     # Una fila hecha que ya dice su archivo -- la resolución partida en
     # «03_RESOLUCION-00031.pdf» -- no lleva además el del original.
@@ -434,6 +439,53 @@ def _sin_asunto_simple(fila: Mapping[str, object], convertida: FuidRow) -> FuidR
         return convertida
     logger.warning(
         "%s: el asunto «%s» es un nombre simple; en el FUID va «%s»", fila.get("archivo") or "fila", convertida.asunto, asunto
+    )
+    return replace(convertida, asunto=asunto)
+
+
+#: Las filas cuyo asunto no es un nombre del estándar: la historia académica,
+#: cuyo asunto es el estudiante o N/A (lo lee así la auditoría de los datos), y
+#: el PDF entregado entero, con el nombre que le puso el cliente.
+_SIN_EL_REGLAMENTO = frozenset({HISTORIA_ACADEMICA, SIN_ESTUDIANTE, PDF_ENTERO})
+
+
+def _asunto_al_reglamento(fila: Mapping[str, object], convertida: FuidRow) -> FuidRow:
+    """El asunto de la fila con la forma del reglamento de nombres: el inventario cumple lo mismo que el PDF.
+
+    El operador, 2026-12-09: «en el inventario, haz también que se hagan
+    cumplir las reglas». Se arregla sólo con la verdad: el asunto cortado en un
+    conector -- «… DOCTOR EN MEDICINA Y» -- lo pierde; la persona sola lleva lo
+    que dice su PDF, si ése la completa, o lo que es su papel
+    (``lo_que_es_el_papel``). Lo demás lo mide la puerta del estándar sobre su
+    PDF, que en la Universidad se llama igual que su asunto.
+    """
+    from ..domain.acta_grado import lo_que_es_el_papel
+    from ..domain.estandar_de_nombres import (
+        CONECTOR_AL_FINAL,
+        PERSONA_SOLA,
+        faltas_de_la_forma,
+    )
+    from ..domain.nombre_con_identificador import raiz_del_nombre, sin_conector_al_final
+
+    asunto = convertida.asunto
+    if str(fila.get("tipo") or "") in _SIN_EL_REGLAMENTO or asunto.strip() in ("", NO_LEIDO):
+        return convertida
+    reglas = {falta.regla for falta in faltas_de_la_forma(asunto)}
+    if CONECTOR_AL_FINAL in reglas:
+        asunto = sin_conector_al_final(asunto)
+    if PERSONA_SOLA in reglas:
+        del_pdf = raiz_del_nombre(_pdf_generado(fila))
+        if del_pdf.startswith(f"{asunto} - ") and not faltas_de_la_forma(del_pdf):
+            asunto = del_pdf
+        else:
+            asunto = f"{asunto} - {lo_que_es_el_papel(fila.get('acta'), libro=str(fila.get('archivo') or ''))}"
+    if asunto == convertida.asunto:
+        return convertida
+    logger.warning(
+        "%s: el asunto «%s» no cumple el reglamento de nombres; en el FUID va «%s»",
+        fila.get("archivo") or "fila",
+        convertida.asunto,
+        asunto,
     )
     return replace(convertida, asunto=asunto)
 

@@ -209,6 +209,43 @@ def _sin_repetir(asunto: str, paginas: list[int], usados: set[str], documento: s
     return nuevo
 
 
+def _sin_chocar_al_recortar(
+    nombre: str,
+    indice: int,
+    asunto: str,
+    paginas: list[int],
+    budget: int,
+    recortados: set[str],
+    documento: str | None = None,
+) -> str:
+    """El nombre, o con sus páginas si el recorte para caber en la ruta lo dejó igual al de otro PDF.
+
+    ``_sin_repetir`` compara los asuntos enteros, y dos posesiones de la misma
+    persona eran distintas por su cátedra; el recorte se llevó justo eso y
+    quedaron «141_… DE LA CATEDRA» y «212_… DE LA CATEDRA» (UPD3859675,
+    2026-12-09). Sus páginas, que la cola del recorte nunca pierde
+    (``recortado``): el último recurso, que siempre es verdad; y se dice.
+    """
+    prefijo = f"{indice:02d}{PREFIX_SEPARATOR}"
+    raiz = " ".join(nombre.removeprefix(prefijo).rsplit(".", 1)[0].upper().split())
+    if raiz in recortados and paginas:
+        from ..domain.nombre_con_identificador import paginas_del_pdf
+
+        de_paginas = paginas_del_pdf(min(paginas), max(paginas))
+        if de_paginas and de_paginas not in asunto:
+            nuevo = nombre_por_su_asunto(indice, f"{asunto} - {de_paginas}", budget)
+            logger.warning(
+                "%s: recortado para caber en la ruta, «%s» se llamaría como otro PDF de la entrega; se escribe «%s»",
+                documento or "documento",
+                nombre,
+                nuevo,
+            )
+            nombre = nuevo
+            raiz = " ".join(nombre.removeprefix(prefijo).rsplit(".", 1)[0].upper().split())
+    recortados.add(raiz)
+    return nombre
+
+
 def _sin_pisar(nombre: str, pagina: int, usados: set[str]) -> str:
     """El nombre, o uno con su página delante de la extensión si ya se usó.
 
@@ -498,6 +535,8 @@ class PyMuPDFAssembler:
         #: Los asuntos ya escritos en esta entrega, sin el orden: el segundo PDF
         #: con el mismo asunto no tiene un identificador único (2026-12-07).
         asuntos_usados: set[str] = set()
+        # Cómo queda cada uno ya recortado, sin su orden delante (``_sin_chocar_al_recortar``).
+        recortados: set[str] = set()
 
         total = len(result.groups) + (1 if result.quarantine else 0)
         self._announce(0, total, "preparando el documento de origen")
@@ -547,6 +586,10 @@ class PyMuPDFAssembler:
                         con_su_re=group.re_en_el_nombre,
                     )
                 )
+                if asunto:
+                    name = _sin_chocar_al_recortar(
+                        name, index, asunto, group.page_numbers, budget, recortados, self._nombre
+                    )
                 # Dos unidades distintas nunca comparten archivo. El nombre se
                 # recorta para caber en la ruta, y dos graduados leídos con el
                 # mismo nombre largo perdían con el recorte lo que los

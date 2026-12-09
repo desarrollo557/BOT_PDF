@@ -171,7 +171,8 @@ async def rename_document(ctx: Ctx, job_id: str, payload: dict) -> dict[str, obj
             status_code=422, detail="El nombre no puede contener barras"
         )
 
-    rows = ctx.ledger.rename_document(job_id, name)
+    # El inventario se reescribe en un hilo: en el bucle congelaba la pantalla (2026-12-09).
+    rows = await asyncio.to_thread(ctx.ledger.rename_document, job_id, name)
     job = ctx.registry.get(job_id)
     if job is not None:
         job.filename = name
@@ -185,7 +186,7 @@ async def rename_document(ctx: Ctx, job_id: str, payload: dict) -> dict[str, obj
 #: mano, y una petición mayor casi siempre es un error de quien la construyó.
 MAX_BULK_DELETE = 500
 
-def _erase_document(ctx: Contexto, job_id: str) -> dict[str, object]:
+async def _erase_document(ctx: Contexto, job_id: str) -> dict[str, object]:
     """Borrar un documento entero: sus PDF, sus filas y su ficha.
 
     Devuelve lo que se borró, y levanta ``HTTPException`` cuando no se puede.
@@ -198,8 +199,10 @@ def _erase_document(ctx: Contexto, job_id: str) -> dict[str, object]:
         raise HTTPException(status_code=404, detail="El documento no existe")
     job = ctx.registry.get(job_id)
     directory = ctx.settings.output_dir / job_id
-    recorded = job_id in ctx.ledger.job_ids()
-    if job is None and not recorded and not directory.is_dir():
+    # Lo que lee el disco y el inventario entero va a un hilo; la ficha en
+    # memoria y su aviso a las pestañas, en el bucle (2026-12-09).
+    recorded, en_disco = await asyncio.to_thread(lambda: (job_id in ctx.ledger.job_ids(), directory.is_dir()))
+    if job is None and not recorded and not en_disco:
         raise HTTPException(status_code=404, detail="El documento no existe")
 
     # Se comprueba antes de borrar nada: un documento a medio procesar todavía
@@ -209,8 +212,12 @@ def _erase_document(ctx: Contexto, job_id: str) -> dict[str, object]:
             status_code=409, detail="El documento todavía se está procesando"
         )
 
-    rows = ctx.ledger.remove_document(job_id)
-    _discard_outputs(ctx, job_id)
+    def _borrar() -> int:
+        rows = ctx.ledger.remove_document(job_id)
+        _discard_outputs(ctx, job_id)
+        return rows
+
+    rows = await asyncio.to_thread(_borrar)
     return {"job_id": job_id, "rows": rows, "from_screen": job is not None}
 
 @router.delete("/api/documents/{job_id}")
@@ -221,7 +228,7 @@ async def delete_document(ctx: Ctx, job_id: str) -> dict[str, object]:
     separate route from clearing the screen: clearing forgets a job and keeps
     the work, this discards the work itself.
     """
-    return _erase_document(ctx, job_id)
+    return await _erase_document(ctx, job_id)
 
 @router.delete("/api/documents")
 async def delete_documents(ctx: Ctx, payload: dict) -> dict[str, object]:
@@ -260,7 +267,7 @@ async def delete_documents(ctx: Ctx, payload: dict) -> dict[str, object]:
             continue
         vistos.add(job_id)
         try:
-            borrados.append(_erase_document(ctx, job_id))
+            borrados.append(await _erase_document(ctx, job_id))
         except HTTPException as error:
             fallidos.append({"job_id": job_id, "reason": str(error.detail)})
         except Exception:  # noqa: BLE001 - uno que falla no para el lote

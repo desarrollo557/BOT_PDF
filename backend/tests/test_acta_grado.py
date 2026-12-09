@@ -1489,3 +1489,48 @@ class TestLaIaLeeLaFranjaDelFormularioAntiguo:
     def test_el_libro_moderno_lee_la_hoja_entera(self):
         _fuente, pago = self._leer("UPD0000002 ACTAS DE GRADO 1990-1994.pdf", MODERNA_COMPLETA)
         assert pago.hojas >= 1 and pago.franjas == 0
+
+
+class TestNuncaUnaPersonaSola:
+    """UPD3859701 (2026-12-09): «10_NOMBRE.pdf», sin lo que es el documento."""
+
+    PRIMERA = (
+        "En la Ciudad de Cartagena a los diez y seis dias del mes de marzo de 1918 se constituyo "
+        "en el salon de Grados de la Universidad de Cartagena el Jurado de examinadores, con el fin "
+        "de verificar el examen de tesis del alumno Sr. Tomas Lara Pino.\n"
+        "Verificado el examen se procedio a hacer la calificacion respectiva y el examinando fue calificado con el N 5"
+    )
+    SEGUNDA = (
+        "1918\nsobresaliente.\nEl Presidente del Jurado exigio el juramento de estilo en la forma "
+        "reglamentaria y una vez prestado por el Senor Lara le fue conferido a este por la Presidencia el Grado\n"
+        "de Doctor en Medicina y Cirugia y\nle fue entregado el correspondiente diploma."
+    )
+
+    def test_el_titulo_de_la_hoja_que_continua_el_acta(self):
+        from resolutions.domain.acta_grado import titulo_que_confiere
+
+        assert titulo_que_confiere(self.SEGUNDA) == "DOCTOR EN MEDICINA Y CIRUGIA"
+        acta = leer_acta_de_grado([self.PRIMERA, self.SEGUNDA])
+        assert acta.titulo == "DOCTOR EN MEDICINA Y CIRUGIA"
+
+    def test_sin_titulo_lo_que_es_el_papel(self):
+        from resolutions.domain.acta_grado import asunto_del_examen, asunto_del_graduado
+
+        libro = "UPD1 EXAMENES DE GRADOS 1913-1923 TESIS"
+        assert asunto_del_examen("TOMAS LARA PINO", None, acta="ACTA DE EXAMEN FINAL DE GRADO", libro=libro) == (
+            "TOMAS LARA PINO - EXAMEN FINAL DE GRADO"
+        )
+        assert asunto_del_graduado("TOMAS LARA PINO", None, acta="ACTA DE GRADO") == "TOMAS LARA PINO - ACTA DE GRADO"
+        assert asunto_del_graduado("TOMAS LARA PINO", None, acta="CALIFICACIONES") == "TOMAS LARA PINO - CALIFICACIONES"
+        # Con su título, el título: nunca se pisa.
+        assert asunto_del_graduado("TOMAS LARA PINO", "DOCTOR EN MEDICINA Y CIRUGIA") == (
+            "TOMAS LARA PINO - DOCTOR EN MEDICINA Y CIRUGIA"
+        )
+
+    def test_el_examen_que_no_dice_cual_toma_el_del_libro(self):
+        from resolutions.domain.acta_grado import lo_que_es_el_papel
+
+        assert lo_que_es_el_papel("ACTA DE EXAMEN DE GRADO", libro="UPD1 EXAMENES SUPLETORIOS", examen=True) == (
+            "EXAMEN SUPLETORIO"
+        )
+        assert lo_que_es_el_papel("ACTA DE EXAMEN DE GRADO", examen=True) == "EXAMEN DE GRADO"

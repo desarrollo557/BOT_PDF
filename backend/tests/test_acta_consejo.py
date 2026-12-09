@@ -159,6 +159,52 @@ class TestLeerElActa:
         assert acta.fecha is None
 
 
+class TestLaFechaDelActaNarrada:
+    """El acta manuscrita sin «Acta N°» dice su fecha al constituirse (UPD3859693, UPD3859695; 2026-12-07)."""
+
+    def test_la_fecha_en_letras_y_cifras_de_la_apertura(self):
+        acta = leer_acta([
+            "En la ciudad de Cartagena, a los trece (13) días del mes de agosto de mil novecientos "
+            "veinticinco (1925), se constituyó en el Salón de Grados de la Facultad el Consejo Directivo."
+        ])
+
+        assert acta.fecha == date(1925, 8, 13)
+
+    def test_la_portada_del_libro_delante_no_estorba(self):
+        acta = leer_acta([
+            "Facultad de Medicina\nCONSEJO DIRECTIVO\nLIBRO DE ACTAS\nCartagena, 1o. de Agosto de 1925.",
+            "En la ciudad de Cartagena, a los dieciocho (18) días del mes de septiembre de 1925, se constituyó "
+            "en el Salón de Grados el Consejo Directivo de la Facultad.",
+        ])
+
+        assert acta.fecha == date(1925, 9, 18)
+
+    def test_el_titulo_del_anio_escolar_encima(self):
+        acta = leer_acta([
+            "Año Escolar de 1926.\nEn la ciudad de Cartagena, a los veintiún (21) días del mes de mayo de 1926, "
+            "se constituyó en el Salón de Exámenes el Consejo de Examinadores."
+        ])
+
+        assert acta.fecha == date(1926, 5, 21)
+
+    def test_una_fecha_del_cuerpo_no_es_la_de_la_sesion(self):
+        # La apertura no trae la fecha entera: la de la resolución citada
+        # más abajo no la reemplaza.
+        acta = leer_acta([
+            "En la ciudad de Cartagena, a los días del mes de de 1926, se reunió el Consejo Directivo "
+            "de la Facultad para tratar varios asuntos de su cargo, y luego de un largo debate sobre los "
+            "programas de los cursos y la reorganización de las clínicas del hospital, se leyó la "
+            "Resolución del 5 de mayo de 1926 dictada por el Rectorado."
+        ])
+
+        assert acta.fecha is None
+
+    def test_sin_la_ciudad_no_se_toma_ninguna(self):
+        acta = leer_acta(["El Consejo aprobó la Resolución del 5 de mayo de 1926 dictada por el Rectorado."])
+
+        assert acta.fecha is None
+
+
 class TestLoQueSeMandaAResumir:
     def test_no_lleva_el_llamado_a_lista_ni_el_quorum(self):
         texto = texto_para_resumir(ACTA)

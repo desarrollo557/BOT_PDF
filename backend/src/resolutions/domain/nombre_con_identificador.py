@@ -573,12 +573,61 @@ def recortado(texto: str, cabe: int) -> str:
         return texto
     cabeza, cola = _cabeza_y_cola(texto)
     sitio = cabe - len(cola)
+    if cola and sitio >= LETRAS_MINIMAS_DE_LA_CABEZA and (entero := _sin_partir_a_nadie(cabeza, sitio)) is not None:
+        return f"{sin_conector_al_final(entero)}{cola}"
+    if not cola and (entero := _sin_partir_a_nadie(texto, cabe)) is not None:
+        return sin_conector_al_final(entero)
     if not cola or sitio < LETRAS_MINIMAS_DE_LA_CABEZA:
         corte = texto[:cabe]
-        return (corte.rsplit(" ", 1)[0] if " " in corte else corte).rstrip(" .,;-–—")
+        return sin_conector_al_final((corte.rsplit(" ", 1)[0] if " " in corte else corte).rstrip(" .,;-–—"))
     corte = cabeza[:sitio]
     corte = (corte.rsplit(" ", 1)[0] if " " in corte[1:] else corte).rstrip(" .,;-–—")
-    # Sin el conector en que quedó cortado: «SOLICITUD DE».
+    return f"{sin_conector_al_final(corte)}{cola}"
+
+
+def _sin_partir_a_nadie(texto: str, cabe: int) -> str | None:
+    """Lo que cabe del texto sin dejar a medias a una persona; ``None`` si el corte no cae en una.
+
+    «… VARIOS ESTUDIANTES - EXAMEN PREPARATORIO - TOMAS LARA» en una
+    carpeta honda salía «… - TOMAS»: el recorte partió al alumno (UPD3859683,
+    2026-12-09). Antes que partirlo, fuera lo de en medio que no es una persona
+    -- «EXAMEN PREPARATORIO», que el tipo ya dice --; si ni así cabe, la
+    persona sale entera.
+    """
+    from .acta_grado import es_nombre_de_persona
+
+    partes = texto.split(" - ")
+    if len(partes) < 2 or len(partes[0]) > cabe:
+        return None
+    personas = [k for k in range(1, len(partes)) if es_nombre_de_persona(partes[k])]
+    if not personas:
+        return None
+    primera = personas[0]
+    # Lo que sale primero, en este orden: lo de en medio antes de la primera
+    # persona -- «EXAMEN PREPARATORIO», que el tipo ya dice --, las demás
+    # personas, lo que va detrás de ellas y, al final, la primera persona.
+    # Cada parte sale entera: ninguna queda a medias.
+    orden = [
+        *(k for k in range(primera - 1, 0, -1)),
+        *(k for k in reversed(personas[1:])),
+        *(k for k in range(len(partes) - 1, primera, -1) if k not in personas),
+        primera,
+    ]
+    quedan = list(range(len(partes)))
+    for k in orden:
+        if len(" - ".join(partes[i] for i in quedan)) <= cabe:
+            break
+        quedan.remove(k)
+    return " - ".join(partes[i] for i in quedan)
+
+
+def sin_conector_al_final(corte: str) -> str:
+    """Lo recortado sin el conector en que quedó cortado: «SOLICITUD DE» es «SOLICITUD».
+
+    También sin cola: «… - POSESION DEL CARGO DE JEFE DE TRABAJOS PRACTICOS
+    DE» no es lógico; «… JEFE DE TRABAJOS PRACTICOS» sí. 131 PDF de la carpeta
+    13 de Medicina acababan así, cortados para caber en la ruta (2026-12-09).
+    """
     while (partes := corte.rsplit(" ", 1)) and len(partes) == 2 and _plano(partes[1]) in CONECTORES_DEL_TITULO:
         corte = partes[0].rstrip(" .,;-–—")
-    return f"{corte}{cola}"
+    return corte

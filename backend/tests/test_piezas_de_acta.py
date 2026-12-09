@@ -348,9 +348,9 @@ class TestElPdfSeLlamaComoSuFila:
         assert nombre_del_acta_suelta(suelta("", "N/A")) is None
         assert nombre_del_acta_suelta(suelta("N/A", "N/A")) is None
         assert nombre_del_acta_suelta(suelta("022", "N/A")) == "ACTA DE CONSEJO DE FACULTAD - ORDINARIA - 022"
-        # La fecha sola no la distingue: con sus páginas (2026-11-28).
+        # El día de su sesión la distingue: sin páginas de relleno (2026-12-09).
         assert nombre_del_acta_suelta(suelta("", "17-12-2012")) == (
-            "ACTA DE CONSEJO DE FACULTAD - ORDINARIA - 17-12-2012 - PAGINAS 1-1"
+            "ACTA DE CONSEJO DE FACULTAD - ORDINARIA - 17-12-2012"
         )
 
 

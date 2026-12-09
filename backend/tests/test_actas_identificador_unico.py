@@ -315,7 +315,8 @@ class TestElIdentificador:
     def test_lo_que_no_es_un_titulo_no_va_en_el_nombre(self):
         fila = {**self.BASE, "acta": "ACTA DE GRADO No. 2", "numero": "2", "nombre": "MARIA EUGENIA BLANCO",
                 "titulo": "FECHA LO DE ABOSTO", "cedula": "33152160", "fecha": "14-08-1987"}
-        assert asunto_del_acta_de_grado(fila) == "MARIA EUGENIA BLANCO"
+        # Sin título, nunca la persona sola: lo que es el papel (2026-12-09).
+        assert asunto_del_acta_de_grado(fila) == "MARIA EUGENIA BLANCO - ACTA DE GRADO"
 
     def test_el_titulo_revuelto_no_deja_creer_el_nombre(self):
         """«CECIUA ERCE - POR MEDICO DE LA UNIVERSIDAD»: la hoja se leyó mal, el PDF va por su cédula."""

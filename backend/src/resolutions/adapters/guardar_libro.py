@@ -23,7 +23,7 @@ class _Libro(Protocol):
     def save(self, filename: str | os.PathLike[str]) -> object: ...
 
 
-def guardar_libro(libro: _Libro, ruta: str | os.PathLike[str], *, armado_en_local: bool = False) -> Path:
+def guardar_libro(libro: _Libro, ruta: str | os.PathLike[str], *, armado_en_local: bool = True) -> Path:
     """Guarda ``libro`` en ``ruta`` pasando por un temporal; devuelve la ruta.
 
     Si el destino está abierto en Excel, ``os.replace`` falla como fallaba el
@@ -34,6 +34,9 @@ def guardar_libro(libro: _Libro, ruta: str | os.PathLike[str], *, armado_en_loca
     destino va de una sola copia seguida. Guardado directo en una carpeta de
     red, openpyxl lo escribe a trozos -- decenas de idas y vueltas por libro --,
     y es lo que se hace en cada entrega de la carpeta de un NIC (2026-11-26).
+    Desde el 2026-12-09 es lo normal para todo libro: el FUID de cada
+    subcarpeta, que se rehace en cada PDF entregado, se guardaba a trozos
+    sobre la red. Una sola forma de guardar, la que menos espera la red.
     """
     ruta = Path(ruta)
     # Corto y único: «.{nombre}.tmp» sumaba cinco caracteres a un nombre que

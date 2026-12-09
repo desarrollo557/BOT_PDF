@@ -162,6 +162,24 @@ class TestConIdentificador:
         assert recortado("SOLICITUD DE EXAMEN - PAGINAS 1-1", 26) == "SOLICITUD - PAGINAS 1-1"
         assert recortado("CORTO", 26) == "CORTO"
 
+    def test_el_recorte_nunca_deja_a_medias_a_una_persona(self):
+        # UPD3859683 (2026-12-09): «… - EXAMEN PREPARATORIO - TOMAS».
+        nombre = "SEGUNDO PREPARATORIO VARIOS ESTUDIANTES - EXAMEN PREPARATORIO - TOMAS LARA PINO"
+        assert recortado(nombre, 66) == "SEGUNDO PREPARATORIO VARIOS ESTUDIANTES - TOMAS LARA PINO"
+        assert recortado(nombre, 45) == "SEGUNDO PREPARATORIO VARIOS ESTUDIANTES"
+        con_fecha = "SEGUNDO PREPARATORIO VARIOS ESTUDIANTES - EXAMEN PREPARATORIO - TOMAS LARA PINO - 06-06-1914"
+        assert recortado(con_fecha, 70) == "SEGUNDO PREPARATORIO VARIOS ESTUDIANTES - TOMAS LARA PINO - 06-06-1914"
+
+    def test_sin_cola_el_recorte_no_acaba_en_un_conector(self):
+        # Carpeta 13 de Medicina (2026-12-09): «… JEFE DE TRABAJOS PRACTICOS DE».
+        nombre = "TOMAS PEREZ LINDO - POSESION DEL CARGO DE JEFE DE TRABAJOS PRACTICOS DE BACTERIOLOGIA"
+        cabe = len("TOMAS PEREZ LINDO - POSESION DEL CARGO DE JEFE DE TRABAJOS PRACTICOS DE BACT")
+        assert recortado(nombre, cabe) == "TOMAS PEREZ LINDO - POSESION DEL CARGO DE JEFE DE TRABAJOS PRACTICOS"
+        cabe = len("TOMAS PEREZ LINDO - POSESION DEL CARGO DE PROFESOR INTERINO DE LA CAT")
+        assert recortado(
+            "TOMAS PEREZ LINDO - POSESION DEL CARGO DE PROFESOR INTERINO DE LA CATEDRA DE ANATOMIA", cabe
+        ) == "TOMAS PEREZ LINDO - POSESION DEL CARGO DE PROFESOR INTERINO"
+
 
 # -- las actas de consejo y lo que no es un graduado ---------------------------------
 
@@ -172,10 +190,18 @@ class TestActas:
 
         # Sin datos: sus páginas.
         assert nombre_del_acta_de_consejo("N/A", "", "N/A", (5, 9)) == "ACTA DE CONSEJO DE FACULTAD - PAGINAS 5-9"
-        # Dudoso: la fecha sola no distingue.
+        # Con el día de su sesión, leído del papel: lo distingue (2026-12-09).
         assert nombre_del_acta_de_consejo("ACTA ORDINARIA", "N/A", "17-12-2012", (5, 9)) == (
-            "ACTA DE CONSEJO DE FACULTAD - ORDINARIA - 17-12-2012 - PAGINAS 5-9"
+            "ACTA DE CONSEJO DE FACULTAD - ORDINARIA - 17-12-2012"
         )
+        # El mes y el año solos, no: los comparten varias sesiones.
+        assert nombre_del_acta_de_consejo("ACTA", "N/A", "09-1925", (6, 6)) == (
+            "ACTA DE CONSEJO DE FACULTAD - 09-1925 - PAGINAS 6-6"
+        )
+        # El acta del libro de oposiciones, con su día.
+        assert nombre_del_acta_de_consejo(
+            "ACTA", "N/A", "21-05-1926", (1, 3), libro="UPD1 ACTAS DE CALIFICACION DE OPOSICION 1926-1947"
+        ) == "ACTA - CALIFICACION DE OPOSICION - 21-05-1926"
         # Bueno: su número basta.
         assert nombre_del_acta_de_consejo("ACTA ORDINARIA", "022", "17-12-2012", (5, 9)) == (
             "ACTA DE CONSEJO DE FACULTAD - ORDINARIA - 022 - 17-12-2012"

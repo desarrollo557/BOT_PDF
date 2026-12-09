@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from datetime import date
 
+import pytest
+
 from resolutions.domain.acta_grado import (
     ACTA_DE_JURADO_DE_TESIS,
     DILIGENCIA_DE_POSESION,
@@ -21,6 +23,7 @@ from resolutions.domain.acta_grado import (
     actas_de_grado_del_pdf,
     asunto_del_graduado,
     clase_de_hoja,
+    es_nombre_de_persona,
     identificador_del_acta,
     jurado_o_posesion,
     leer_acta_de_grado,
@@ -173,6 +176,30 @@ EN_BLANCO = (
     "Miembro del Jurado para los exámenes de admisión en la Facultad de Medicina para que fué nombrado "
     "por Resolución Nº 220 de 1951, expedida por la Rectoría de la Universidad."
 )
+
+
+class TestUnNombreRazonable:
+    """El operador, 2026-12-09: «lo que esté en la variable del nombre del estudiante … sea un nombre razonable»."""
+
+    @pytest.mark.parametrize(
+        "leido",
+        [
+            "MATERIA Y DESPUES DE ALGUNAS",  # lo impreso del formulario (UPD3859680 hoja 10)
+            "INSTITUTO MANOLOD",  # hoja 137
+            "UAD IL TITULADAL",  # hoja 138
+            "ALTO ADM ISA",  # hoja 172
+            "TOMAS PEREZ LINDO TITULADA ANALGESIA",  # el título de la tesis pegado
+        ],
+    )
+    def test_lo_que_no_es_una_persona_no_nombra_el_pdf(self, leido):
+        assert not es_nombre_de_persona(leido)
+
+    @pytest.mark.parametrize(
+        "nombre",
+        ["TOMAS PEREZ LINDO", "ANA MA RUIZ", "CARLOS DE LA ROSA", "EVA ISA LARA", "ADOLFO DEL RIO"],
+    )
+    def test_un_nombre_de_verdad_sigue_siendolo(self, nombre):
+        assert es_nombre_de_persona(nombre)
 
 
 class TestLaDiligenciaManuscrita:

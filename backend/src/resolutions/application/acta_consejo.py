@@ -999,8 +999,8 @@ def primer_alumno_del_pdf(fila: FilaDeActa) -> str | None:
 
 
 def _alumno_que_nombra(nombre: str | None) -> str | None:
-    """El alumno tal como puede ir en el nombre de un PDF: un nombre, no una palabra del papel; ``None`` si no."""
-    from ..domain.acta_grado import es_palabra_del_papel
+    """El alumno tal como puede ir en el nombre de un PDF: una persona, no una palabra del papel; ``None`` si no."""
+    from ..domain.acta_grado import es_nombre_de_persona, es_palabra_del_papel
     from ..domain.nombres import clave, parece_palabra_de_nombre
 
     if not nombre or nombre == SIN_NOMBRARLOS:
@@ -1009,7 +1009,36 @@ def _alumno_que_nombra(nombre: str | None) -> str | None:
     propias = [p for p in palabras if len(p) >= 2]
     if not propias or any(es_palabra_del_papel(p) for p in propias) or not all(parece_palabra_de_nombre(p) for p in propias):
         return None
+    # Una persona entera, con su nombre y su apellido, y una sola: ni el
+    # apellido suelto -- «DE VILLAMAR», «QUINTERO» -- ni dos alumnos de la lista
+    # pegados -- «TOMAS LARA RAFAEL PINO» -- (UPD3859683, el operador,
+    # 2026-12-09: «necesito que seamos muy perfectos en los nombres»).
+    if not es_nombre_de_persona(" ".join(propias)) or dos_personas_pegadas(propias):
+        return None
     return " ".join(palabras)
+
+
+def dos_personas_pegadas(palabras: Sequence[str]) -> bool:
+    """Si las palabras son dos personas seguidas, las dos con el nombre de pila delante: «NOMBRE APELLIDO NOMBRE APELLIDO».
+
+    «TOMAS LARA RAFAEL PINO» son dos alumnos de la lista leídos en un solo
+    renglón. La lista que escribe los apellidos primero -- «LARA PINO TOMAS
+    RAFAEL» -- es una sola persona: el nombre de pila tras sus apellidos no
+    abre otra (2026-12-09). Sólo cuenta lo que el diccionario sabe sin duda:
+    una palabra que es nombre de pila y apellido a la vez -- «MARTIN», «DAVID»
+    -- no decide.
+    """
+    de_pila, apellidos = _nombres_del_archivo()
+    solo_de_pila = [p in de_pila and p not in apellidos for p in palabras]
+    solo_apellido = [p in apellidos and p not in de_pila for p in palabras]
+    if not palabras or not solo_de_pila[0]:
+        return False
+    return any(
+        solo_de_pila[otra]
+        and solo_apellido[otra - 1]
+        and any(solo_apellido[despues] for despues in range(otra + 1, len(palabras)))
+        for otra in range(2, len(palabras))
+    )
 
 
 #: Lo que dice el acta de varios alumnos aunque la capa no deje leer su lista:
@@ -1262,14 +1291,28 @@ def nombre_del_acta_de_consejo(
             *([del_dia] if del_dia and del_dia != NO_APLICA else []),
             *cola,
         ]
-        return con_identificador(_NO_VALE_EN_UNA_CARPETA.sub("-", " - ".join(partes)).strip(" ."), paginas=paginas)
+        return _con_lo_que_lo_distingue(_NO_VALE_EN_UNA_CARPETA.sub("-", " - ".join(partes)).strip(" ."), paginas)
     partes = [
         serie_del_acta(str(acta or "")),
         *([del_numero] if del_numero and del_numero != NO_APLICA else []),
         *([del_dia] if del_dia and del_dia != NO_APLICA else []),
         *cola,
     ]
-    return con_identificador(_NO_VALE_EN_UNA_CARPETA.sub("-", " - ".join(partes)).strip(" ."), paginas=paginas)
+    return _con_lo_que_lo_distingue(_NO_VALE_EN_UNA_CARPETA.sub("-", " - ".join(partes)).strip(" ."), paginas)
+
+
+def _con_lo_que_lo_distingue(nombre: str, paginas: tuple[object, object]) -> str:
+    """El nombre del acta tal cual si lo distingue su papel -- su número o el día de la sesión --; si no, con sus páginas.
+
+    «ACTA DE CONSEJO DE FACULTAD - 18-09-1925» no lleva páginas de relleno: la
+    fecha la dice el acta al constituirse y un libro lleva una sesión por día
+    (UPD3859693, 2026-12-09). Sin número ni día, sus páginas; y si dos actas
+    del libro dicen el mismo día, la repetida las lleva al escribirse
+    (``_sin_repetir``).
+    """
+    from ..domain.estandar_de_nombres import lo_distingue_su_papel
+
+    return nombre if lo_distingue_su_papel(nombre) else con_identificador(nombre, paginas=paginas)
 
 
 def _leido(valor: object) -> str | None:

@@ -638,6 +638,8 @@ def leer_acta(paginas: Sequence[str], *, hoy: date | None = None) -> ActaDeConse
 
     if not encontrados:
         fecha, dia = _fecha_rotulada(paginas, hoy=hoy)
+        if fecha is None:
+            fecha, dia = _fecha_de_la_apertura(paginas, hoy=hoy)
         return ActaDeConsejo(
             sesion=_sesion_suelta(paginas),
             fecha=fecha,
@@ -1271,6 +1273,37 @@ def abre_con_la_ciudad(plano: str) -> bool:
     return bool(_PRINCIPIO_CON_LA_CIUDAD.search(plano[:PRINCIPIO_DE_LA_HOJA])) and bool(
         _QUE_SE_CONSTITUYE.search(plano[:PRIMERAS_LINEAS])
     )
+
+
+#: Cuánto de la hoja que abre un acta narrada se mira para su fecha: «En la
+#: ciudad de Cartagena, a los dieciocho (18) días del mes de septiembre de mil
+#: novecientos veinticinco (1925), se constituyó…» cabe holgada, y la fecha
+#: de un acuerdo del cuerpo («la Resolución N° 18 de fecha 5 del presente»)
+#: queda fuera.
+APERTURA_NARRADA = 200
+#: Entre cuántas hojas del principio del tramo se busca la que abre con la
+#: ciudad: la portada del libro o una hoja en blanco pueden ir delante.
+HOJAS_HASTA_LA_APERTURA = 3
+
+
+def _fecha_de_la_apertura(paginas: Sequence[str], *, hoy: date | None) -> tuple[date | None, str | None]:
+    """La fecha con que abre un acta narrada, sin «Acta N°»: «En la ciudad de …, a los … días del mes de …».
+
+    Es la fecha de la sesión: el acta la dice al constituirse. Sólo vale en la
+    hoja que abre con la ciudad (``abre_con_la_ciudad``) y en su apertura
+    (``APERTURA_NARRADA``), nunca la primera fecha que aparezca en el cuerpo.
+    UPD3859693 y UPD3859695 (2026-12-07): la IA leía «a los trece (13) días
+    del mes de agosto de mil novecientos veinticinco (1925)» y el acta salía
+    sin fecha, con sus páginas por nombre.
+    """
+    for texto in paginas[:HOJAS_HASTA_LA_APERTURA]:
+        limpio = re.sub(r"\s+", " ", _IMAGEN_DEL_OCR.sub(" ", texto)).strip()
+        if abre_con_la_ciudad(_plano(limpio).upper()):
+            # Con las formas de ``primera_fecha``: «trece (13)» es 13 y «13
+            # días del mes de agosto» es «13 de agosto».
+            apertura = _DIAS_DEL_MES.sub(r"\1 de ", _CON_LETRAS_Y_CIFRAS.sub(r"\1", limpio[:APERTURA_NARRADA]))
+            return _fecha_en(apertura, hoy=hoy)
+    return None, None
 
 
 def actas_narradas_del_pdf(paginas: Sequence[str]) -> ActasDelPdf | None:

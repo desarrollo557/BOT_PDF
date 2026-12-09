@@ -463,7 +463,10 @@ class TestLaCajaDePuntaAPunta:
         # Aparte, los documentos cuya fecha no está en el sitio de su clase --
         # aquí, «fechado el …» suelto al final del cuerpo -- van sin fecha a
         # Revisión (2026-11-10); no son la página entre dos meses.
-        del_mes = [e for e in informe["review_queue"] if "hoja principal" not in e["reason"]]
+        # Y la puerta del estándar de nombres, que dice del «DOCUMENTO» lo suyo (2026-12-07).
+        del_mes = [
+            e for e in informe["review_queue"] if "hoja principal" not in e["reason"] and "estándar" not in e["reason"]
+        ]
         assert [entrada["page"] for entrada in del_mes] == [2]
         assert "sin fecha legible" in del_mes[0]["reason"]
 
@@ -496,7 +499,7 @@ class TestLaCajaDePuntaAPunta:
 
     def test_el_informe_lo_explica(self, pdf, tmp_path):
         informe = procesar(pdf, tmp_path, agrupar="mes")
-        [aviso] = informe["notices"]
+        [aviso] = [n for n in informe["notices"] if not n.startswith("Estándar de nombres")]
         assert "las 5 páginas quedaron en 2 archivos, uno por mes" in aviso
 
 

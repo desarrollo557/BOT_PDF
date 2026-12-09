@@ -1825,7 +1825,19 @@ def leer_acta_de_grado(paginas: Sequence[str]) -> ActaDeConsejo:
             sesion=encabezado,
         )
     pagina, texto = hoja
-    return completar_acta(ActaDeConsejo(rotulo=ROTULO, pagina=pagina), texto)
+    acta = completar_acta(ActaDeConsejo(rotulo=ROTULO, pagina=pagina), texto)
+    if acta.titulo is None:
+        # El acta manuscrita de dos hojas dice el título en la segunda: «le fue
+        # conferido … el Grado de Doctor en Medicina y Cirugía» (UPD3859701
+        # hojas 19-20, 2026-12-09). Sólo sus hojas, hasta la que abre otra acta.
+        siguen: list[str] = []
+        for otra in paginas[pagina:]:
+            if clase_de_hoja(otra) == GRADUADO:
+                break
+            siguen.append(otra or "")
+        if siguen and (titulo := titulo_que_confiere("\n".join([texto, *siguen]))):
+            acta = replace(acta, titulo=titulo, dudas=dudas_de(acta.nombre, titulo))
+    return acta
 
 
 #: Lo que abre el encabezado de un documento del libro que no es un acta ni una
@@ -3072,6 +3084,13 @@ def examen_de_la_frase(texto: str | None) -> str | None:
     return f"{ordinal} EXAMEN PREPARATORIO DE GRADO" if ordinal else None
 
 
+def titulo_que_confiere(texto: str | None) -> str | None:
+    """El título que el acta confiere en su frase: «el Grado de Doctor en Medicina y Cirugía»; ``None`` si no lo dice."""
+    plano = _plano_del_examen(texto or "")
+    grado = _TITULO_ANTIGUO.search(plano) or _TITULO_DE_ODONTOLOGO.search(plano)
+    return grado.group(1).strip() if grado else None
+
+
 def examen_antiguo(texto: str) -> tuple[str | None, str | None]:
     """El nombre del examinado y lo que obtuvo, de un acta manuscrita de 1924-1946; ``(None, None)`` si no lo es.
 
@@ -3220,7 +3239,20 @@ _PALABRAS_DEL_PAPEL = frozenset({
     # tomaba por un alumno con su título: «DILIGENCIA DE POSESION - PAGINAS 2-2»
     # pasaba por cumplir sin persona (UPD3859677, 2026-12-07).
     "DILIGENCIA", "POSESION", "POSESIONES",
+    # Lo impreso del Jurado de Tesis de 1946-1953 que salía como el sustentante:
+    # «…y Profesor de la Materia y después de algunas consideraciones…»,
+    # «Titulada», «el Instituto» (UPD3859680 hojas 10, 137, 138; 2026-12-09:
+    # «10_MATERIA Y DESPUES DE ALGUNAS - ACTA DE JURADO DE TESIS»).
+    "MATERIA", "MATERIAS", "DESPUES", "ALGUNAS", "ALGUNOS", "CONSIDERACION", "CONSIDERACIONES",
+    "TITULADA", "TITULADO", "INSTITUTO", "INFORMES", "JUECES", "PERMANENTES", "VOTACION",
+    "CLASIFICADA", "ACEPTADA", "INTERVENIDO", "DICTAMINAR", "REUNIERON", "SIENDO", "HORAS", "ALTO",
+    # «SILVA LUEGO - DOCTOR EN MEDICINA Y CIRUGIA» (UPD3859701): el adverbio de
+    # la frase tomado por un apellido (2026-12-09).
+    "LUEGO", "ENTONCES", "ADEMAS", "TAMBIEN",
 })
+#: Lo impreso que el OCR parte o alarga y ya no está entero en la lista: «TITULADAL»,
+#: «CONSIDERACIO», «INSTITUTOS».
+_COMIENZOS_DEL_PAPEL = ("TITULAD", "CONSIDERAC", "INSTITUT", "DICTAMIN")
 #: JURADO, en cambio, es también un apellido -- «ALVARO JURADO OLIVO» --: el
 #: «Jurado Examinador» lo reconoce la frase del examen, no el nombre.
 #: Las palabras largas del membrete, para reconocerlas mal leídas o partidas:
@@ -3254,7 +3286,7 @@ def es_palabra_del_papel(palabra: str, conocidas: Collection[str] = ()) -> bool:
         return True
     if palabra in conocidas or palabra in _APELLIDOS_COMO_EL_MEMBRETE or len(palabra) < 3:
         return False
-    if palabra.endswith(("LOGIA", "SIDAD", "CIEDAD")):
+    if palabra.endswith(("LOGIA", "SIDAD", "CIEDAD")) or palabra.startswith(_COMIENZOS_DEL_PAPEL):
         return True
     if len(palabra) >= 6 and any(
         difflib.SequenceMatcher(None, palabra, del_membrete).ratio() >= PARECIDO_AL_MEMBRETE for del_membrete in _MEMBRETE
@@ -3373,7 +3405,23 @@ def es_nombre_de_persona(nombre: str | None, conocidas: Collection[str] = ()) ->
         return False
     if len(propias) == 2 and propias[-1] in ("CARTAGENA", "BOLIVAR") and palabras[-2] == "DE":
         return False
+    if any(_resto_del_ocr(p) for p in propias):
+        # «UAD IL TITULADAL», «ALTO ADM ISA» (UPD3859680 hojas 138 y 172,
+        # 2026-12-09): ningún nombre lleva una palabra de dos letras que no sea
+        # «Ma.», ni una que sólo tiene la vocal de delante.
+        return False
     return all(parece_palabra_de_nombre(p) for p in propias)
+
+
+#: Las palabras de dos letras que sí van en un nombre: «Ma.» (María).
+_DOS_LETRAS_DE_UN_NOMBRE = frozenset({"MA"})
+
+
+def _resto_del_ocr(palabra: str) -> bool:
+    """Si la palabra es un resto del OCR y no de un nombre: dos letras sueltas («IL») o «ADM», sin vocal detrás."""
+    return (len(palabra) == 2 and palabra not in _DOS_LETRAS_DE_UN_NOMBRE) or bool(
+        re.fullmatch(r"[AEIOU][^AEIOUY]{2,}", palabra)
+    )
 
 
 #: El renglón del número del acta: una o dos palabras cortas y un número --
@@ -4162,7 +4210,10 @@ def asunto_del_graduado(
     # leído dentro del nombre -- van por su número y su cédula (1985-1987
     # TOMO I, medido el 2026-11-28, ``nombre_con_identificador``).
     if limpio and nombre_seguro and es_nombre_de_persona(limpio) and not es_nombre_simple(limpio):
-        partes = [limpio, *([titulo] if titulo else [])]
+        # La persona nunca va sola: sin el título, lo que el papel dice que es
+        # (el operador, 2026-12-09: «andas agregando el nombre al documento
+        # sin saber el tipo de documento o formato», UPD3859701).
+        partes = [limpio, titulo or lo_que_es_el_papel(acta, libro=libro, examen=examen)]
     elif acta and not str(acta).startswith("ACTA"):
         # Lo que no es un acta -- la constancia de calificaciones de un alumno,
         # «CALIFICACIONES» -- conserva su rótulo, con su cédula o sus páginas.
@@ -4181,6 +4232,30 @@ def asunto_del_graduado(
     if anulada:
         partes.append(ANULADA)
     return sin_tildes(_NO_VALE_EN_UN_NOMBRE.sub("-", " - ".join(partes)).strip(" .").upper())
+
+
+#: Lo que el rótulo del acta dice que fue el examen, sin decir cuál: el del libro lo precisa.
+_EXAMEN_SIN_DECIR_CUAL = frozenset({"EXAMEN", "EXAMEN DE GRADO"})
+
+
+def lo_que_es_el_papel(acta: object, *, libro: str | None = None, examen: bool = False) -> str:
+    """Lo que es el documento de una persona cuyo papel no dijo su título: va detrás de su nombre.
+
+    En este orden: el rótulo del papel que no es un acta -- «CALIFICACIONES» --;
+    el examen que dice el acta -- «EXAMEN FINAL DE GRADO» -- o, si no dice
+    cuál, el del libro; el tipo del libro -- «DILIGENCIA DE POSESION» --; y,
+    si nada, «ACTA DE GRADO». Nunca un título ni un programa adivinados: en
+    1913-1923 la Facultad de Medicina graduaba también odontólogos.
+    """
+    rotulo = re.sub(r"\s+(?:NO\.?\s*\S+|ANULADA)\b.*$", "", _plano(str(acta or ""))).strip()
+    if rotulo and not rotulo.startswith(("ACTA", "COPIA")):
+        return rotulo
+    sin_acta = re.sub(r"^(?:COPIA\s+DEL?\s+)?ACTA\s+DEL?\s+", "", rotulo)
+    if examen or sin_acta.startswith("EXAMEN"):
+        if sin_acta.startswith("EXAMEN") and sin_acta not in _EXAMEN_SIN_DECIR_CUAL:
+            return sin_acta
+        return examen_del_libro(libro) or "EXAMEN DE GRADO"
+    return tipo_del_libro(libro) or "ACTA DE GRADO"
 
 
 #: Lo que se le pide a la IA que mira el renglón del nombre en un acta de un

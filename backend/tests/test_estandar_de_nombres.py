@@ -282,6 +282,75 @@ class TestNingunNombreRepetidoEnLaEntrega:
         assert _sin_repetir("RESOLUCION 005-1925", [74, 75], usados) == "RESOLUCION 005-1925 - PAGINAS 74-75"
         assert _sin_repetir("RESOLUCION 006-1925", [76], usados) == "RESOLUCION 006-1925"
 
+    def test_el_alumno_que_no_es_una_persona_se_quita(self) -> None:
+        # UPD3859683 hojas 30 y 36 (2026-12-09): «… - DE VILLAMAR», «… - QUINTERO».
+        from resolutions.domain.estandar_de_nombres import sin_alumnos_no_creibles
+
+        assert sin_alumnos_no_creibles(
+            "SEGUNDO PREPARATORIO VARIOS ESTUDIANTES - EXAMEN PREPARATORIO - DE VILLAMAR",
+            del_papel=["06-06-1914"],
+            paginas=(30, 30),
+        ) == "SEGUNDO PREPARATORIO VARIOS ESTUDIANTES - 06-06-1914"
+        assert sin_alumnos_no_creibles(
+            "CUARTO PREPARATORIO VARIOS ESTUDIANTES - QUINTERO", paginas=(36, 36)
+        ) == "CUARTO PREPARATORIO VARIOS ESTUDIANTES - PAGINAS 36-36"
+        bueno = "CUARTO PREPARATORIO VARIOS ESTUDIANTES - TOMAS LARA PINO"
+        assert sin_alumnos_no_creibles(bueno, del_papel=["04-09-1914"]) == bueno
+        assert sin_alumnos_no_creibles("TOMAS LARA PINO - DOCTOR EN MEDICINA") == "TOMAS LARA PINO - DOCTOR EN MEDICINA"
+
+    def test_el_agente_no_deja_pasar_un_alumno_que_no_es_una_persona(self) -> None:
+        from resolutions.application.agente_del_estandar import asegurar_la_entrega
+
+        entrega = asegurar_la_entrega(
+            ["SEGUNDO PREPARATORIO VARIOS ESTUDIANTES - DE VILLAMAR"],
+            paginas=[(30, 30)],
+            de_grado=[True],
+            documento="UPD1 ACTAS DE EXAMENES PREPARATORIOS DE GRADO 1913-1928.pdf",
+            del_papel=[["06-06-1914"]],
+        )
+        assert "VILLAMAR" not in entrega.nombres[0]
+        assert "06-06-1914" in entrega.nombres[0]
+
+    def test_el_alumno_de_varios_es_una_persona_entera_y_una_sola(self) -> None:
+        from resolutions.application.acta_consejo import _alumno_que_nombra
+
+        assert _alumno_que_nombra("DE VILLAMAR") is None
+        assert _alumno_que_nombra("QUINTERO") is None
+        assert _alumno_que_nombra("TOMAS R LARA") == "TOMAS R LARA"
+
+    def test_el_acta_de_consejo_con_el_dia_de_su_sesion_no_lleva_paginas(self) -> None:
+        # UPD3859693 y UPD3859695 (2026-12-09): 274 PDF «… - fecha - PAGINAS n-n».
+        from resolutions.domain.estandar_de_nombres import lo_distingue_su_papel
+
+        assert lo_distingue_su_papel("ACTA DE CONSEJO DE FACULTAD - 18-09-1925")
+        assert lo_distingue_su_papel("ACTA - CALIFICACION DE OPOSICION - 21-05-1926")
+        assert not lo_distingue_su_papel("ACTA DE CONSEJO DE FACULTAD - 09-1925")
+        assert not lo_distingue_su_papel("ACTA DE CONSEJO DE FACULTAD")
+        assert not lo_distingue_su_papel("CEREMONIA DE GRADO - 18-11-1980")
+
+    def test_dos_que_el_recorte_deja_iguales_se_distinguen(self) -> None:
+        # UPD3859675 (2026-12-09): distintos por su cátedra, iguales recortados.
+        from resolutions.adapters.pymupdf_assembler import (
+            _sin_chocar_al_recortar,
+            nombre_por_su_asunto,
+        )
+
+        anatomia = "TOMAS PEREZ LINDO - POSESION DEL CARGO DE PROFESOR INTERINO DE LA CATEDRA DE ANATOMIA"
+        fisiologia = "TOMAS PEREZ LINDO - POSESION DEL CARGO DE PROFESOR INTERINO DE LA CATEDRA DE FISIOLOGIA"
+        recortados: set[str] = set()
+        primero = _sin_chocar_al_recortar(
+            nombre_por_su_asunto(141, anatomia, 70), 141, anatomia, [141], 70, recortados
+        )
+        segundo = _sin_chocar_al_recortar(
+            nombre_por_su_asunto(212, fisiologia, 70), 212, fisiologia, [212], 70, recortados
+        )
+        assert primero == "141_TOMAS PEREZ LINDO - POSESION DEL CARGO DE PROFESOR INTERINO.pdf"
+        assert segundo.startswith("212_") and segundo.endswith(" - PAGINAS 212-212.pdf")
+        assert primero.removeprefix("141_") != segundo.removeprefix("212_")
+        # Lo que no choca, tal cual.
+        otro = "ANA RUIZ - DILIGENCIA DE POSESION"
+        assert _sin_chocar_al_recortar(f"300_{otro}.pdf", 300, otro, [300], 70, recortados) == f"300_{otro}.pdf"
+
 
 class TestAncladoAlPapelYLogico:
     """El operador, 2026-12-07, con la carpeta 13 de Medicina: «todo debería estar anclado al papel y ser lógico».
@@ -387,3 +456,60 @@ class TestAncladoAlPapelYLogico:
             [nombre, nombre], paginas=[(83, 83), (84, 84)], de_grado=[True, True], del_papel=[["12-03-1950"], ["12-03-1950"]]
         )
         assert misma.nombres == (f"{nombre} - 12-03-1950 - PAGINAS 83-83", f"{nombre} - 12-03-1950 - PAGINAS 84-84")
+
+
+class TestElReglamento:
+    """El reglamento único de nombres (2026-12-09): cada regla mide lo que dice, con su ejemplo."""
+
+    def test_cada_regla_con_su_ejemplo(self) -> None:
+        from resolutions.domain.estandar_de_nombres import REGLAMENTO, faltas_del_archivo
+
+        for regla in REGLAMENTO:
+            if regla.falla:
+                medidas = {f.regla for f in faltas_del_archivo(f"01_{regla.falla}.pdf", de_la_universidad=True)}
+                assert regla.regla in medidas, (regla.regla, regla.falla, medidas)
+            if regla.cumple:
+                medidas = {f.regla for f in faltas_del_archivo(f"01_{regla.cumple}.pdf", de_la_universidad=True)}
+                assert regla.regla not in medidas, (regla.regla, regla.cumple, medidas)
+
+    def test_ninguna_regla_fuera_del_catalogo(self) -> None:
+        from resolutions.domain import estandar_de_nombres as estandar
+
+        constantes = {
+            valor
+            for nombre, valor in vars(estandar).items()
+            if nombre.isupper() and isinstance(valor, str) and valor.islower() and not nombre.startswith("_")
+        }
+        assert constantes <= {regla.regla for regla in estandar.REGLAMENTO}
+
+    def test_la_puerta_comun_mide_lo_que_se_ve_entre_los_pdf(self) -> None:
+        from resolutions.domain.estandar_de_nombres import (
+            FECHA_FUERA_DEL_LIBRO,
+            PAGINAS_DE_RELLENO,
+            TITULO_INCOMPLETO,
+            cumplimiento_de_la_entrega,
+        )
+
+        entrega = [
+            "01_TOMAS LARA PINO - DOCTOR EN MEDICINA Y CIRUGIA.pdf",
+            "02_RAFAEL PINO LARA - DOCTOR EN MEDICINA Y CIRUGIA.pdf",
+            "03_JUAN VEGA SOTO - DOCTOR EN MEDICINA.pdf",
+            "04_DILIGENCIA DE POSESION - 02-05-1915 - PAGINAS 7-7.pdf",
+            "05_PRIMER PREPARATORIO - 21-06-1890.pdf",
+        ]
+        medido = cumplimiento_de_la_entrega(entrega, de_la_universidad=True, anios=(1913, 1923))
+        assert medido.por_regla.get(TITULO_INCOMPLETO) == 1
+        assert medido.por_regla.get(PAGINAS_DE_RELLENO) == 1
+        assert medido.por_regla.get(FECHA_FUERA_DEL_LIBRO) == 1
+
+    def test_la_persona_sola_y_el_corte_se_arreglan_en_el_libro(self) -> None:
+        from resolutions.application.agente_del_estandar import asegurar_la_entrega
+
+        entrega = asegurar_la_entrega(
+            ["TOMAS LARA PINO", "RAFAEL PINO LARA - DOCTOR EN MEDICINA Y"],
+            paginas=[(1, 2), (3, 4)],
+            de_grado=[True, True],
+            documento="UPD1 EXAMENES PREPARATORIOS DE GRADO 1913-1923.pdf",
+        )
+        assert entrega.nombres[0] == "TOMAS LARA PINO - EXAMEN PREPARATORIO"
+        assert not entrega.nombres[1].endswith(" Y")

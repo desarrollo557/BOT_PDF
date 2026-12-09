@@ -35,8 +35,11 @@ import logging
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 
-from ..domain.acta_grado import tipo_del_libro
+from ..domain.acta_grado import lo_que_es_el_papel, tipo_del_libro
 from ..domain.estandar_de_nombres import (
+    ALUMNO_NO_CREIBLE,
+    CONECTOR_AL_FINAL,
+    PERSONA_SOLA,
     REPETIDO,
     SE_REESCRIBEN,
     SIN_IDENTIFICADOR,
@@ -47,9 +50,14 @@ from ..domain.estandar_de_nombres import (
     cumplimiento_del_libro,
     faltas_del_nombre,
     repetidos,
+    sin_alumnos_no_creibles,
     titulos_del_libro,
 )
-from ..domain.nombre_con_identificador import con_identificador, paginas_del_pdf
+from ..domain.nombre_con_identificador import (
+    con_identificador,
+    paginas_del_pdf,
+    sin_conector_al_final,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -143,6 +151,29 @@ def asegurar_la_entrega(
             faltas = faltas_del_nombre(
                 nombre, de_grado=de_grado[orden], del_libro=del_libro, conocidas=conocidas, anios=anios, tipo=tipo
             )
+        if any(falta.regla in (CONECTOR_AL_FINAL, PERSONA_SOLA) for falta in faltas):
+            # El nombre cortado en un conector pierde el conector; la persona
+            # sola lleva lo que es su papel (el operador, 2026-12-09).
+            if any(falta.regla == CONECTOR_AL_FINAL for falta in faltas):
+                nombre = sin_conector_al_final(nombre)
+            if any(falta.regla == PERSONA_SOLA for falta in faltas):
+                nombre = f"{nombre} - {lo_que_es_el_papel(None, libro=documento)}"
+            arreglados[orden] = nombre
+            faltas = faltas_del_nombre(
+                nombre, de_grado=de_grado[orden], del_libro=del_libro, conocidas=conocidas, anios=anios, tipo=tipo
+            )
+        if any(falta.regla == ALUMNO_NO_CREIBLE for falta in faltas):
+            # Lo que está en el lugar del alumno y no es una persona no va en el
+            # nombre (el operador, 2026-12-09): «… - DE VILLAMAR», «… - QUINTERO».
+            nombre = arreglados[orden] = sin_alumnos_no_creibles(
+                nombre,
+                conocidas=conocidas,
+                del_papel=del_papel[orden] if orden < len(del_papel) else (),
+                paginas=paginas[orden],
+            )
+            faltas = faltas_del_nombre(
+                nombre, de_grado=de_grado[orden], del_libro=del_libro, conocidas=conocidas, anios=anios, tipo=tipo
+            )
         if any(falta.regla in SIN_IDENTIFICADOR for falta in faltas):
             arreglado = con_identificador(nombre, paginas=paginas[orden])
             arreglados[orden] = arreglado if arreglado != nombre else _con_sus_paginas(nombre, paginas[orden])
@@ -196,7 +227,12 @@ def motivos_del_nombre(
 
 
 def revisar_la_entrega(
-    informe: dict, *, habilidad: str, de_la_universidad: bool, conocidas: Collection[str] = ()
+    informe: dict,
+    *,
+    habilidad: str,
+    de_la_universidad: bool,
+    conocidas: Collection[str] = (),
+    documento: str | None = None,
 ) -> CumplimientoDelLibro | None:
     """La puerta común: los PDF que entrega cualquier habilidad, medidos contra el estándar antes de entregar.
 
@@ -208,8 +244,14 @@ def revisar_la_entrega(
     Lo que se arregla, se arregla donde cada habilidad decide el nombre.
     ``None`` si el trabajo no entregó ningún PDF.
     """
+    from ..domain.serie_del_legajo import rango_de_anios_del_nombre
+
     archivos = [str(a) for a in informe.get("outputs") or []]
-    cumplimiento = cumplimiento_de_la_entrega(archivos, de_la_universidad=de_la_universidad, conocidas=conocidas)
+    # Los años que dice cubrir el documento: la fecha que no cabe es una mala lectura.
+    anios = rango_de_anios_del_nombre(documento) if documento else None
+    cumplimiento = cumplimiento_de_la_entrega(
+        archivos, de_la_universidad=de_la_universidad, conocidas=conocidas, anios=anios
+    )
     if not cumplimiento.total:
         return None
     informe["estandar_de_la_entrega"] = {"habilidad": habilidad, **cumplimiento.as_dict()}
