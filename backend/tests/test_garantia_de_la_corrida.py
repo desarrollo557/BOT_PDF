@@ -27,7 +27,6 @@ from pathlib import Path
 import pytest
 
 from resolutions.api import constancia as constancias
-from resolutions.api import folders
 from resolutions.api.corrida import archivos as disco
 from resolutions.api.corrida import modelo
 from resolutions.api.folders import (
@@ -39,6 +38,7 @@ from resolutions.api.folders import (
 )
 from resolutions.api.jobs import JobRegistry
 from resolutions.api.settings import Settings
+from resolutions.application import entrega as aplicacion_entrega
 
 
 @pytest.fixture
@@ -367,7 +367,7 @@ class TestLaTomaYLaLecturaDeVuelta:
     def test_una_copia_que_no_se_lee_igual_frena(self, workspace, tmp_path, monkeypatch):
         put(tmp_path / "origen", "a.pdf")
         engine, _ = runner(workspace, JobRegistry())
-        monkeypatch.setattr(folders, "copia_exacta", lambda _a, _b: False)
+        monkeypatch.setattr(aplicacion_entrega, "copia_exacta", lambda _a, _b: False)
         run = drain(
             engine, tmp_path / "origen", tmp_path / "destino", disposition=SourceDisposition.MOVE
         )
