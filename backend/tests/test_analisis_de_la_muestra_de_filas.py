@@ -366,3 +366,105 @@ class TestTablaSinMaxRow:
             assert rgb_dictamen.endswith("C6EFCE") or rgb_dictamen.endswith("F8CBAD") or rgb_dictamen.endswith("FFF2CC")
         finally:
             libro.close()
+
+
+class TestGarantiaPorEtapa:
+    """La hoja 'Garantía por etapa' se crea solo si se pasa el dict garantia."""
+
+    def test_con_garantia_crea_tres_hojas(self, tmp_path):
+        garantia = {
+            "descubiertos": 1240,
+            "cerrados": 1234,
+            "en_curso": 3,
+            "fallidos": 2,
+            "retenidos": 1,
+            "ya_entregados": 10,
+            "paginas_del_origen": 25000,
+            "paginas_entregadas": 24800,
+            "paginas_retenidas": 200,
+            "carpetas_sin_leer": 5,
+            "hallazgos": {"toma": 2, "proceso": 5, "escritura": 1, "entrega": 0, "constancia": 0, "original": 0, "fuid": 0},
+            "ultimos_hallazgos": [
+                {"pdf": "001/doc1.pdf", "etapa": "toma", "severidad": "frena", "motivo": "no se pudo leer"},
+                {"pdf": "002/doc2.pdf", "etapa": "proceso", "severidad": "retiene", "motivo": "fecha inválida"},
+            ],
+            "dictamen": "completa",
+            "cuadra": True,
+        }
+        filas = [FilaDelAnalisis("001", "a.pdf", "Procesar", "nuevo", PROCESADO, documentos=1, paginas=10)]
+        escribir_analisis(tmp_path, filas, origen="X:/origen", fecha="2026-11-09 10:00", garantia=garantia)
+
+        libro = openpyxl.load_workbook(tmp_path / "00.ANALISIS DE LA ENTREGA.xlsx")
+        try:
+            hojas = set(libro.sheetnames)
+            assert "Garantía por etapa" in hojas
+            assert "Hallazgos por etapa" in hojas
+            assert "Últimos hallazgos" in hojas
+
+            # Hoja "Garantía por etapa": totales (11 datos + 1 cabecera = 12)
+            g = libro["Garantía por etapa"]
+            assert g.max_row == 12
+            # Verificar algunos valores (saltar cabecera min_row=2)
+            datos = {c[0]: c[1] for c in g.iter_rows(min_row=2, max_row=12, values_only=True)}
+            assert datos["PDF descubiertos"] == 1240
+            assert datos["Cerrados (entregados con constancia)"] == 1234
+            assert datos["Dictamen"] == "completa"
+            assert datos["¿Cuadra?"] == "Sí"
+
+            # Hoja "Hallazgos por etapa" (7 datos + 1 cabecera = 8)
+            h = libro["Hallazgos por etapa"]
+            assert h.max_row == 8
+            hallazgos_datos = {c[0]: c[1] for c in h.iter_rows(min_row=2, values_only=True)}
+            assert hallazgos_datos["toma"] == 2
+            assert hallazgos_datos["proceso"] == 5
+
+            # Hoja "Últimos hallazgos" (2 datos + 1 cabecera = 3)
+            u = libro["Últimos hallazgos"]
+            assert u.max_row == 3
+            assert u.cell(2, 1).value == "001/doc1.pdf"
+            assert u.cell(2, 2).value == "toma"
+            assert u.cell(2, 3).value == "frena"
+            assert u.cell(3, 1).value == "002/doc2.pdf"
+        finally:
+            libro.close()
+
+    def test_sin_garantia_no_crea_hojas(self, tmp_path):
+        filas = [FilaDelAnalisis("001", "a.pdf", "Procesar", "nuevo", PROCESADO, documentos=1, paginas=10)]
+        escribir_analisis(tmp_path, filas, origen="X:/origen", fecha="2026-11-09 10:00", garantia=None)
+
+        libro = openpyxl.load_workbook(tmp_path / "00.ANALISIS DE LA ENTREGA.xlsx")
+        try:
+            hojas = set(libro.sheetnames)
+            assert "Garantía por etapa" not in hojas
+            assert "Hallazgos por etapa" not in hojas
+            assert "Últimos hallazgos" not in hojas
+        finally:
+            libro.close()
+
+    def test_garantia_sin_hallazgos_no_crea_esas_hojas(self, tmp_path):
+        garantia = {
+            "descubiertos": 100,
+            "cerrados": 95,
+            "ya_entregados": 5,
+            "fallidos": 0,
+            "retenidos": 0,
+            "paginas_del_origen": 1000,
+            "paginas_entregadas": 950,
+            "paginas_retenidas": 0,
+            "carpetas_sin_leer": 0,
+            "hallazgos": {},
+            "ultimos_hallazgos": [],
+            "dictamen": "completa",
+            "cuadra": True,
+        }
+        filas = [FilaDelAnalisis("001", "a.pdf", "Procesar", "nuevo", PROCESADO, documentos=1, paginas=10)]
+        escribir_analisis(tmp_path, filas, origen="X:/origen", fecha="2026-11-09 10:00", garantia=garantia)
+
+        libro = openpyxl.load_workbook(tmp_path / "00.ANALISIS DE LA ENTREGA.xlsx")
+        try:
+            hojas = set(libro.sheetnames)
+            assert "Garantía por etapa" in hojas
+            assert "Hallazgos por etapa" not in hojas
+            assert "Últimos hallazgos" not in hojas
+        finally:
+            libro.close()
