@@ -100,6 +100,17 @@ class MistralResumenConfig:
     reintentos: int = 3
     #: Segundos de espera antes de cada reintento.
     esperas: tuple[float, ...] = (2.0, 5.0, 10.0)
+    #: Pedir la respuesta en streaming: Mistral la manda a medida que la
+    #: escribe, y ``timeout_seconds`` pasa a ser el **silencio** que se le
+    #: aguanta -- antes del primer trozo y entre dos trozos --, no lo que tarda
+    #: la respuesta entera (2026-12-09). El 9-dic el paleógrafo y el conciliador
+    #: tardaban 50-70 s y el plazo de 75 s cortó 33 respuestas en 30 minutos:
+    #: más de la mitad del tiempo de IA se iba en respuestas lentas pero vivas
+    #: que se tiraban, se repetían desde cero y a veces se perdían igual.
+    streaming: bool = False
+    #: Con streaming, lo más que se espera una respuesta entera aunque no deje
+    #: de llegar: una que escribe para siempre también está colgada.
+    tope_seconds: float = 300.0
 
 
 class MistralResumidor:
@@ -270,6 +281,8 @@ class MistralResumidor:
         }
         if formato:
             datos["response_format"] = dict(formato)
+        if self._config.streaming:
+            datos["stream"] = True
         cuerpo = json.dumps(datos).encode()
 
         repetida_tras_enviar = False
@@ -359,11 +372,17 @@ class MistralResumidor:
             # chat --, el trabajo late: la pantalla decía «parece bloqueado»
             # con la petición en el aire (2026-11-28). Hasta su tiempo límite.
             inicio = time.monotonic()
+            # En streaming el plazo del socket es el silencio entre dos trozos,
+            # y el tope de la respuesta entera lo lleva ``_de_los_trozos``.
+            tope = self._config.tope_seconds if self._config.streaming else self._config.timeout_seconds
             with (
-                latido.en_vuelo(tope=self._config.timeout_seconds, sigue=self._antes_de_pedir),
+                latido.en_vuelo(tope=tope, sigue=self._antes_de_pedir),
                 urllib.request.urlopen(request, timeout=self._config.timeout_seconds) as respuesta,
             ):
-                payload = json.load(respuesta)
+                if self._config.streaming:
+                    payload = _de_los_trozos(respuesta, inicio, self._config.tope_seconds)
+                else:
+                    payload = json.load(respuesta)
             tardo = time.monotonic() - inicio
             if tardo > SEGUNDOS_DE_UNA_RESPUESTA_LENTA:
                 logger.info(
@@ -410,6 +429,55 @@ class MistralResumidor:
 def _motivo(error: BaseException) -> str:
     """El porqué de un corte: el que da urllib («timed out») o el nombre del error."""
     return str(getattr(error, "reason", None) or type(error).__name__)
+
+
+def _de_los_trozos(respuesta, inicio: float, tope: float) -> dict:
+    """La respuesta en streaming, armada como la que llega entera (2026-12-09).
+
+    Mistral manda eventos ``data: {…}`` con un trozo del texto en
+    ``choices[0].delta.content``, el ``finish_reason`` en el último y el
+    ``usage`` al final, y cierra con ``data: [DONE]``. Se devuelve
+    ``{"choices": [{"message": {"content": …}, "finish_reason": …}], "usage": …}``,
+    la forma de siempre, para que el consumo, el corte por tokens y el texto se
+    lean igual que sin streaming.
+
+    Cada línea se lee con el plazo del socket, que es el silencio que se
+    aguanta: mientras lleguen trozos no se corta. Pasado ``tope`` desde el
+    principio sí, con ``TimeoutError``, el mismo corte de siempre. Si el
+    proveedor contesta un JSON entero en vez de eventos, se lee como tal.
+    """
+    trozos: list[str] = []
+    final: str | None = None
+    uso: dict | None = None
+    sin_eventos: list[bytes] = []
+    for linea in respuesta:
+        if time.monotonic() - inicio > tope:
+            raise TimeoutError(f"la respuesta en streaming pasó de {tope:.0f} s")
+        texto = linea.decode("utf-8", "replace").strip()
+        if not texto:
+            continue
+        if not texto.startswith("data:"):
+            sin_eventos.append(linea)
+            continue
+        dato = texto[5:].strip()
+        if dato == "[DONE]":
+            break
+        evento = json.loads(dato)
+        if isinstance(evento.get("usage"), dict):
+            uso = evento["usage"]
+        for eleccion in evento.get("choices") or []:
+            delta = eleccion.get("delta") or {}
+            contenido = delta.get("content")
+            if isinstance(contenido, str):
+                trozos.append(contenido)
+            if eleccion.get("finish_reason"):
+                final = eleccion["finish_reason"]
+    if sin_eventos and not trozos:
+        return json.loads(b"".join(sin_eventos))
+    payload: dict = {"choices": [{"message": {"content": "".join(trozos)}, "finish_reason": final}]}
+    if uso is not None:
+        payload["usage"] = uso
+    return payload
 
 
 def _cortado(payload: dict) -> bool:

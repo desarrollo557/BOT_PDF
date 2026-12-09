@@ -13,6 +13,7 @@ tumbar una caja de cuatrocientas páginas no es una mejora, es una dependencia.
 import http.client
 import json
 import urllib.error
+from types import SimpleNamespace
 
 import pytest
 
@@ -20,7 +21,7 @@ from resolutions.adapters.mistral_ocr import MistralOcr, MistralOcrConfig
 from resolutions.adapters.ocr_cascada import MINIMO_UTIL, OcrEnCascada
 from resolutions.application.consumo import Consumo
 from resolutions.application.lectura import LecturaChoice, available_readers
-from resolutions.application.ports import OcrResult
+from resolutions.application.ports import OcrResult, ResumenNoDisponible
 
 
 class OcrFalso:
@@ -972,3 +973,134 @@ class TestElChatRepiteLoQueSeCortoPorLaRed:
         with pytest.raises(Cancelled):
             resumidor.resumir("t")
         assert len(pedidas) == 1
+
+
+
+class _Trozos:
+    """Lo que `urlopen` devuelve en streaming: una línea tras otra; una excepción en la lista corta ahí."""
+
+    def __init__(self, *lineas) -> None:
+        self._lineas = lineas
+
+    @classmethod
+    def de(cls, *textos: str, final: str = "stop", uso: dict | None = None) -> "_Trozos":
+        eventos = [
+            "data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": texto}, "finish_reason": None}]})
+            for texto in textos
+        ]
+        cierre = {"choices": [{"index": 0, "delta": {"content": ""}, "finish_reason": final}]}
+        cierre["usage"] = uso or {"prompt_tokens": 900, "completion_tokens": 40, "total_tokens": 940}
+        eventos += ["data: " + json.dumps(cierre), "data: [DONE]"]
+        lineas: list = []
+        for evento in eventos:
+            lineas += [(evento + "\n").encode(), b"\n"]
+        return cls(*lineas)
+
+    def __iter__(self):
+        for linea in self._lineas:
+            if isinstance(linea, BaseException):
+                raise linea
+            yield linea
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+
+class TestElChatEnStreaming:
+    """2026-12-09: el paleógrafo y el conciliador se cortaban a los 75 s aunque siguieran escribiendo.
+
+    Con streaming el plazo es el silencio, no la respuesta entera: una lenta
+    pero viva termina; una callada se corta como siempre.
+    """
+
+    @staticmethod
+    def _resumidor(consumo=None, esperas=None, **config):
+        from resolutions.adapters.mistral_resumen import (
+            MistralResumenConfig,
+            MistralResumidor,
+        )
+
+        return MistralResumidor(
+            "llave",
+            config=MistralResumenConfig(streaming=True, **config),
+            consumo=consumo,
+            esperar=(esperas.append if esperas is not None else (lambda _s: None)),
+        )
+
+    def test_la_respuesta_se_arma_de_los_trozos_y_se_cuenta(self, monkeypatch):
+        pedidas = TestElChatRepiteLoQueSeCortoPorLaRed._contestando(
+            monkeypatch, _Trozos.de("Por la cual ", "se nombra ", "a Pedro Ficticio.")
+        )
+        consumo = Consumo()
+
+        texto = self._resumidor(consumo).resumir("t")
+
+        assert texto == "Por la cual se nombra a Pedro Ficticio."
+        assert json.loads(pedidas[0].data)["stream"] is True
+        cuenta = consumo.as_dict()["proveedores"]["mistral-resumen"]
+        # El uso llega en el último trozo y se cuenta igual que sin streaming.
+        assert (cuenta["tokens_entrada"], cuenta["tokens_salida"], cuenta["fallos"]) == (900, 40, 0)
+
+    def test_sin_streaming_no_se_pide(self, monkeypatch):
+        from resolutions.adapters.mistral_resumen import MistralResumidor
+
+        pedidas = TestElChatRepiteLoQueSeCortoPorLaRed._contestando(monkeypatch, _RespuestaDelChat.con("Listo."))
+        assert MistralResumidor("llave").resumir("t") == "Listo."
+        assert "stream" not in json.loads(pedidas[0].data)
+
+    def test_el_plazo_del_socket_es_el_silencio(self, monkeypatch):
+        """Se le pasa a `urlopen` el plazo de siempre: en streaming vale por cada trozo."""
+        plazos: list = []
+
+        def urlopen(peticion, timeout=None):
+            plazos.append(timeout)
+            return _Trozos.de("Listo.")
+
+        monkeypatch.setattr("urllib.request.urlopen", urlopen)
+        assert self._resumidor(timeout_seconds=75).resumir("t") == "Listo."
+        assert plazos == [75]
+
+    def test_un_silencio_a_media_respuesta_se_repite_una_vez(self, monkeypatch):
+        cortada = _Trozos(*_Trozos.de("Por la cual ")._lineas[:2], TimeoutError("The read operation timed out"))
+        pedidas = TestElChatRepiteLoQueSeCortoPorLaRed._contestando(monkeypatch, cortada, _Trozos.de("Entera."))
+        esperas: list[float] = []
+
+        assert self._resumidor(esperas=esperas).resumir("t") == "Entera."
+        assert len(pedidas) == 2
+        assert esperas == [2.0]
+
+    def test_la_que_no_termina_nunca_se_corta_en_el_tope(self, monkeypatch):
+        """Mientras escribe no se corta por silencio, pero tampoco para siempre."""
+        from resolutions.adapters import mistral_resumen
+
+        reloj = iter(range(0, 10_000, 100))
+        monkeypatch.setattr(mistral_resumen.time, "monotonic", lambda: next(reloj))
+        sin_fin = _Trozos.de(*["bla "] * 50)
+        TestElChatRepiteLoQueSeCortoPorLaRed._contestando(monkeypatch, sin_fin)
+
+        with pytest.raises(ResumenNoDisponible, match="TimeoutError|pasó de"):
+            self._resumidor(tope_seconds=300).resumir("t")
+
+    def test_cortada_por_el_tope_de_tokens_no_vale_en_preguntar(self, monkeypatch):
+        TestElChatRepiteLoQueSeCortoPorLaRed._contestando(monkeypatch, _Trozos.de('{"a": ', final="length"))
+        with pytest.raises(ResumenNoDisponible, match="tope de tokens"):
+            self._resumidor().preguntar("t")
+
+    def test_si_contesta_entero_en_vez_de_trozos_se_lee_igual(self, monkeypatch):
+        cuerpo = json.dumps({"choices": [{"message": {"content": "Entera."}}]}).encode()
+        TestElChatRepiteLoQueSeCortoPorLaRed._contestando(monkeypatch, _Trozos(cuerpo))
+        assert self._resumidor().resumir("t") == "Entera."
+
+    def test_el_lector_de_manuscritos_pide_en_streaming(self):
+        from resolutions.adapters.lector_de_manuscritos import PLAZO_DE_UNA_CONSULTA
+        from resolutions.api.worker.taller import Taller
+
+        # Sólo lo que el método lee del taller: el consumo, los turnos y el control.
+        taller = SimpleNamespace(consumo=None, turnos_de_ia=None, control=SimpleNamespace(check=lambda: None))
+        lector = Taller.lector_de_manuscritos(taller, object(), "llave")
+        for chat in (lector._paleografo, lector._conciliador):
+            assert chat._config.streaming is True
+            assert chat._config.timeout_seconds == PLAZO_DE_UNA_CONSULTA

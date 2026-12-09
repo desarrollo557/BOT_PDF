@@ -103,6 +103,12 @@ HOJAS_A_LA_VEZ = 8
 #: reintento siempre contestaba: 34 así en 41 minutos de la carpeta 13, que
 #: triplicaban lo que tardaba cada hoja (2026-12-04). 75 deja margen a la
 #: respuesta lenta pero buena.
+#:
+#: Desde el 2026-12-09 las dos consultas van en streaming (``taller``) y este
+#: plazo es el **silencio** que se aguanta -- hasta el primer trozo y entre dos
+#: trozos --, no lo que tarda la hoja entera: ese día Mistral tardaba 50-70 s
+#: y el plazo cortó 33 respuestas vivas en 30 minutos. La respuesta entera
+#: tiene su propio tope (``MistralResumenConfig.tope_seconds``, 300 s).
 PLAZO_DE_UNA_CONSULTA = 75
 
 

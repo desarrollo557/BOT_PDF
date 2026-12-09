@@ -169,7 +169,10 @@ class Taller:
                     model="mistral-medium-latest",
                     max_tokens=2200,
                     temperatura=0.0,
+                    # En streaming: el plazo es el silencio que se le aguanta, no
+                    # lo que tarda la hoja entera (2026-12-09).
                     timeout_seconds=PLAZO_DE_UNA_CONSULTA,
+                    streaming=True,
                 ),
                 consumo=self.consumo,
                 turnos=self.turnos_de_ia,
