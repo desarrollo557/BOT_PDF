@@ -732,3 +732,69 @@ class TestElOrdenDelNicNoVuelveALeerLaCarpeta:
         assert copia == constancias.leer(ruta)
         copia.archivos.append({"ruta": "02_RECLAMO.pdf", "bytes": 4})
         assert len(constancia.archivos) == 1
+
+
+class TestLaFirmaFueraDeLosTurnos:
+    """H11 (2026-12-09): el SHA-256 del PDF se calculaba con el turno de entregas del
+    equipo tomado; leer entero un PDF grande paraba las demás entregas."""
+
+    def test_la_firma_se_calcula_sin_el_turno_de_entregas_y_va_en_la_constancia(self, ajustes, tmp_path, monkeypatch):
+        import hashlib
+
+        motor = _motor(replace(ajustes, entregas_a_la_vez=1), JobRegistry(), [])
+        libres: list[bool] = []
+        firmar = constancias.firma_del_origen
+
+        def firmar_mirando(path):
+            libre = motor._entregas.acquire(blocking=False)
+            if libre:
+                motor._entregas.release()
+            libres.append(libre)
+            return firmar(path)
+
+        monkeypatch.setattr(constancias, "firma_del_origen", firmar_mirando)
+        _caja(tmp_path / "origen", "1000265", "UPD1")
+        run = _correr(motor, tmp_path / "origen", tmp_path / "destino", task="segment")
+
+        assert run.state is RunState.DONE and run.processed == 1
+        assert libres and all(libres)
+        constancia = constancias.leer(tmp_path / "destino" / "1000265" / ".bot-entrega-UPD1.json")
+        esperada = hashlib.sha256((tmp_path / "origen" / "1000265" / "UPD1.pdf").read_bytes()).hexdigest()
+        assert constancia.firma == esperada
+
+
+@pytest.mark.skipif(__import__("os").name != "nt", reason="esconder es de Windows; en otros sistemas basta el punto")
+class TestEsconderLaConstanciaSinPreguntar:
+    """H8 (2026-12-09): esconder la constancia preguntaba antes al destino si estaba y dos
+    veces si era carpeta; cada constancia escrita lo hacía dos veces."""
+
+    def test_escribir_y_reescribir_la_deja_oculta_sin_mirar_el_disco(self, tmp_path, monkeypatch):
+        import os
+        import stat
+
+        actas = tmp_path / "UPD1" / constancias.CARPETA_DE_ACTAS
+        ruta = actas / ".bot-entrega-UPD1.json"
+        constancia = constancias.Constancia(origen="UPD1.pdf", tamano=1, modificado_ns=1, archivos=[])
+        # La primera, con la carpeta de las actas nueva: también la carpeta queda oculta.
+        constancias.escribir(ruta, constancia)
+        assert os.stat(actas).st_file_attributes & stat.FILE_ATTRIBUTE_HIDDEN
+        assert os.stat(ruta).st_file_attributes & stat.FILE_ATTRIBUTE_HIDDEN
+        miradas: list[str] = []
+        existe, es_carpeta = Path.exists, Path.is_dir
+
+        def existe_contando(self, *args, **kwargs):
+            miradas.append(f"exists {self.name}")
+            return existe(self, *args, **kwargs)
+
+        def es_carpeta_contando(self, *args, **kwargs):
+            miradas.append(f"is_dir {self.name}")
+            return es_carpeta(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "exists", existe_contando)
+        monkeypatch.setattr(Path, "is_dir", es_carpeta_contando)
+        # Reescribirla encima de la oculta: sin preguntar nada al disco.
+        constancias.escribir(ruta, replace(constancia, tamano=2), carpeta_existe=True)
+
+        assert miradas == []
+        assert os.stat(ruta).st_file_attributes & stat.FILE_ATTRIBUTE_HIDDEN
+        assert constancias.leer(ruta).tamano == 2

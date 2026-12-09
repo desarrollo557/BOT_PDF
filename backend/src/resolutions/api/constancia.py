@@ -252,7 +252,7 @@ def escribir(ruta: Path, constancia: Constancia, *, carpeta_existe: bool = False
         nueva = not ruta.parent.exists()
         ruta.parent.mkdir(parents=True, exist_ok=True)
         if nueva and ruta.parent.name == CARPETA_DE_ACTAS:
-            _ocultar(ruta.parent)
+            _ocultar(ruta.parent, carpeta=True)
     # Con nombre único: dos equipos -- o dos hilos -- que escriben la misma
     # constancia no se pisan el temporal (2026-11-25, varios PC en un destino).
     temporal = ruta.with_name(f"{ruta.name}.{uuid4().hex[:8]}.tmp")
@@ -274,22 +274,26 @@ def escribir(ruta: Path, constancia: Constancia, *, carpeta_existe: bool = False
 #: El atributo de Windows que esconde un archivo en el explorador.
 _OCULTO = 0x2
 _NORMAL = 0x80
+_CARPETA = 0x10
 
 
-def _ocultar(ruta: Path, *, oculto: bool = True) -> None:
+def _ocultar(ruta: Path, *, oculto: bool = True, carpeta: bool = False) -> None:
     """Esconde la constancia en el explorador de Windows: es del bot, no del cliente.
 
     En otros sistemas el punto delante del nombre ya la esconde.
+
+    Sin preguntar antes si está ni si es carpeta -- lo dice ``carpeta`` --:
+    eran tres idas y vueltas más al destino en cada llamada, y cada
+    constancia escrita hace dos (H8, 2026-12-09). Si no está, Windows no
+    cambia nada y lo dice con un 0, que aquí no importa.
     """
-    if os.name != "nt" or not ruta.exists():
+    if os.name != "nt" or (carpeta and not oculto):
         return
     try:
         import ctypes
 
-        atributos = _OCULTO if oculto else _NORMAL
-        if ruta.is_dir() and not oculto:
-            return
-        ctypes.windll.kernel32.SetFileAttributesW(str(ruta), atributos | (0x10 if ruta.is_dir() else 0))
+        atributos = (_OCULTO if oculto else _NORMAL) | (_CARPETA if carpeta else 0)
+        ctypes.windll.kernel32.SetFileAttributesW(str(ruta), atributos)
     except Exception:  # noqa: BLE001 - esconderla es cortesía, no requisito
         logger.debug("no se pudo cambiar la visibilidad de %s", ruta, exc_info=True)
 

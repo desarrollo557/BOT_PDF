@@ -5592,6 +5592,10 @@ class FolderRunner:
 
         carpeta = self._output_dir(run, origin, job)
         preparada = self._preparar_la_entrega_plana(job)
+        # La firma del PDF, antes de los turnos: leer entero un PDF de cientos
+        # de MB para su SHA-256 con el turno de entregas tomado paraba las
+        # demás entregas del equipo (H11, 2026-12-09).
+        firma = self._firma_de(job, origin)
         with self._turno_de(run, carpeta), cerrojo_de_la_carpeta(carpeta), self._entregas:
             self._confirmar(run, origin)
             entrega = self._entregar_plano(run, job, origin, huella, preparada)
@@ -5607,7 +5611,7 @@ class FolderRunner:
                     with contextlib.suppress(OSError):
                         copiado.unlink(missing_ok=True)
                 return entrega
-            constancia = self._constancia_completa(run, job, origin, huella, entrega)
+            constancia = self._constancia_completa(run, job, origin, huella, entrega, firma=firma)
             # El libro de la garantía, en el disco antes de lo que no tiene vuelta atrás.
             run.garantia.vaciar()
             # Otra vez la barrera, justo antes de lo que no tiene vuelta atrás.
@@ -6890,7 +6894,14 @@ class FolderRunner:
             entrega.fallos.append(f"la constancia de entrega: {explicar_fallo(error)}")
 
     def _constancia_completa(
-        self, run: FolderRun, job: Job, origin: Path, huella: tuple[int, int], entrega: Entrega
+        self,
+        run: FolderRun,
+        job: Job,
+        origin: Path,
+        huella: tuple[int, int],
+        entrega: Entrega,
+        *,
+        firma: str | None = None,
     ) -> Constancia:
         """La constancia «completa» de un PDF entregado entero, sin escribirla.
 
@@ -6974,8 +6985,8 @@ class FolderRunner:
                 if isinstance(grupo, dict)
             ],
             # De la copia que se procesó, que es la del origen: sin otra lectura
-            # de la red.
-            firma=self._firma_de(job, origin),
+            # de la red. La que ya se calculó fuera de los turnos, si la hay.
+            firma=firma or self._firma_de(job, origin),
         )
         # Dónde quedó, para corregir el RE en la Revisión aunque la corrida ya no
         # esté en memoria (2026-11-23, ``api.correccion_del_re``).
