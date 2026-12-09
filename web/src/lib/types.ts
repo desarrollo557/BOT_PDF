@@ -1251,6 +1251,8 @@ export interface GarantiaDeLaCorrida {
   descubiertos: number;
   /** PDF entregados con constancia vigente. */
   cerrados: number;
+  /** PDF descubiertos que todavía no se tomaron. */
+  pendientes: number;
   /** PDF en proceso al terminar la corrida. */
   en_curso: number;
   /** PDF que fallaron al procesarse. */

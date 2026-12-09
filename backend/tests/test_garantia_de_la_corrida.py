@@ -404,3 +404,38 @@ def test_el_libro_rehace_el_cuadre(workspace, tmp_path):
     # Cada línea, un JSON.
     for linea in (tmp_path / "garantias" / f"{run.id}.jsonl").read_bytes().splitlines():
         json.loads(linea)
+
+
+class TestLasDosFuentesAlCerrar:
+    """El motor de la garantía contra el relistado del cierre: margen mínimo, dos fuentes iguales."""
+
+    def test_una_corrida_limpia_cuadra_y_lo_escribe_en_el_analisis(self, workspace, tmp_path):
+        from openpyxl import load_workbook
+
+        put(tmp_path / "origen", "a.pdf", "b.pdf")
+        engine, _ = runner(workspace, JobRegistry())
+        run = drain(engine, tmp_path / "origen", tmp_path / "destino")
+        assert run.comparacion is not None
+        assert run.comparacion["garantia_no_cuadra"] == []
+        libro = load_workbook(run.analisis, read_only=True)
+        assert "Garantía por etapa" in libro.sheetnames
+        valores = {fila[0]: fila[1] for fila in libro["Garantía por etapa"].iter_rows(min_row=2, values_only=True)}
+        assert valores["PDF descubiertos"] == 2 and valores["Pendientes"] == 0 and valores["¿Cuadra?"] == "Sí"
+
+    def test_si_no_cuadran_se_avisa(self, workspace, tmp_path):
+        engine, _ = runner(workspace, JobRegistry())
+        run = FolderRun(id="x", source=tmp_path / "origen", destination=tmp_path / "destino")
+        run.garantia.descubierto("a.pdf")
+        comparacion = {"pdf_origen": 3, "pdf_entregados": 0}
+        engine._cuadrar_con_la_garantia(run, comparacion)
+        assert len(comparacion["garantia_no_cuadra"]) == 1
+        assert any("no dicen lo mismo" in aviso for aviso in run.avisos)
+
+    def test_lo_que_entrego_otro_equipo_cuenta_como_cerrado(self, workspace, tmp_path):
+        engine, _ = runner(workspace, JobRegistry())
+        run = FolderRun(id="x", source=tmp_path / "origen", destination=tmp_path / "destino")
+        run.garantia.descubierto("a.pdf")
+        engine._contar_entregado_por_otro(run, tmp_path / "origen" / "a.pdf", "OTRO-PC", None)
+        garantia = run.garantia.as_dict(terminada=True)
+        assert garantia["pendientes"] == 0 and garantia["cerrados"] == 1
+        assert garantia["ya_entregados"] == 1 and garantia["dictamen"] == "completa"

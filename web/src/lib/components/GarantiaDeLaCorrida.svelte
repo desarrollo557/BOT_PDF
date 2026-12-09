@@ -20,8 +20,11 @@
   const tono = $derived(tonoDelDictamen(garantia.dictamen));
   const cuadraNo = $derived(!garantia.cuadra);
 
-  const totales = [
+  // Derivados: la corrida publica la garantía con cada cambio y el panel tiene que seguirla.
+  const totales = $derived([
     { label: 'PDF descubiertos', value: garantia.descubiertos, tone: undefined as Tone | undefined },
+    { label: 'Pendientes', value: garantia.pendientes ?? 0, tone: undefined as Tone | undefined },
+    { label: 'En curso', value: garantia.en_curso, tone: undefined as Tone | undefined },
     { label: 'Cerrados (entregados con constancia)', value: garantia.cerrados, tone: undefined as Tone | undefined },
     { label: 'Ya entregados antes', value: garantia.ya_entregados, tone: undefined as Tone | undefined },
     { label: 'Fallidos', value: garantia.fallidos, tone: garantia.fallidos > 0 ? ('warning' as Tone) : undefined },
@@ -30,7 +33,7 @@
     { label: 'Páginas entregadas', value: garantia.paginas_entregadas, tone: undefined as Tone | undefined },
     { label: 'Páginas retenidas', value: garantia.paginas_retenidas, tone: undefined as Tone | undefined },
     { label: 'Carpetas sin leer', value: garantia.carpetas_sin_leer, tone: garantia.carpetas_sin_leer > 0 ? ('warning' as Tone) : undefined },
-  ];
+  ]);
 
   const hallazgosPorEtapa = $derived(
     Object.entries(garantia.hallazgos)
@@ -38,7 +41,7 @@
       .map(([etapa, cantidad]) => ({ etapa: etapaEnPalabras(etapa), cantidad }))
   );
 
-  const ultimos = garantia.ultimos_hallazgos;
+  const ultimos = $derived(garantia.ultimos_hallazgos ?? []);
 </script>
 
 <section class="garantia" data-tono={cuadraNo ? 'bad' : tono}>

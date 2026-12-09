@@ -5,6 +5,7 @@ describe('garantia', () => {
   const base = {
     descubiertos: 1240,
     cerrados: 1234,
+    pendientes: 0,
     en_curso: 3,
     fallidos: 2,
     retenidos: 1,

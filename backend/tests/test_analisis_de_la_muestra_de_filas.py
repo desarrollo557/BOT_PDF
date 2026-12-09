@@ -401,15 +401,16 @@ class TestGarantiaPorEtapa:
             assert "Hallazgos por etapa" in hojas
             assert "Últimos hallazgos" in hojas
 
-            # Hoja "Garantía por etapa": totales (11 datos + 1 cabecera = 12)
+            # Hoja "Garantía por etapa": totales (13 datos + 1 cabecera = 14)
             g = libro["Garantía por etapa"]
-            assert g.max_row == 12
+            assert g.max_row == 14  # cabecera + 13 totales (con «Pendientes» y «En curso»)
             # Verificar algunos valores (saltar cabecera min_row=2)
-            datos = {c[0]: c[1] for c in g.iter_rows(min_row=2, max_row=12, values_only=True)}
+            datos = {c[0]: c[1] for c in g.iter_rows(min_row=2, values_only=True)}
             assert datos["PDF descubiertos"] == 1240
             assert datos["Cerrados (entregados con constancia)"] == 1234
             assert datos["Dictamen"] == "completa"
             assert datos["¿Cuadra?"] == "Sí"
+            assert "Pendientes" in datos and "En curso" in datos
 
             # Hoja "Hallazgos por etapa" (7 datos + 1 cabecera = 8)
             h = libro["Hallazgos por etapa"]

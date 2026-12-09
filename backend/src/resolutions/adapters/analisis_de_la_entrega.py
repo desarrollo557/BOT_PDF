@@ -436,6 +436,8 @@ def escribir_analisis(
         totales = [
             ["PDF descubiertos", garantia.get("descubiertos", 0)],
             ["Cerrados (entregados con constancia)", garantia.get("cerrados", 0)],
+            ["Pendientes", garantia.get("pendientes", 0)],
+            ["En curso", garantia.get("en_curso", 0)],
             ["Ya entregados antes", garantia.get("ya_entregados", 0)],
             ["Fallidos", garantia.get("fallidos", 0)],
             ["Retenidos", garantia.get("retenidos", 0)],

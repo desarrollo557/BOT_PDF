@@ -1970,6 +1970,10 @@ class FolderRunner:
             return False
         run.contados_de_otro.add(clave)
         run.seen.add(clave)
+        # Cerrado para la garantía de este equipo: si no, quedaba «pendiente»
+        # y la corrida compartida salía «con faltantes» sin faltar nada.
+        paginas = (constancia.proceso or {}).get("paginas") if constancia is not None else None
+        run.garantia.ya_entregado(str(self._relative(run, path)), paginas if isinstance(paginas, int) else None)
         run.ajenos.pop(clave, None)
         run.ya_entregados += 1
         run.de_otros_equipos += 1
@@ -4720,6 +4724,7 @@ class FolderRunner:
                 await self._procesar_por_lotes(run)
                 comparacion, entregas = await asyncio.to_thread(cuadrar, self, run, detener=detener)
             run.comparacion = comparacion
+            self._cuadrar_con_la_garantia(run, comparacion)
             # Sin PDF cortados -- «Solo inventario» -- lo que se entregó son
             # filas, y la muestra es de filas: cada una contra sus páginas del
             # original (el operador, 2026-11-09: salía «muestra: 0 de 0»).
@@ -5179,6 +5184,24 @@ class FolderRunner:
             # El general de actas de antes del 2026-11-11, en la misma carpeta.
             FolderRunner._retirar_el_de_actas(run, Path(ruta).parent)
 
+    def _cuadrar_con_la_garantia(self, run: FolderRun, comparacion: dict) -> None:
+        """Las dos fuentes de la entrega, una contra otra: el motor de la garantía y el relistado del origen.
+
+        Margen mínimo, dos fuentes iguales: lo que el motor contó PDF a PDF
+        tiene que ser lo que el cuadre encuentra al volver a listar. También
+        con otros equipos: cada uno recorre el origen entero y cuenta como
+        cerrado lo que entregaron los demás (``_contar_entregado_por_otro``).
+        """
+        from .auditoria import comparar_con_el_motor
+
+        diferencias = comparar_con_el_motor(run.garantia_al_cerrar(), comparacion)
+        comparacion["garantia_no_cuadra"] = diferencias
+        if diferencias:
+            self._avisar(
+                run,
+                "La garantía de la entrega y el cuadre del cierre no dicen lo mismo: " + "; ".join(diferencias),
+            )
+
     def _escribir_el_analisis(self, run: FolderRun, filas: list, avisos: list[str]) -> None:
         """«00.ANALISIS DE LA ENTREGA.xlsx» en la raíz del destino. Que falle no deshace nada."""
         from ..adapters.analisis_de_la_entrega import escribir_analisis
@@ -5193,6 +5216,8 @@ class FolderRunner:
                 # La auditoría de cierre, cuando ya se hizo (2026-11-05).
                 comparacion=run.comparacion,
                 muestra=(run.auditoria or {}).get("muestra"),
+                # La garantía de la entrega: el cuadre por etapa (2026-12-09).
+                garantia=run.garantia_al_cerrar(),
             )
             run.analisis = str(ruta)
         except Exception as error:  # noqa: BLE001 - lo entregado ya está en el disco
