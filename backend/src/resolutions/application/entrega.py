@@ -255,11 +255,21 @@ def comprobar_archivos(
         dobles = sorted(p for p, veces in cuantas.items() if veces > 1)
         if fuera:
             problemas.append(
-                {"archivo": None, "pagina": fuera[0], "texto": f"hojas del original en ningún PDF: {rangos(fuera)}"}
+                {
+                    "archivo": None,
+                    "pagina": fuera[0],
+                    "tipo": "fuera",
+                    "texto": f"hojas del original en ningún PDF: {rangos(fuera)}",
+                }
             )
         if dobles:
             problemas.append(
-                {"archivo": None, "pagina": dobles[0], "texto": f"hojas del original en más de un PDF: {rangos(dobles)}"}
+                {
+                    "archivo": None,
+                    "pagina": dobles[0],
+                    "tipo": "doble",
+                    "texto": f"hojas del original en más de un PDF: {rangos(dobles)}",
+                }
             )
     if not Path(origen).is_file():
         return {"comprobada": False, "resumen": "Entrega sin comprobar: el origen no es un PDF", "problemas": problemas}

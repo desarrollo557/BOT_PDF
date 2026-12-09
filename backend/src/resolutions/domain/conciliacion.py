@@ -192,13 +192,23 @@ def comprobar_lo_escrito(
 
     Devuelve un problema por cosa que no cuadra, con el archivo, la hoja del
     original y el texto para el operador. Vacía es que todo está en su sitio.
+
+    Cada problema lleva además su ``tipo`` -- ``no_abre``, ``hojas`` o
+    ``ajena`` --, que es lo que lee la garantía de la entrega para decidir si
+    frena: comparar el texto con el que se le habla al operador se rompería al
+    primer cambio de redacción.
     """
     problemas: list[dict[str, object]] = []
     for archivo, paginas in esperado.items():
         leidas = escritos.get(archivo)
         if leidas is None:
             problemas.append(
-                {"archivo": archivo, "pagina": paginas[0] if paginas else None, "texto": f"{archivo} no se dejó abrir después de escribirlo"}
+                {
+                    "archivo": archivo,
+                    "pagina": paginas[0] if paginas else None,
+                    "tipo": "no_abre",
+                    "texto": f"{archivo} no se dejó abrir después de escribirlo",
+                }
             )
             continue
         if len(leidas) != len(paginas):
@@ -206,6 +216,7 @@ def comprobar_lo_escrito(
                 {
                     "archivo": archivo,
                     "pagina": paginas[0] if paginas else None,
+                    "tipo": "hojas",
                     "texto": f"{archivo} tiene {len(leidas)} hojas y debía tener {len(paginas)} ({rangos(paginas)})",
                 }
             )
@@ -221,6 +232,7 @@ def comprobar_lo_escrito(
                     {
                         "archivo": archivo,
                         "pagina": pagina,
+                        "tipo": "ajena",
                         "texto": f"la hoja {puesto} de {archivo} no es la hoja {pagina} del original",
                     }
                 )
