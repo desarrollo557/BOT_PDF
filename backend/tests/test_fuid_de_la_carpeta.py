@@ -15,6 +15,8 @@ import pytest
 
 pytest.importorskip("openpyxl")
 
+from openpyxl import Workbook  # noqa: E402
+
 from resolutions.adapters.fuid_reader import leer_fuid  # noqa: E402
 
 CARPETA = "18-RESOLUCIONES INTERNAS Y ACTAS 3303"
@@ -327,3 +329,89 @@ def test_fuera_de_la_universidad_la_planilla_sigue(corrida):
     _entregar_las_dos(runner, run, settings)
 
     assert list((run.destination / CAJA).rglob("*__inventario.xlsx"))
+
+
+class TestEstiloFuidStyleArray:
+    """El estilo se copia de una vez con StyleArray en lugar de 4 copias por celda."""
+
+    def test_celda_tiene_style_array_idéntico_a_fila_modelo(self, tmp_path):
+        """Escribe un FUID con 3 filas y comprueba font, border, fill, alignment, number_format iguales entre filas."""
+        from openpyxl import load_workbook
+        from openpyxl.styles import Alignment, Border, Font, PatternFill
+
+        from resolutions.adapters.fuid_inventory import FuidInventory
+        from resolutions.application.fuid import FuidRow
+        from resolutions.application.progress import NullProgressReporter
+
+        # Crear plantilla mínima en memoria con estilos conocidos
+        plantilla = tmp_path / "plantilla.xlsx"
+        libro = Workbook()
+        hoja = libro.active
+        hoja.title = "INVENTARIO"
+        # Fila 14 = modelo: poner estilos distinguibles
+        fuente_modelo = Font(name="Calibri", size=11, bold=False, color="FF000000")
+        borde_modelo = Border()
+        relleno_modelo = PatternFill("solid", fgColor="FFFFFF00")  # amarillo
+        alineacion_modelo = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        for col in range(1, 17):  # columnas A-P
+            celda = hoja.cell(row=14, column=col)
+            celda.font = fuente_modelo
+            celda.border = borde_modelo
+            celda.fill = relleno_modelo
+            celda.alignment = alineacion_modelo
+            celda.number_format = "@"  # texto
+        libro.save(plantilla)
+        libro.close()
+
+        # 3 filas de prueba
+        filas = [
+            FuidRow(
+                orden=1, asunto="DOCUMENTO 1", codigo_trd="N/A", consecutivo_inicial="1", consecutivo_final="1",
+                fecha_inicial="01-01-2024", fecha_final="01-01-2024", caja="001", carpeta="A", tomo="1", otro="N/A",
+                folios=2, folios_siar=2, soporte="Papel", frecuencia="Anual", notas="", pagina_inicial=1,
+            ),
+            FuidRow(
+                orden=2, asunto="DOCUMENTO 2", codigo_trd="N/A", consecutivo_inicial="2", consecutivo_final="2",
+                fecha_inicial="02-01-2024", fecha_final="02-01-2024", caja="001", carpeta="A", tomo="1", otro="N/A",
+                folios=3, folios_siar=3, soporte="Papel", frecuencia="Anual", notas="", pagina_inicial=4,
+            ),
+            FuidRow(
+                orden=3, asunto="DOCUMENTO 3", codigo_trd="N/A", consecutivo_inicial="3", consecutivo_final="3",
+                fecha_inicial="03-01-2024", fecha_final="03-01-2024", caja="001", carpeta="A", tomo="1", otro="N/A",
+                folios=1, folios_siar=1, soporte="Papel", frecuencia="Anual", notas="", pagina_inicial=7,
+            ),
+        ]
+
+        destino = tmp_path / "fuid_generado.xlsx"
+        FuidInventory(plantilla, NullProgressReporter()).write(filas, destino)
+
+        # Leer y comparar cada celda de datos (filas 14, 15, 16) - todas deben tener el mismo estilo
+        libro2 = load_workbook(destino)
+        try:
+            hoja = libro2["INVENTARIO"]
+            # Referencia: primera fila de datos (14)
+            for fila_datos in range(15, 17):  # filas 15 y 16
+                for col in range(1, 17):  # A-P
+                    ref = hoja.cell(row=14, column=col)
+                    copia = hoja.cell(row=fila_datos, column=col)
+                    # font
+                    assert copia.font.name == ref.font.name
+                    assert copia.font.size == ref.font.size
+                    assert copia.font.bold == ref.font.bold
+                    assert str(copia.font.color) == str(ref.font.color)
+                    # border
+                    assert str(copia.border) == str(ref.border)
+                    # fill
+                    assert str(copia.fill) == str(ref.fill)
+                    # alignment
+                    assert copia.alignment.horizontal == ref.alignment.horizontal
+                    assert copia.alignment.vertical == ref.alignment.vertical
+                    assert copia.alignment.wrap_text == ref.alignment.wrap_text
+                    # number_format
+                    assert copia.number_format == ref.number_format
+            # NOTAS es la columna 16 (P) en as_cells(): índice 15 = frecuencia, índice 16 = notas
+            # El código pone None en COLUMNA_DE_NOTAS = 15 (0-indexed) = columna 16 (1-indexed)
+            for fila_datos in range(14, 17):
+                assert hoja.cell(row=fila_datos, column=16).value is None
+        finally:
+            libro2.close()

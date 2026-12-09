@@ -213,16 +213,17 @@ class FuidInventory:
         Se copia celda a celda en lugar de aplicar uno inventado, para que la
         planilla generada sea indistinguible de una rellenada a mano sobre la
         misma plantilla.
+
+        Guarda el StyleArray completo (celda._style) para aplicarlo de una vez
+        en _escribir_fila, en vez de copiar font/border/fill/alignment por
+        separado. También guarda number_format por compatibilidad.
         """
         estilos = []
         for columna in range(1, COLUMNAS + 1):
             celda = hoja.cell(row=FILA_ESTILO, column=columna)
             estilos.append(
                 {
-                    "font": copy(celda.font),
-                    "border": copy(celda.border),
-                    "fill": copy(celda.fill),
-                    "alignment": copy(celda.alignment),
+                    "style_array": copy(celda._style),
                     "number_format": celda.number_format,
                 }
             )
@@ -238,10 +239,8 @@ class FuidInventory:
                 valor = None
             celda = hoja.cell(row=numero, column=indice + 1, value=valor)
             estilo = estilos[indice]
-            celda.font = copy(estilo["font"])
-            celda.border = copy(estilo["border"])
-            celda.fill = copy(estilo["fill"])
-            celda.alignment = copy(estilo["alignment"])
+            # Aplicar el StyleArray de una vez: font, border, fill, alignment
+            celda._style = copy(estilo["style_array"])
             # El número de orden y los consecutivos son texto en la plantilla:
             # un folio "336BIS" y una cédula con ceros a la izquierda dejan de
             # ser lo que son en cuanto Excel los convierte en número.
