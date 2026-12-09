@@ -175,10 +175,13 @@ def escribir_analisis(
             celda.font, celda.fill = negrita, cabecera
         for indice, (_, ancho) in enumerate(columnas, start=1):
             hoja.column_dimensions[hoja.cell(1, indice).column_letter].width = ancho
+        # Contador local de fila: evita el coste cuadrático de hoja.max_row en openpyxl
+        fila_num = 1
         for renglon in renglones:
+            fila_num += 1
             hoja.append(renglon)
             if color_en is not None and (color := colores.get(str(renglon[color_en]))):
-                hoja.cell(hoja.max_row, color_en + 1).fill = PatternFill("solid", fgColor=color)
+                hoja.cell(fila_num, color_en + 1).fill = PatternFill("solid", fgColor=color)
         hoja.freeze_panes = "A2"
         hoja.auto_filter.ref = hoja.dimensions
 
