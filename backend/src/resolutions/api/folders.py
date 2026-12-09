@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os as os
 import shutil as shutil
@@ -172,6 +173,7 @@ from .corrida.modelo import FolderRun as FolderRun
 from .corrida.modelo import GarantiaFrena as GarantiaFrena
 from .corrida.modelo import RunState as RunState
 from .corrida.modelo import SinRespuestaDeLaRed as SinRespuestaDeLaRed
+from .corrida.modelo import SoltadoSinLeer as SoltadoSinLeer
 from .corrida.modelo import SourceDisposition as SourceDisposition
 from .corrida.modelo import _acumular as _acumular
 from .corrida.modelo import _EntregaPreparada as _EntregaPreparada
@@ -255,6 +257,8 @@ class FolderRunner(RutasDeLaCorrida, CoordinacionDeLaCorrida, RecorridoDelOrigen
         #: Las que esperan a que se vacíe una corrida con la orden de «Parar con
         #: calma» (``_parar_al_vaciarse``), por lo mismo.
         self._paradas: set[asyncio.Task] = set()
+        #: El disco libre para tomar PDF por delante, mirado cada tanto (H1).
+        self._disco_libre: tuple[float, bool] | None = None
 
     # -- lifecycle ------------------------------------------------------------
 
@@ -682,6 +686,13 @@ class FolderRunner(RutasDeLaCorrida, CoordinacionDeLaCorrida, RecorridoDelOrigen
                 if self._para_la_segunda_pasada(run, path):
                     run.diferidos.append(path)
                     continue
+                if self._ranura_solo_para_leer():
+                    # La ranura, sólo mientras se lee (``_turno_de_leer``, H1):
+                    # sin ``await`` desde ``_esperar_turno``, la orden de parar
+                    # no pudo llegar entretanto.
+                    await self._consume(run, path)
+                    run.terminados_en.append(time.monotonic())
+                    continue
                 async with ranuras:
                     if not run.active:
                         return
@@ -727,6 +738,10 @@ class FolderRunner(RutasDeLaCorrida, CoordinacionDeLaCorrida, RecorridoDelOrigen
                 if not run.active or not cola:
                     return
                 path = cola.popleft()
+                if self._ranura_solo_para_leer():
+                    await self._consume(run, path)
+                    run.terminados_en.append(time.monotonic())
+                    continue
                 async with ranuras:
                     if not run.active:
                         return
@@ -748,6 +763,10 @@ class FolderRunner(RutasDeLaCorrida, CoordinacionDeLaCorrida, RecorridoDelOrigen
         el primero lo dice y vuelven todos; si no, se gasta un intento y no
         diez. Con la orden de «Parar con calma» (2026-11-26) no se toma nada
         nuevo: se espera a que ``_parar_al_vaciarse`` detenga la corrida.
+
+        Con la ranura sólo para leer (H1) toman PDF, además, los del adelanto
+        (``_adelanto``): se toman y se bajan mientras los demás se leen o se
+        entregan, y esperan su turno de leer en ``_turno_de_leer``.
         """
         while run.active and cola:
             if run.parando is not None:
@@ -763,7 +782,7 @@ class FolderRunner(RutasDeLaCorrida, CoordinacionDeLaCorrida, RecorridoDelOrigen
             if run.state is RunState.RECOVERING:
                 run.state = RunState.PROCESSING
                 self._publish(run)
-            if indice >= self._en_paralelo(run):
+            if indice >= self._en_paralelo(run) + self._adelanto(run):
                 await asyncio.sleep(0.2)
                 continue
             return
@@ -777,10 +796,109 @@ class FolderRunner(RutasDeLaCorrida, CoordinacionDeLaCorrida, RecorridoDelOrigen
 
     def _trabajadores(self, run: FolderRun) -> int:
         """Los trabajadores que se arrancan: los del tope del equipo, para poder subir en marcha."""
-        return max(run.paralelo or 0, self._planificador.por_omision, self._paralelo_maximo())
+        return (
+            max(run.paralelo or 0, self._planificador.por_omision, self._paralelo_maximo())
+            + self._adelanto_maximo()
+        )
 
     def _paralelo_maximo(self) -> int:
         return max(1, int(getattr(self._settings, "document_workers", 1) or 1))
+
+    # -- la ranura, sólo para leer (H1, 2026-12-09) ------------------------------
+    #
+    # La ranura del planificador envolvía todo el PDF: tomarlo, bajarlo, leerlo,
+    # entregarlo, su constancia, el «hecho», el original. Lo de red son de 2,5 a
+    # 8 s por PDF frente a 20-60 s de CPU, y con un pico de la red (467 s
+    # medidos) o el turno de un NIC ocupado, ranuras enteras paradas. Ahora la
+    # ranura es sólo para ``_run_job``; lo demás va con sus propios topes -- el
+    # turno de descarga, ``self._entregas``, el turno del NIC --, y unos pocos
+    # PDF se toman por delante para que la ranura que se suelta tenga a quién.
+
+    #: Lo que tiene que quedar libre en el disco local para tomar PDF por
+    #: delante: cada uno deja allí su copia hasta que se entrega.
+    DISCO_PARA_ADELANTAR = 2 * 1024**3
+    #: Cada cuánto se vuelve a mirar el disco libre.
+    DISCO_MIRADO_CADA = 30.0
+    #: Cada cuánto mira un PDF tomado por delante si ya le toca leer.
+    ESPERA_DEL_TURNO_DE_LEER = 0.05
+
+    def _ranura_solo_para_leer(self) -> bool:
+        return bool(getattr(self._settings, "ranura_solo_para_leer", False))
+
+    def _adelanto_maximo(self) -> int:
+        """Los PDF que se pueden tomar por delante, como mucho (``adelanto_de_la_toma``)."""
+        if not self._ranura_solo_para_leer():
+            return 0
+        return max(0, int(getattr(self._settings, "adelanto_de_la_toma", 0) or 0))
+
+    def _adelanto(self, run: FolderRun) -> int:
+        """Cuántos PDF más que los que se leen se toman ahora por delante.
+
+        Ninguno tras una racha de fallos -- la carpeta va de uno en uno hasta
+        que uno salga bien: si la red no volvió, se gasta un intento y no
+        varios -- ni con el disco local casi lleno.
+        """
+        adelanto = self._adelanto_maximo()
+        if not adelanto or run.a_la_vez is not None:
+            return 0
+        return adelanto if self._hay_disco_para_adelantar() else 0
+
+    def _hay_disco_para_adelantar(self) -> bool:
+        ahora = time.monotonic()
+        mirado = self._disco_libre
+        if mirado is None or ahora - mirado[0] > self.DISCO_MIRADO_CADA:
+            try:
+                libre: int | None = shutil.disk_usage(self._settings.output_dir).free
+            except OSError:
+                # Sin saberlo no se frena: son unas pocas copias.
+                libre = None
+            mirado = self._disco_libre = (ahora, libre is None or libre >= self.DISCO_PARA_ADELANTAR)
+        return mirado[1]
+
+    def _devolver_sin_leer(self, run: FolderRun, job: Job, path: Path) -> None:
+        """Un PDF tomado por delante y sin leer, como si no se hubiera tomado (H1).
+
+        Sin tarjeta en la pantalla, sin contar, fuera de lo visto -- para que
+        otra pasada lo pueda tomar --; ``_consumir_uno`` no le pone fila en el
+        inventario de procesos y suelta su reclamo y su copia en el «finally».
+        """
+        if job.state in IN_FLIGHT:
+            self._registry.mark_cancelled(job)
+        self._registry.remove(job.id)
+        if job.id in run.job_ids:
+            run.job_ids.remove(job.id)
+        run.seen.discard(str(path))
+
+    @contextlib.asynccontextmanager
+    async def _turno_de_leer(self, run: FolderRun, clave: str):
+        """El turno de leer un PDF ya tomado: no más que «Archivos en paralelo» de la corrida, y una ranura.
+
+        Por orden de llegada: el primero que espera es el primero que lee. Si
+        llega «Parar con calma» -- o la corrida ya no sigue -- mientras espera,
+        no se lee: ``SoltadoSinLeer``, y ``_consumir_uno`` lo devuelve. Con el
+        turno, deja de estar «por delante» (``FolderRun.por_delante``).
+        """
+        ficha = object()
+        run.esperan_leer.append(ficha)
+        try:
+            while True:
+                if not run.active or run.parando is not None:
+                    raise SoltadoSinLeer("la corrida para: se suelta sin leer")
+                if run.esperan_leer[0] is ficha and run.leyendo < self._en_paralelo(run):
+                    break
+                await asyncio.sleep(self.ESPERA_DEL_TURNO_DE_LEER)
+        finally:
+            run.esperan_leer.remove(ficha)
+        run.leyendo += 1
+        try:
+            async with self._planificador.ranuras:
+                # La orden pudo llegar mientras esperaba la ranura de otra carpeta.
+                if not run.active or run.parando is not None:
+                    raise SoltadoSinLeer("la corrida para: se suelta sin leer")
+                run.por_delante.discard(clave)
+                yield
+        finally:
+            run.leyendo -= 1
 
     def cambiar_paralelo(self, run_id: str, paralelo: int | None) -> FolderRun | None:
         """Cuántos archivos a la vez, con la carpeta en marcha (lo pidió el operador el 2026-10-28).
@@ -864,6 +982,9 @@ class FolderRunner(RutasDeLaCorrida, CoordinacionDeLaCorrida, RecorridoDelOrigen
 
     async def _consumir_uno(self, run: FolderRun, path: Path) -> None:
         run.seen.add(str(path))
+        if self._ranura_solo_para_leer():
+            # Por delante hasta que le toque leer (H1).
+            run.por_delante.add(str(path))
         relativa = str(self._relative(run, path))
         # Casi siempre es el primero de la cola: sacarlo así no recorre la
         # cola entera, que con veinte mil PDF sumaba minutos.
@@ -919,6 +1040,8 @@ class FolderRunner(RutasDeLaCorrida, CoordinacionDeLaCorrida, RecorridoDelOrigen
         #: Si su constancia quedó cerrada: sólo entonces sus filas del FUID son
         #: de la corrida (F6).
         cerrado = False
+        #: Si se devolvió sin leer, tomado por delante (H1): como si no se hubiera tomado.
+        devuelto = False
         # De una carpeta de red se procesa una copia local, bajada justo antes
         # y borrada al terminar (ver `_copia_local`).
         local = self._copia_local(run, path)
@@ -988,7 +1111,10 @@ class FolderRunner(RutasDeLaCorrida, CoordinacionDeLaCorrida, RecorridoDelOrigen
             },
             paginas=paginas,
         )
-        run.en_curso[job.id] = relativa
+        if not self._ranura_solo_para_leer():
+            # Con la ranura sólo para leer (H1), «en curso» desde su turno de
+            # leer: hasta entonces está por delante (``FolderRun.por_delante``).
+            run.en_curso[job.id] = relativa
         run.job_ids.append(job.id)
         self._registry.publish(job)
         self._publish(run)
@@ -1039,7 +1165,15 @@ class FolderRunner(RutasDeLaCorrida, CoordinacionDeLaCorrida, RecorridoDelOrigen
                 huella = await asyncio.to_thread(disco._esperar_a_que_termine_de_copiarse, path) or huella
             # La toma: lo que se va a leer es el original que se descubrió.
             await self._garantizar_la_toma(run, relativa, local, huella)
-            await self._run_job(job)
+            if self._ranura_solo_para_leer():
+                # La ranura, sólo mientras se lee (H1): lo de antes -- tomarlo,
+                # bajarlo -- y lo de después -- entregarlo, su constancia, su
+                # original -- va fuera de ella.
+                async with self._turno_de_leer(run, str(path)):
+                    run.en_curso[job.id] = relativa
+                    await self._run_job(job)
+            else:
+                await self._run_job(job)
 
             run.bytes_total += job.bytes
             run.pages_total += job.progress.page_count
@@ -1201,6 +1335,12 @@ class FolderRunner(RutasDeLaCorrida, CoordinacionDeLaCorrida, RecorridoDelOrigen
                     control.accion = "falló"
                     control.error = job.error or "el procesamiento no terminó"
         except asyncio.CancelledError:
+            if str(path) in run.por_delante:
+                # Tomado por delante y sin su turno de leer (H1): «Detener» lo
+                # devuelve sin rastro, como antes al que esperaba la ranura,
+                # que no llegaba a tener trabajo.
+                devuelto = True
+                self._devolver_sin_leer(run, job, path)
             # Detener la corrida le llega a cada documento, también al que
             # esperaba turno: sin esto se quedaba «En cola · esperando turno»
             # para siempre en la pantalla, aunque ya nunca fuera a correr
@@ -1224,6 +1364,16 @@ class FolderRunner(RutasDeLaCorrida, CoordinacionDeLaCorrida, RecorridoDelOrigen
                     run.processed -= 1
                     run.resolutions -= len(((job.report or {}).get("groups")) or [])
             raise
+        except SoltadoSinLeer:
+            # Tomado por delante y sin leer: «Parar con calma» llegó antes de su
+            # turno. Se devuelve como si no se hubiera tomado -- ni tarjeta, ni
+            # cuenta, ni fila en el inventario de procesos, ni visto --, como el
+            # que antes esperaba la ranura y volvía a la cola; su reclamo se
+            # suelta limpio en el «finally» para el equipo que lo tome.
+            devuelto = True
+            self._devolver_sin_leer(run, job, path)
+            if control is not None:
+                control.accion = "cancelado"
         except ReclamoPerdido as error:
             if job.state is JobState.DONE:
                 run.processed -= 1
@@ -1311,7 +1461,11 @@ class FolderRunner(RutasDeLaCorrida, CoordinacionDeLaCorrida, RecorridoDelOrigen
                 self._retirar_lo_no_cerrado(run, path)
             self._borrar_la_copia(path, local)
             run.en_curso.pop(job.id, None)
-            self._anotar_el_proceso(run, job, relativa)
+            run.por_delante.discard(str(path))
+            if devuelto:
+                run.medidas_del_pdf.pop(relativa, None)
+            else:
+                self._anotar_el_proceso(run, job, relativa)
             if job.state is JobState.FAILED and job.reintentable:
                 run.fallidos[str(path)] = job.error or "sin detalle"
             self._pausar_si_fallan_seguidos(run, job)

@@ -854,7 +854,9 @@ class CoordinacionDeLaCorrida:
         if run.parando is not None:
             return
         run.parando = dict(orden)
-        en_curso = len(run.tomados)
+        # Los tomados por delante (H1) no están en curso: se devuelven sin leer.
+        en_curso = len(run.tomados - run.por_delante)
+        por_delante = len(run.tomados & run.por_delante)
         lo_suyo = (
             f"termina los {en_curso} PDF que tiene en curso"
             if en_curso > 1
@@ -862,6 +864,12 @@ class CoordinacionDeLaCorrida:
             if en_curso == 1
             else "no tiene nada en curso"
         )
+        if por_delante:
+            lo_suyo += (
+                f", devuelve sin leer los {por_delante} que tenía tomados por delante"
+                if por_delante > 1
+                else ", devuelve sin leer el que tenía tomado por delante"
+            )
         self._avisar(
             run,
             f"{al_empezar} ordenó «Parar con calma»: este equipo {lo_suyo}, no toma ninguno nuevo y se "

@@ -183,6 +183,15 @@ class SinRespuestaDeLaRed(TimeoutError):
     para_el_operador = True
 
 
+class SoltadoSinLeer(Exception):
+    """Un PDF tomado por delante que se suelta sin leer (H1, 2026-12-09).
+
+    «Parar con calma», o la corrida que ya no sigue, llegó mientras esperaba su
+    turno de leer. No es un fallo: no cuenta como fallido ni vuelve en la
+    vuelta de reintento, y su reclamo se suelta limpio para quien siga.
+    """
+
+
 #: Where originals go under ``MOVE``. Inside the source folder, so the operator
 #: finds them exactly where they left them.
 CONSUMED_DIR = "_procesados"
@@ -532,6 +541,15 @@ class FolderRun:
     destino_listado: DestinoListado | None = field(default=None, repr=False)
     #: Los PDF que este equipo está leyendo o entregando ahora (su ruta).
     tomados: set[str] = field(default_factory=set, repr=False)
+    #: Cuántos de ellos están en su turno de leer (H1): nunca más que «Archivos
+    #: en paralelo», aunque haya más tomados por delante.
+    leyendo: int = field(default=0, repr=False)
+    #: Los que esperan ese turno, por orden de llegada (``_turno_de_leer``).
+    esperan_leer: deque = field(default_factory=deque, repr=False)
+    #: Los PDF tomados por delante que todavía no tienen su turno de leer (su
+    #: ruta): no están «en curso» (``en_curso`` los anota al darles el turno)
+    #: y «Parar con calma» los devuelve sin leer.
+    por_delante: set[str] = field(default_factory=set, repr=False)
     #: Los entregados por otro equipo que se contaron sin leer su constancia
     #: (la segunda pasada, por su reclamo «hecho»): el que cierra la lee.
     contados_sin_constancia: set[str] = field(default_factory=set, repr=False)
@@ -734,7 +752,7 @@ class FolderRun:
         pendientes_en_bytes = sum(tamano for tamano, _fecha in list(self.huellas_del_origen.values()))
         activa = self.active
         estimacion = estimar(
-            pendientes=len(self.queue) + len(self.en_curso) if activa else 0,
+            pendientes=len(self.queue) + len(self.en_curso) + len(self.por_delante) if activa else 0,
             terminados_en=tuple(self.terminados_en),
             ahora=time.monotonic(),
             bytes_pendientes=pendientes_en_bytes if activa else 0,

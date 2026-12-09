@@ -49,6 +49,11 @@ services:
       # distintos van juntas; al mismo NIC, de una en una. Si el servidor del
       # destino se ahoga (renombres de varios segundos), se baja en el .env.
       RESOLUTIONS_ENTREGAS_A_LA_VEZ: ${RESOLUTIONS_ENTREGAS_A_LA_VEZ:-4}
+      # La ranura de la carpeta, sólo mientras se lee (2026-12-09): bajar y
+      # entregar van fuera, y unos pocos PDF se toman por delante. «no» vuelve
+      # a lo de antes sin otra imagen.
+      RESOLUTIONS_RANURA_SOLO_PARA_LEER: ${RESOLUTIONS_RANURA_SOLO_PARA_LEER:-si}
+      RESOLUTIONS_ADELANTO_DE_LA_TOMA: ${RESOLUTIONS_ADELANTO_DE_LA_TOMA:-3}
       # Cuántos Tesseract leen a la vez en todo el equipo (2026-11-26): vacío es
       # automático, los núcleos que ve Docker menos uno. Sin tope, en un PC
       # sobrecargado Tesseract pasaba de 90 s y la página se pagaba a Mistral.

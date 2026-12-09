@@ -61,6 +61,21 @@ def _float(name: str, fallback: float) -> float:
         return fallback
 
 
+def _encendido(name: str, por_omision: bool = True) -> bool:
+    """Un interruptor del entorno. «no», «0», «false» u «off» lo apagan; «si», «1», «true» u «on» lo encienden.
+
+    Lo demás -- vacío, ilegible -- deja el valor por omisión: un cambio que se
+    pone detrás de un interruptor para poder volver atrás sin otra imagen no
+    se apaga por una errata.
+    """
+    valor = os.environ.get(name, "").strip().lower()
+    if valor in ("0", "no", "false", "off"):
+        return False
+    if valor in ("1", "si", "sí", "true", "on", "yes"):
+        return True
+    return por_omision
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     upload_dir: Path = DEFAULT_ROOT / "uploads"
@@ -98,6 +113,20 @@ class Settings:
     #: lento, ~20 s cada PDF y los ya leídos esperando 14-29 min (2026-11-25,
     #: siete PC sobre el Escritorio de un Windows). Uno lo deja en fila.
     entregas_a_la_vez: int = 4
+    #: La ranura de la carpeta (``Planificador.ranuras``), sólo mientras el PDF
+    #: se lee -- el trabajo de CPU --: tomarlo, bajarlo de la red, entregarlo,
+    #: su constancia y su original van fuera de ella (H1, 2026-12-09). Eran de
+    #: 2,5 a 8 s de red por PDF frente a 20-60 s de CPU: un 10-30 % de cada
+    #: ranura ocioso y, con la red atascada, todas paradas. Apagado
+    #: (``RESOLUTIONS_RANURA_SOLO_PARA_LEER=no``), la ranura envuelve todo el
+    #: PDF, como antes.
+    ranura_solo_para_leer: bool = True
+    #: Con la ranura sólo para leer, cuántos PDF más que «Archivos en paralelo»
+    #: se toman y se bajan por delante mientras los demás se leen o se
+    #: entregan. Cada uno deja su copia en el disco local hasta entregarse: con
+    #: poco disco libre no se adelanta ninguno, ni tras una racha de fallos.
+    #: Cero, sin adelanto.
+    adelanto_de_la_toma: int = 3
 
     #: Cuántas llamadas a la IA de pago a la vez, sumando todos los documentos.
     #: Con varios documentos en paralelo cada uno pide las suyas, y el
@@ -310,6 +339,8 @@ class Settings:
             folder_documents=_int("RESOLUTIONS_FOLDER_DOCUMENTS", 0),
             verificar_a_la_vez=_int("RESOLUTIONS_VERIFICAR_A_LA_VEZ", 8),
             entregas_a_la_vez=_int("RESOLUTIONS_ENTREGAS_A_LA_VEZ", 4),
+            ranura_solo_para_leer=_encendido("RESOLUTIONS_RANURA_SOLO_PARA_LEER"),
+            adelanto_de_la_toma=_int("RESOLUTIONS_ADELANTO_DE_LA_TOMA", 3),
             ia_a_la_vez=_int("RESOLUTIONS_IA_A_LA_VEZ", 24),
             certeza=os.environ.get("RESOLUTIONS_CERTEZA", "sombra"),
             queue_limit=_int("RESOLUTIONS_QUEUE_LIMIT", 10_000),

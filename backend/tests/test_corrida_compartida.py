@@ -1813,6 +1813,11 @@ class TestLosHuecosDelMonitoreo:
         origen, destino = _origen_y_destino(tmp_path, 7300, nics=1, upds=2)
         pdfs = sorted(origen.rglob("*.pdf"))
         motor = _un_motor(tmp_path)
+        # La ranura que envuelve todo el PDF y se espera en el trabajador: con
+        # ella sólo para leer (H1, 2026-12-09) se espera dentro de
+        # ``_consumir_uno``, y lo tomado por delante se devuelve sin leer
+        # (test_ranura_para_leer.py).
+        motor._settings = replace(motor._settings, ranura_solo_para_leer=False)
         corrida = FolderRun(id="ranura", source=origen, destination=destino, state=RunState.PROCESSING, paralelo=1)
         motor._runs[corrida.id] = corrida
         consumidos: list[str] = []
