@@ -935,8 +935,9 @@ async def _aplicar_en_la_fila(
             },
         )
 
-    # Lo que dijo una persona, al padrón: la próxima vez esa cédula ya trae su nombre.
-    _al_padron(ctx, job, fila, campo, nuevo, viejo, estado, confirmacion)
+    # Lo que dijo una persona, al padrón: la próxima vez esa cédula ya trae su
+    # nombre. En un hilo: es escribir en disco (2026-12-09).
+    await asyncio.to_thread(_al_padron, ctx, job, fila, campo, nuevo, viejo, estado, confirmacion)
     return {"archivo": nuevo_archivo, "avisos": avisos}
 
 

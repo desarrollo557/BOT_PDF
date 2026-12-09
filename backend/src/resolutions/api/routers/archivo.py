@@ -190,8 +190,19 @@ async def _erase_document(ctx: Contexto, job_id: str) -> dict[str, object]:
     """Borrar un documento entero: sus PDF, sus filas y su ficha.
 
     Devuelve lo que se borró, y levanta ``HTTPException`` cuando no se puede.
-    El borrado de uno solo la deja pasar para responder con el código correcto;
-    el borrado en lote la captura y la convierte en el motivo de esa fila.
+    """
+    recorded = await asyncio.to_thread(ctx.ledger.job_ids)
+    en_pantalla = await _se_puede_borrar(ctx, job_id, recorded)
+    [borrado] = await asyncio.to_thread(_borrar_de_una_vez, ctx, [(job_id, en_pantalla)])
+    return borrado
+
+
+async def _se_puede_borrar(ctx: Contexto, job_id: str, recorded: set[str]) -> bool:
+    """Comprueba que el documento existe y no se está procesando, y lo quita de la pantalla.
+
+    Devuelve si estaba en la pantalla; levanta ``HTTPException`` si no se puede
+    borrar. El borrado de uno solo la deja pasar para responder con el código
+    correcto; el borrado en lote la convierte en el motivo de esa fila.
     """
     # Sólo un id de trabajo: cualquier otro nombre borraba con rmtree la
     # carpeta de salidas que se llamara así, como la de un lote (2026-10-27).
@@ -199,10 +210,9 @@ async def _erase_document(ctx: Contexto, job_id: str) -> dict[str, object]:
         raise HTTPException(status_code=404, detail="El documento no existe")
     job = ctx.registry.get(job_id)
     directory = ctx.settings.output_dir / job_id
-    # Lo que lee el disco y el inventario entero va a un hilo; la ficha en
-    # memoria y su aviso a las pestañas, en el bucle (2026-12-09).
-    recorded, en_disco = await asyncio.to_thread(lambda: (job_id in ctx.ledger.job_ids(), directory.is_dir()))
-    if job is None and not recorded and not en_disco:
+    # Lo que lee el disco va a un hilo; la ficha en memoria y su aviso a las
+    # pestañas, en el bucle (2026-12-09).
+    if job is None and job_id not in recorded and not await asyncio.to_thread(directory.is_dir):
         raise HTTPException(status_code=404, detail="El documento no existe")
 
     # Se comprueba antes de borrar nada: un documento a medio procesar todavía
@@ -211,14 +221,21 @@ async def _erase_document(ctx: Contexto, job_id: str) -> dict[str, object]:
         raise HTTPException(
             status_code=409, detail="El documento todavía se está procesando"
         )
+    return job is not None
 
-    def _borrar() -> int:
-        rows = ctx.ledger.remove_document(job_id)
+
+def _borrar_de_una_vez(ctx: Contexto, aceptados: list[tuple[str, bool]]) -> list[dict[str, object]]:
+    """Las filas de todos los documentos, en una sola reescritura del libro; después, sus carpetas.
+
+    Antes se reescribía el libro entero por cada documento: unos 0,7 s cada uno
+    con 22 MB, seis minutos para quinientos (2026-12-09).
+    """
+    filas = ctx.ledger.remove_documents([job_id for job_id, _ in aceptados])
+    borrados = []
+    for job_id, en_pantalla in aceptados:
         _discard_outputs(ctx, job_id)
-        return rows
-
-    rows = await asyncio.to_thread(_borrar)
-    return {"job_id": job_id, "rows": rows, "from_screen": job is not None}
+        borrados.append({"job_id": job_id, "rows": filas.get(job_id, 0), "from_screen": en_pantalla})
+    return borrados
 
 @router.delete("/api/documents/{job_id}")
 async def delete_document(ctx: Ctx, job_id: str) -> dict[str, object]:
@@ -257,9 +274,14 @@ async def delete_documents(ctx: Ctx, payload: dict) -> dict[str, object]:
 
     borrados: list[dict[str, object]] = []
     fallidos: list[dict[str, object]] = []
+    aceptados: list[tuple[str, bool]] = []
+    falla_del_servicio = "El servicio falló al borrarlo; revise el registro del backend"
 
     # Los repetidos se descartan conservando el orden de llegada: la pantalla
     # enseña el resultado en el mismo orden en que se marcaron las casillas.
+    # Primero se comprueba cada uno; después se borran todos los aceptados de
+    # una vez -- el libro se reescribe una sola vez, no una por documento --.
+    recorded = await asyncio.to_thread(ctx.ledger.job_ids)
     vistos: set[str] = set()
     for crudo in crudos:
         job_id = str(crudo or "").strip()
@@ -267,7 +289,7 @@ async def delete_documents(ctx: Ctx, payload: dict) -> dict[str, object]:
             continue
         vistos.add(job_id)
         try:
-            borrados.append(await _erase_document(ctx, job_id))
+            aceptados.append((job_id, await _se_puede_borrar(ctx, job_id, recorded)))
         except HTTPException as error:
             fallidos.append({"job_id": job_id, "reason": str(error.detail)})
         except Exception:  # noqa: BLE001 - uno que falla no para el lote
@@ -275,12 +297,13 @@ async def delete_documents(ctx: Ctx, payload: dict) -> dict[str, object]:
             # El texto de una excepción lleva rutas del disco y nombres internos
             # que no le sirven al operador y que no tienen por qué salir de aquí.
             logger.warning("no se pudo borrar el documento %s", job_id, exc_info=True)
-            fallidos.append(
-                {
-                    "job_id": job_id,
-                    "reason": "El servicio falló al borrarlo; revise el registro del backend",
-                }
-            )
+            fallidos.append({"job_id": job_id, "reason": falla_del_servicio})
+    if aceptados:
+        try:
+            borrados = await asyncio.to_thread(_borrar_de_una_vez, ctx, aceptados)
+        except Exception:  # noqa: BLE001 - se dice de cada uno, no se tumba la petición
+            logger.warning("no se pudieron borrar %s documentos", len(aceptados), exc_info=True)
+            fallidos += [{"job_id": job_id, "reason": falla_del_servicio} for job_id, _ in aceptados]
 
     return {
         "deleted": borrados,

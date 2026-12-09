@@ -379,15 +379,19 @@ async def delete_job(ctx: Ctx, job_id: str, purge: bool = False) -> dict[str, ob
             status_code=409, detail="El documento todavía se está procesando"
         )
     if purge:
-        _discard_outputs(ctx, job_id)
+        # Borrar el árbol de salidas puede tardar segundos: en un hilo (2026-12-09).
+        await asyncio.to_thread(_discard_outputs, ctx, job_id)
     return {"removed": 1, "ids": [job_id], "purged": purge}
 
 def _discard_outputs(ctx: Contexto, job_id: str) -> None:
     """Delete one job's output directory. Never allowed to fail the request."""
+    from ..indices import olvidar_el_indice
+
     directory = (ctx.settings.output_dir / job_id).resolve()
     if directory.parent != ctx.settings.output_dir.resolve():
         return
     shutil.rmtree(directory, ignore_errors=True)
+    olvidar_el_indice(ctx.settings.output_dir, job_id)
 
 MAX_OPERATOR = 60
 

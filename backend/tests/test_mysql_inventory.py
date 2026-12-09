@@ -51,6 +51,14 @@ class CursorFalso:
     def execute(self, sql, params=()):
         self.ejecutado.append((" ".join(sql.split()), params))
 
+    def executemany(self, sql, seq_params):
+        # Como pymysql: una sentencia por fila a efectos de lo anotado, y
+        # ``rowcount`` las filas que entraron.
+        seq_params = list(seq_params)
+        for params in seq_params:
+            self.execute(sql, params)
+        self.rowcount = len(seq_params)
+
     def fetchall(self):
         return self._filas
 
@@ -371,3 +379,32 @@ class TestLoQueNoCabeEnSuColumna:
         # Lo que queda antes de la elipsis son páginas enteras de la lista.
         assert rango.startswith(recortado[:-1])
         assert rango[len(recortado) - 1] == ","
+
+
+class TestNadaLoDejaColgado:
+    """2026-12-09: un servidor colgado no deja el cerrojo tomado; un PDF, un viaje."""
+
+    def test_cada_conexion_lleva_tope_de_lectura_y_escritura(self):
+        tienda, conector = almacen()
+        tienda.rows()
+        assert conector.recibido["read_timeout"] > 0
+        assert conector.recibido["write_timeout"] > 0
+
+    def test_las_resoluciones_de_un_pdf_van_en_un_solo_viaje(self, monkeypatch):
+        tienda, conector = almacen()
+        cursor = conector.conexion._cursor
+        llamadas = []
+        original = cursor.executemany
+
+        def contar(sql, seq):
+            llamadas.append(sql)
+            return original(sql, seq)
+
+        monkeypatch.setattr(cursor, "executemany", contar)
+        items = [
+            {"file_name": f"{n:05d}.pdf", "code": f"{n:05d}", "page_count": 1, "first_page": n, "last_page": n}
+            for n in range(1, 4)
+        ]
+        escritas = tienda.record("job-1", {"document": "libro.pdf", "inventory": {"source_document": "libro.pdf", "items": items}})
+        assert escritas == 3
+        assert len([sql for sql in llamadas if "INSERT IGNORE INTO resolucion" in sql]) == 1

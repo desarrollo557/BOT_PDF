@@ -195,6 +195,13 @@ def _carpeta_de_los_generales(ctx, origen_id: str) -> Path | None:
 @router.get("/api/origenes/{origen_id}/procesos.xlsx")
 async def origen_procesos(ctx: Ctx, origen_id: str) -> FileResponse:
     """El inventario general del bot de un lote o una carpeta: una fila por PDF procesado."""
+    # El libro y el disco, en un hilo: leer el libro entero para encontrar la
+    # carpeta no puede parar el progreso ni el SSE (2026-12-09).
+    hoja = await asyncio.to_thread(_hoja_de_procesos, ctx, origen_id)
+    return FileResponse(hoja, media_type=XLSX_MEDIA, filename=hoja.name)
+
+
+def _hoja_de_procesos(ctx, origen_id: str) -> Path:
     carpeta = _carpeta_de_los_generales(ctx, origen_id)
     hoja = carpeta / NOMBRE_DEL_INVENTARIO_DE_PROCESOS if carpeta else None
     if hoja is None or not hoja.is_file():
@@ -202,7 +209,7 @@ async def origen_procesos(ctx: Ctx, origen_id: str) -> FileResponse:
             status_code=404,
             detail="Este lote o carpeta todavía no tiene inventario de procesos: se escribe al terminar cada PDF.",
         )
-    return FileResponse(hoja, media_type=XLSX_MEDIA, filename=hoja.name)
+    return hoja
 
 
 @router.get("/api/origenes/{origen_id}/inventario.xlsx")
@@ -215,6 +222,13 @@ async def origen_inventario(ctx: Ctx, origen_id: str) -> FileResponse:
     cuando la corrida ya no está. Si alguien lo movió o lo borró del destino,
     se dice dónde se le esperaba.
     """
+    # El libro y el disco, en un hilo (2026-12-09).
+    hoja, nombre = await asyncio.to_thread(_hoja_del_inventario, ctx, origen_id)
+    return FileResponse(hoja, media_type=XLSX_MEDIA, filename=nombre)
+
+
+def _hoja_del_inventario(ctx, origen_id: str) -> tuple[Path, str]:
+    """La hoja del inventario general de un origen y el nombre con que se baja; 404 si no la hay."""
     # Un lote de cajas de correspondencia: su inventario general es el libro
     # con el Índice Electrónico de cada caja, una hoja por PDF procesado. Se
     # escribe al terminar cada caja; si el lote es de antes, se arma ahora con
@@ -229,9 +243,9 @@ async def origen_inventario(ctx: Ctx, origen_id: str) -> FileResponse:
             if row.get("origen_id") == origen_id and row.get("origen_tipo") == "lote"
         ]
         if trabajos:
-            await asyncio.to_thread(libro_de_indices, ctx.settings.output_dir, trabajos, lote)
+            libro_de_indices(ctx.settings.output_dir, trabajos, lote)
     if es_un_lote and libro.is_file():
-        return FileResponse(libro, media_type=XLSX_MEDIA, filename=NOMBRE_DEL_INDICE)
+        return libro, NOMBRE_DEL_INDICE
     # Una carpeta de cajas de correspondencia: su Índice Electrónico general,
     # una hoja por PDF, en la raíz del destino.
     # El identificador de una corrida de carpeta tiene la misma forma que el de
@@ -239,12 +253,12 @@ async def origen_inventario(ctx: Ctx, origen_id: str) -> FileResponse:
     if carpeta := _carpeta_de_los_generales(ctx, origen_id):
         indice = carpeta / NOMBRE_DEL_INDICE
         if indice.is_file():
-            return FileResponse(indice, media_type=XLSX_MEDIA, filename=NOMBRE_DEL_INDICE)
+            return indice, NOMBRE_DEL_INDICE
 
     run = ctx.folders.get(origen_id)
     if run is not None and run.inventario and Path(run.inventario).is_file():
         hoja = Path(run.inventario)
-        return FileResponse(hoja, media_type=XLSX_MEDIA, filename=hoja.name)
+        return hoja, hoja.name
 
     ruta = next(
         (
@@ -262,7 +276,7 @@ async def origen_inventario(ctx: Ctx, origen_id: str) -> FileResponse:
             status_code=404,
             detail=f"El inventario general ya no está en {hoja}. Se movió o se borró del destino.",
         )
-    return FileResponse(hoja, media_type=XLSX_MEDIA, filename=hoja.name)
+    return hoja, hoja.name
 
 
 @router.post("/api/folder-runs/{run_id}/stop")

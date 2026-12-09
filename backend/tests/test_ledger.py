@@ -140,6 +140,48 @@ class TestResilience:
         ledger.record("job-2", report())
         assert len(ledger.rows()) == 2
 
+    def test_adding_a_row_does_not_reread_the_ledger(self, tmp_path, monkeypatch):
+        # 2026-12-09: cada PDF terminado tiraba la lectura y el Archivo releía 22 MB.
+        ledger = InventoryLedger(tmp_path / "inventory.jsonl")
+        ledger.record("job-1", report(document="marzo.pdf"))
+        ledger.rows()
+        abrir = type(ledger.path).open
+        lecturas = []
+
+        def contar(self, mode="r", *args, **kwargs):
+            lecturas.append(mode)
+            return abrir(self, mode, *args, **kwargs)
+
+        monkeypatch.setattr(type(ledger.path), "open", contar)
+        ledger.record("job-2", report(document="abril.pdf"))
+        filas = ledger.rows()
+        monkeypatch.undo()
+        assert "r" not in lecturas and "rb" not in lecturas
+        assert [fila["source_document"] for fila in filas] == ["abril.pdf", "marzo.pdf"]
+        # Y lo guardado es lo mismo que leería de nuevo.
+        assert filas == InventoryLedger(tmp_path / "inventory.jsonl").rows()
+
+    def test_someone_else_writing_the_ledger_forces_a_reread(self, tmp_path):
+        ruta = tmp_path / "inventory.jsonl"
+        ledger = InventoryLedger(ruta)
+        ledger.record("job-1", report(document="marzo.pdf"))
+        ledger.rows()
+        with ruta.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"code": "00001", "job_id": "otro", "source_document": "ajeno.pdf"}) + "\n")
+        ledger.record("job-2", report(document="abril.pdf"))
+        assert {fila["source_document"] for fila in ledger.rows()} == {"marzo.pdf", "ajeno.pdf", "abril.pdf"}
+
+    def test_what_is_derived_is_computed_once_per_version(self, tmp_path):
+        ledger = InventoryLedger(tmp_path / "inventory.jsonl")
+        ledger.record("job-1", report(document="marzo.pdf"))
+        primera = ledger.documents()
+        primera[0]["codes"].append("TOCADO")
+        # Quien toca lo que recibió no cambia lo guardado.
+        assert "TOCADO" not in ledger.documents()[0]["codes"]
+        ledger.record("job-2", report(document="abril.pdf"))
+        assert ledger.summary()["documents"] == 2
+        assert ledger.job_ids() == {"job-1", "job-2"}
+
 
 class TestQuerying:
     def build(self, tmp_path):
@@ -437,3 +479,25 @@ class TestDocumentFacts:
         assert document["bytes"] == 0
         assert document["review"] == 0
         assert document["source_document"] == "viejo.pdf"
+
+
+class TestBorrarVariosDeUnaVez:
+    """2026-12-09: el borrado en lote reescribía el libro entero por cada documento."""
+
+    def test_varios_documentos_en_una_sola_reescritura(self, tmp_path, monkeypatch):
+        ledger = InventoryLedger(tmp_path / "inventory.jsonl")
+        for job in ("job-1", "job-2", "job-3"):
+            ledger.record(job, report(document=f"{job}.pdf"))
+        reescrituras = []
+        original = type(ledger.path).replace
+
+        def contar(self, destino):
+            reescrituras.append(destino)
+            return original(self, destino)
+
+        monkeypatch.setattr(type(ledger.path), "replace", contar)
+        borradas = ledger.remove_documents(["job-1", "job-3", "no-existe"])
+        monkeypatch.undo()
+        assert borradas == {"job-1": 1, "job-3": 1}
+        assert len(reescrituras) == 1
+        assert ledger.job_ids() == {"job-2"}

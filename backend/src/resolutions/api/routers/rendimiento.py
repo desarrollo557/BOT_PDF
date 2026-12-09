@@ -19,6 +19,7 @@ no cambian.
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 from collections import deque
@@ -96,23 +97,41 @@ def _ritmo(paginas: int, terminados: int) -> tuple[float | None, float | None]:
     )
 
 
+#: Una medida a la vez: el medidor de CPU guarda la lectura anterior y dos
+#: pestañas pidiendo a la vez no pueden pisarse.
+_cerrojo_de_medir = threading.Lock()
+
+
+def _medidas_del_equipo():
+    with _cerrojo_de_medir:
+        return (
+            _medidor_de_cpu.medir(),
+            recursos_del_equipo.nucleos(),
+            recursos_del_equipo.carga(),
+            recursos_del_equipo.memoria(),
+            _memoria_del_bot(),
+        )
+
+
 @router.get("/api/rendimiento")
 async def rendimiento(ctx: Ctx) -> dict[str, object]:
     trabajos = ctx.registry.list()
     paginas = sum(trabajo.progress.pages_done for trabajo in trabajos)
     terminados = sum(1 for trabajo in trabajos if trabajo.state is JobState.DONE)
     por_minuto, documentos_por_minuto = _ritmo(paginas, terminados)
-    memoria = recursos_del_equipo.memoria()
+    # Leer /proc y la memoria de cada proceso, en un hilo: el panel lo pide
+    # cada 2 s y no puede parar el progreso ni el SSE (2026-12-09).
+    cpu, nucleos, carga, memoria, memoria_del_bot = await asyncio.to_thread(_medidas_del_equipo)
     return {
         "equipo": {
-            "cpu": _medidor_de_cpu.medir(),
-            "nucleos": recursos_del_equipo.nucleos(),
-            "carga": recursos_del_equipo.carga(),
+            "cpu": cpu,
+            "nucleos": nucleos,
+            "carga": carga,
             "memoria_usada": memoria[0] if memoria else None,
             "memoria_total": memoria[1] if memoria else None,
         },
         "bot": {
-            "memoria": _memoria_del_bot(),
+            "memoria": memoria_del_bot,
             "procesos": ctx.settings.document_workers,
             "documentos_en_curso": ctx.planificador.en_curso if ctx.planificador else 0,
             "en_cola": ctx.registry.pending,

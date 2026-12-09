@@ -78,18 +78,41 @@ class PadronEnArchivo:
         if not nuevas:
             return 0
         with self._lock:
-            ya = {(persona.nombre, persona.cedula, persona.fuente) for persona in self._leer()}
+            leidas = self._leer()
+            ya = {(persona.nombre, persona.cedula, persona.fuente) for persona in leidas}
             lineas = []
+            anotadas: list[Persona] = []
             for persona in nuevas:
                 clave = (persona.nombre, persona.cedula, persona.fuente)
                 if clave in ya and not persona.del_operador:
                     continue
                 ya.add(clave)
                 lineas.append(json.dumps(persona.como_dict(), ensure_ascii=False))
+                anotadas.append(persona)
             if not lineas:
                 return 0
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            with self._path.open("a", encoding="utf-8") as archivo:
-                archivo.write("\n".join(lineas) + "\n")
-            self._cache, self._firma = None, None
+            # En binario, los mismos bytes en Linux y en Windows: así se sabe si
+            # el padrón creció justo lo escrito.
+            datos = ("\n".join(lineas) + "\n").encode("utf-8")
+            antes = self._firma
+            with self._path.open("ab") as archivo:
+                archivo.write(datos)
+            # Lo anotado, detrás de la lectura guardada, sin volver a leer el
+            # padrón entero en la siguiente anotación -- cada PDF anota y cada
+            # anotación lo releía (2026-12-09) --. Sólo si nadie más lo tocó.
+            try:
+                estado = self._path.stat()
+            except OSError:
+                estado = None
+            if (
+                self._cache is leidas
+                and antes is not None
+                and estado is not None
+                and estado.st_size == antes[0] + len(datos)
+            ):
+                self._cache = [*leidas, *(Persona.de_dict(persona.como_dict()) for persona in anotadas)]
+                self._firma = (estado.st_size, estado.st_mtime_ns)
+            else:
+                self._cache, self._firma = None, None
             return len(lineas)

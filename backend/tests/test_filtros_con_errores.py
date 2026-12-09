@@ -205,15 +205,23 @@ class TestLoInesperadoNoSaleConElTraceback:
     def test_el_borrado_en_lote_tampoco_cuenta_interioridades(self, client, monkeypatch):
         from resolutions.api.routers import archivo
 
-        def revienta(ctx, job_id):
+        def revienta(*_args):
             raise OSError("C:/secreto/outputs/abc no se pudo borrar")
 
-        monkeypatch.setattr(archivo, "_erase_document", revienta)
-        cuerpo = client.request("DELETE", "/api/documents", json={"job_ids": ["abc"]}).json()
-        motivo = cuerpo["failed"][0]["reason"]
-        assert "secreto" not in motivo
-        assert "OSError" not in motivo
-        assert "registro del backend" in motivo
+        async def se_puede(*_args):
+            return False
+
+        # Al comprobar cada documento y al borrarlos todos de una vez (2026-12-09).
+        for donde in ("_se_puede_borrar", "_borrar_de_una_vez"):
+            with monkeypatch.context() as parche:
+                if donde == "_borrar_de_una_vez":
+                    parche.setattr(archivo, "_se_puede_borrar", se_puede)
+                parche.setattr(archivo, donde, revienta)
+                cuerpo = client.request("DELETE", "/api/documents", json={"job_ids": ["abc"]}).json()
+            motivo = cuerpo["failed"][0]["reason"]
+            assert "secreto" not in motivo
+            assert "OSError" not in motivo
+            assert "registro del backend" in motivo
 
 
 class TestExplicarValidacion:

@@ -5,6 +5,7 @@ import io
 import json
 import logging
 import threading
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -94,6 +95,25 @@ class InventoryReads:
     def rows(self) -> list[dict]:  # pragma: no cover - lo implementa cada almacén
         raise NotImplementedError
 
+    def _derivado(self, que: str, calcular):
+        """Lo que se deduce de las filas, calculado una vez por cada versión de ``rows()``.
+
+        El almacén que guarda su lectura devuelve la **misma** lista mientras no
+        cambia: entonces el resumen, los documentos y los trabajos tampoco
+        cambian. Medido sobre el libro de este equipo (22 709 filas, 2026-12-09):
+        ``documents()`` 24 ms y ``summary()`` 20 ms en cada petición del Archivo,
+        que recarga con cada PDF que termina. El almacén que lee de nuevo cada
+        vez -- MySQL -- da otra lista y se calcula como siempre.
+        """
+        filas = self.rows()
+        memoria = self.__dict__.setdefault("_derivados", {})
+        guardado = memoria.get(que)
+        if guardado is not None and guardado[0] is filas:
+            return guardado[1]
+        valor = calcular(filas)
+        memoria[que] = (filas, valor)
+        return valor
+
     def documents(self) -> list[dict]:
         """One entry per source document ever processed, newest first.
 
@@ -102,8 +122,12 @@ class InventoryReads:
         is derived rather than stored because the rows are the truth and a
         second copy of the same facts is a second thing to keep in step.
         """
+        return [dict(entry, codes=list(entry["codes"]), types=list(entry["types"])) for entry in self._derivado("documents", self._documents_de)]
+
+    @staticmethod
+    def _documents_de(rows: list[dict]) -> list[dict]:
         by_job: dict[str, dict] = {}
-        for row in self.rows():
+        for row in rows:
             job_id = row.get("job_id") or ""
             entry = by_job.get(job_id)
             if entry is None:
@@ -147,10 +171,13 @@ class InventoryReads:
 
     def job_ids(self) -> set[str]:
         """Jobs the ledger still refers to, so their output is never swept."""
-        return {row["job_id"] for row in self.rows() if row.get("job_id")}
+        return set(self._derivado("job_ids", lambda rows: frozenset(row["job_id"] for row in rows if row.get("job_id"))))
 
     def summary(self) -> dict[str, object]:
-        rows = self.rows()
+        return dict(self._derivado("summary", self._summary_de))
+
+    @staticmethod
+    def _summary_de(rows: list[dict]) -> dict[str, object]:
         return {
             "resolutions": len(rows),
             "documents": len({row.get("source_document") for row in rows}),
@@ -248,12 +275,45 @@ class InventoryLedger(InventoryReads):
             for item in items
         ]
 
+        # En binario: los mismos bytes en Linux y en Windows -- en modo texto,
+        # Windows escribe «\r\n» y el libro crecería más de lo que se escribió.
+        datos = ("\n".join(lines) + "\n").encode("utf-8")
         with self._lock:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            with self._path.open("a", encoding="utf-8") as handle:
-                handle.write("\n".join(lines) + "\n")
-            self._cache = None
+            antes = self._firma()
+            with self._path.open("ab") as handle:
+                handle.write(datos)
+            self._con_lo_anadido(antes, [json.loads(line) for line in lines], len(datos))
         return len(lines)
+
+    def _firma(self) -> tuple[int, int] | None:
+        try:
+            stat = self._path.stat()
+        except OSError:
+            return None
+        return (stat.st_size, stat.st_mtime_ns)
+
+    def _con_lo_anadido(self, antes: tuple[int, int] | None, nuevas: list[dict], escritos: int) -> None:
+        """Las filas recién añadidas, delante de la lectura guardada, sin volver a leer el libro.
+
+        Antes cada PDF terminado tiraba la lectura y la siguiente petición del
+        Archivo releía el libro entero: 285 ms con 22 709 filas, y crece con cada
+        corrida (2026-12-09). Sólo si la lectura guardada era la del libro de antes
+        de añadir y el libro creció justo lo escrito -- nadie más lo tocó --; si
+        no, se lee de nuevo, como siempre.
+        """
+        despues = self._firma()
+        if (
+            self._cache is None
+            or antes is None
+            or despues is None
+            or self._signature != antes
+            or despues[0] != antes[0] + escritos
+        ):
+            self._cache = None
+            return
+        self._cache = [*reversed(nuevas), *self._cache]
+        self._signature = despues
 
     def update(self, job_id: str, file_name: str, changes: dict) -> dict | None:
         """Edit one recorded row in place. Returns the row as it now stands.
@@ -276,7 +336,16 @@ class InventoryLedger(InventoryReads):
         row by row would leave a half-erased document on screen if the second
         call failed.
         """
-        return self._rewrite_document(job_id, None)
+        return self._rewrite_documents({job_id}, None).get(job_id, 0)
+
+    def remove_documents(self, job_ids: Iterable[str]) -> dict[str, int]:
+        """Drop every row of several documents in one rewrite. Returns the rows that went, per document.
+
+        Borrar en lote documento a documento reescribía el libro entero por cada
+        uno: con 22 MB, unos 0,7 s por documento, seis minutos para quinientos
+        (2026-12-09). Uno que no tenga filas no sale en la respuesta.
+        """
+        return self._rewrite_documents(set(job_ids), None)
 
     def rename_document(self, job_id: str, source_document: str) -> int:
         """Rename a processed document. Returns how many rows were touched.
@@ -285,17 +354,17 @@ class InventoryLedger(InventoryReads):
         reach all of them: a document whose rows disagree about their own origin
         shows up twice in the archive.
         """
-        return self._rewrite_document(job_id, {"source_document": source_document})
+        return self._rewrite_documents({job_id}, {"source_document": source_document}).get(job_id, 0)
 
-    def _rewrite_document(self, job_id: str, changes: dict | None) -> int:
+    def _rewrite_documents(self, job_ids: set[str], changes: dict | None) -> dict[str, int]:
         with self._lock:
             try:
                 lines = self._path.read_text(encoding="utf-8").splitlines()
             except OSError:
-                return 0
+                return {}
 
             kept: list[str] = []
-            touched = 0
+            touched: dict[str, int] = {}
             for line in lines:
                 stripped = line.strip()
                 if not stripped:
@@ -306,17 +375,18 @@ class InventoryLedger(InventoryReads):
                     kept.append(stripped)
                     continue
 
-                if row.get("job_id") != job_id:
+                job_id = row.get("job_id")
+                if job_id not in job_ids:
                     kept.append(stripped)
                     continue
 
-                touched += 1
+                touched[job_id] = touched.get(job_id, 0) + 1
                 if changes is None:
                     continue
                 kept.append(json.dumps({**row, **changes}, ensure_ascii=False))
 
             if not touched:
-                return 0
+                return {}
 
             scratch = self._path.with_suffix(".jsonl.tmp")
             body = "\n".join(kept)

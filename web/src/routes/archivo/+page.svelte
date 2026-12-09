@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { page } from '$app/state';
+  import { recargaAcotada } from '$lib/recarga_acotada';
   import { deleteDocuments, fetchInventory, fetchProcessedDocuments } from '$lib/api';
   import {
     apply,
@@ -77,12 +79,30 @@
   let loading = $state(true);
   let error = $state<string | null>(null);
 
-  // Un solo efecto para las tres cosas que piden recargar -- lo que se busca,
-  // la pestaña y lo que termina en la otra pantalla -- porque dos efectos
-  // separados disparaban dos peticiones por cada cambio.
+  // Lo que hace el operador -- lo que busca, la pestaña -- recarga al momento.
   $effect(() => {
-    jobStore.finished.length;
     void load(applied, grain);
+  });
+
+  // Lo que termina en otra pantalla, como mucho una vez cada pocos segundos y
+  // sólo a la vista (2026-12-09): antes era una petición por PDF terminado y
+  // por pestaña abierta, con el libro entero detrás de cada una. Lee la
+  // búsqueda con `untrack` para que un cambio no dispare dos peticiones.
+  const porLoQueTermina = recargaAcotada(() => untrack(() => void load(applied, grain)));
+  let terminadosVistos = untrack(() => jobStore.finished.length);
+  $effect(() => {
+    const terminados = jobStore.finished.length;
+    if (terminados === terminadosVistos) return;
+    terminadosVistos = terminados;
+    porLoQueTermina.pedir();
+  });
+  $effect(() => {
+    const alVolver = () => porLoQueTermina.alVolver();
+    document.addEventListener('visibilitychange', alVolver);
+    return () => {
+      document.removeEventListener('visibilitychange', alVolver);
+      porLoQueTermina.cancelar();
+    };
   });
 
   /**
@@ -94,6 +114,7 @@
 
   async function load(needle: string, which: Grain) {
     const mio = ++turno;
+    porLoQueTermina.cargado();
     loading = true;
     try {
       if (which === 'documentos') {

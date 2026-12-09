@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -23,16 +24,11 @@ async def rename_output(ctx: Ctx, job_id: str, name: str, payload: dict) -> dict
     inventory row all move together, because a correction that lands in only one
     of them is worse than no correction at all.
     """
-    current = _output_path(ctx, job_id, name)
-
-    row = next(
-        (
-            item
-            for item in ctx.ledger.rows()
-            if item.get("job_id") == job_id and item.get("file_name") == name
-        ),
-        None,
-    )
+    # El disco y el libro, en un hilo: leer el libro entero o renombrar en una
+    # carpeta lenta no puede parar el progreso ni el SSE (2026-12-09). La
+    # pantalla (``_amend_report``) se queda en el bucle, que es donde se publica.
+    current = await asyncio.to_thread(_output_path, ctx, job_id, name)
+    row = await asyncio.to_thread(_fila_del_libro, ctx, job_id, name)
     code = str(payload.get("code") or (row or {}).get("code") or "").strip()
     if not code:
         raise HTTPException(
@@ -64,6 +60,22 @@ async def rename_output(ctx: Ctx, job_id: str, name: str, payload: dict) -> dict
         )
 
     new_name = output_filename(parsed, title)
+    relativo = await asyncio.to_thread(_renombrar_y_anotar, ctx, job_id, name, current, new_name, parsed.value, title)
+    _amend_report(ctx, job_id, name, code=parsed.value, title=title, file_name=relativo)
+    return {"file_name": relativo, "code": parsed.value, "title": title}
+
+
+def _fila_del_libro(ctx: Contexto, job_id: str, name: str) -> dict | None:
+    return next(
+        (item for item in ctx.ledger.rows() if item.get("job_id") == job_id and item.get("file_name") == name),
+        None,
+    )
+
+
+def _renombrar_y_anotar(
+    ctx: Contexto, job_id: str, name: str, current: Path, new_name: str, code: str, title: str | None
+) -> str:
+    """Renombra el PDF en su carpeta y corrige su fila del libro; devuelve su ruta dentro del trabajo."""
     target = current
     if new_name != current.name:
         # En la carpeta donde ya está, que desde que los documentos de una caja
@@ -85,16 +97,20 @@ async def rename_output(ctx: Ctx, job_id: str, name: str, payload: dict) -> dict
     # contestar 404 y un segundo renombrado ya no encontraba la fila que había
     # que corregir, porque la busca justamente por este nombre.
     relativo = _relative_output(ctx, job_id, target)
-    ctx.ledger.update(job_id, name, {"code": parsed.value, "title": title, "file_name": relativo})
-    _amend_report(ctx, job_id, name, code=parsed.value, title=title, file_name=relativo)
-    return {"file_name": relativo, "code": parsed.value, "title": title}
+    ctx.ledger.update(job_id, name, {"code": code, "title": title, "file_name": relativo})
+    return relativo
+
 
 @router.delete("/api/jobs/{job_id}/outputs/{name:path}")
 async def delete_output(ctx: Ctx, job_id: str, name: str) -> dict[str, object]:
     """Delete one generated resolution: the file and its inventory row."""
-    target = _output_path(ctx, job_id, name)
-    target.unlink(missing_ok=True)
-    removed = ctx.ledger.remove(job_id, name)
+
+    def borrar() -> dict | None:
+        target = _output_path(ctx, job_id, name)
+        target.unlink(missing_ok=True)
+        return ctx.ledger.remove(job_id, name)
+
+    removed = await asyncio.to_thread(borrar)
     _amend_report(ctx, job_id, name, drop=True)
     return {"deleted": name, "was_recorded": removed is not None}
 
@@ -220,7 +236,7 @@ async def job_inventory(ctx: Ctx, job_id: str) -> FileResponse:
     # sólo en la raíz del trabajo, la descarga contestaba 404 justo en la ruta
     # que más la necesita, porque sus archivos se llaman por un número de orden
     # y sin el listado no dicen nada.
-    sheets = _hojas_de(directory)
+    sheets = await asyncio.to_thread(_hojas_de, directory)
     if not sheets:
         raise HTTPException(
             status_code=404,
@@ -244,24 +260,31 @@ async def archivos(ctx: Ctx, job_id: str) -> dict[str, object]:
     actas dividido, que sólo apuntaba su Excel -- también los enseña.
     """
     directory = _carpeta_del_trabajo(ctx, job_id)
-    if directory is None or not directory.is_dir():
+    if directory is None:
         raise HTTPException(status_code=404, detail="Ese documento no tiene archivos")
-    pdfs = sorted(
-        (ruta for ruta in directory.rglob("*.pdf") if ruta.is_file()),
-        key=lambda ruta: _orden_natural(ruta.relative_to(directory).as_posix()),
-    )
-    hojas = _hojas_de(directory)
-    return {
-        "archivos": [
-            {
-                "ruta": ruta.relative_to(directory).as_posix(),
-                "nombre": ruta.name,
-                "bytes": ruta.stat().st_size,
-            }
-            for ruta in pdfs
-        ],
-        "inventario": hojas[0].name if hojas else None,
-    }
+
+    def listar() -> dict[str, object]:
+        if not directory.is_dir():
+            raise HTTPException(status_code=404, detail="Ese documento no tiene archivos")
+        pdfs = sorted(
+            (ruta for ruta in directory.rglob("*.pdf") if ruta.is_file()),
+            key=lambda ruta: _orden_natural(ruta.relative_to(directory).as_posix()),
+        )
+        hojas = _hojas_de(directory)
+        return {
+            "archivos": [
+                {
+                    "ruta": ruta.relative_to(directory).as_posix(),
+                    "nombre": ruta.name,
+                    "bytes": ruta.stat().st_size,
+                }
+                for ruta in pdfs
+            ],
+            "inventario": hojas[0].name if hojas else None,
+        }
+
+    # El recorrido del disco, en un hilo (2026-12-09).
+    return await asyncio.to_thread(listar)
 
 
 @router.get("/api/jobs/{job_id}/archivos.zip")
@@ -273,7 +296,6 @@ async def archivos_zip(ctx: Ctx, job_id: str) -> FileResponse:
     que armarlo cueste copiar y no recomprimir sesenta megas. Se escribe en un
     temporal que se borra en cuanto sale.
     """
-    import asyncio
     import os
     import tempfile
     import zipfile
@@ -281,12 +303,18 @@ async def archivos_zip(ctx: Ctx, job_id: str) -> FileResponse:
     from starlette.background import BackgroundTask
 
     directory = _carpeta_del_trabajo(ctx, job_id)
-    if directory is None or not directory.is_dir():
+    if directory is None:
         raise HTTPException(status_code=404, detail="Ese documento no tiene archivos")
-    contenido = sorted(
-        (ruta for ruta in directory.rglob("*") if ruta.is_file() and ruta.suffix.lower() in (".pdf", ".xlsx")),
-        key=lambda ruta: _orden_natural(ruta.relative_to(directory).as_posix()),
-    )
+
+    def recorrer() -> list[Path]:
+        if not directory.is_dir():
+            raise HTTPException(status_code=404, detail="Ese documento no tiene archivos")
+        return sorted(
+            (ruta for ruta in directory.rglob("*") if ruta.is_file() and ruta.suffix.lower() in (".pdf", ".xlsx")),
+            key=lambda ruta: _orden_natural(ruta.relative_to(directory).as_posix()),
+        )
+
+    contenido = await asyncio.to_thread(recorrer)
     if not contenido:
         raise HTTPException(status_code=404, detail="Ese documento no dejó archivos que bajar")
 

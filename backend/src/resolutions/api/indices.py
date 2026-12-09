@@ -10,6 +10,7 @@ quedó en cada caja no pueden discrepar.
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
@@ -27,12 +28,40 @@ logger = logging.getLogger(__name__)
 PREFIJO_DEL_LOTE = "lote-"
 
 
+#: Lo que ya se buscó: el índice de un trabajo terminado no cambia. La lista
+#: del Archivo recorría con ``rglob`` la carpeta de cada uno de sus 500
+#: documentos en cada recarga, y el índice de un lote la de todos sus trabajos
+#: tras cada uno (2026-12-09).
+_INDICES: dict[tuple[str, str], Path | None] = {}
+_CERROJO_DE_INDICES = threading.Lock()
+
+
 def indice_del_trabajo(output_dir: Path, job_id: str) -> Path | None:
-    """El índice que dejó un trabajo, o ``None`` si no es una caja de correspondencia."""
+    """El índice que dejó un trabajo **terminado**, o ``None`` si no es una caja de correspondencia.
+
+    Se busca una vez y se recuerda: quien lo pide lo pide de un trabajo que ya
+    terminó -- una fila del libro, un trabajo del lote que acaba de acabar --.
+    Al borrar sus salidas se olvida (``olvidar_el_indice``). Si el índice
+    recordado ya no está en el disco, se busca de nuevo.
+    """
+    clave = (str(output_dir), job_id)
+    with _CERROJO_DE_INDICES:
+        if clave in _INDICES:
+            ruta = _INDICES[clave]
+            if ruta is None or ruta.is_file():
+                return ruta
     carpeta = output_dir / job_id
-    if not carpeta.is_dir():
-        return None
-    return next(iter(sorted(carpeta.rglob(NOMBRE_DEL_INDICE))), None)
+    ruta = next(iter(sorted(carpeta.rglob(NOMBRE_DEL_INDICE))), None) if carpeta.is_dir() else None
+    if carpeta.is_dir():
+        with _CERROJO_DE_INDICES:
+            _INDICES[clave] = ruta
+    return ruta
+
+
+def olvidar_el_indice(output_dir: Path, job_id: str) -> None:
+    """Las salidas del trabajo se borraron: su índice ya no se recuerda."""
+    with _CERROJO_DE_INDICES:
+        _INDICES.pop((str(output_dir), job_id), None)
 
 
 def carpeta_del_lote(output_dir: Path, batch_id: str) -> Path:

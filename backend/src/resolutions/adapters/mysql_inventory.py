@@ -32,6 +32,12 @@ logger = logging.getLogger(__name__)
 #: Cuánto se espera a la base antes de darla por caída. Corto a propósito: el
 #: servicio atiende peticiones y no puede quedarse colgado de un socket.
 CONNECT_TIMEOUT = 5
+#: Cuánto puede tardar una lectura o una escritura antes de darla por perdida.
+#: Sin él (pymysql no pone ninguno) un servidor colgado a mitad de consulta
+#: dejaba el cerrojo tomado para siempre: los ``record`` siguientes se apilaban
+#: hasta agotar los hilos del servicio y se paraba todo lo que va en un hilo --
+#: el Archivo, las entregas, el limpiador (2026-12-09).
+IO_TIMEOUT = 30
 
 
 class InventoryUnavailable(RuntimeError):
@@ -154,6 +160,8 @@ class MySQLInventory(InventoryReads):
     def _connect(self):
         return self._connector.connect(
             connect_timeout=CONNECT_TIMEOUT,
+            read_timeout=IO_TIMEOUT,
+            write_timeout=IO_TIMEOUT,
             charset="utf8mb4",
             autocommit=False,
             **self._settings,
@@ -221,16 +229,18 @@ class MySQLInventory(InventoryReads):
                         report,
                         provenance,
                     )
-                    written = 0
-                    for item in items:
-                        cursor.execute(
-                            """
-                            INSERT IGNORE INTO resolucion
-                              (documento_id, codigo, titulo, tipo, archivo, paginas,
-                               pagina_desde, pagina_hasta, rango_paginas,
-                               rango_anexos, creada_en)
-                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                            """,
+                    # Todas las resoluciones del PDF en un solo viaje: pymysql
+                    # convierte ``executemany`` de un INSERT en uno de varias
+                    # filas. Un libro de 200 actas eran 200 viajes (2026-12-09).
+                    cursor.executemany(
+                        """
+                        INSERT IGNORE INTO resolucion
+                          (documento_id, codigo, titulo, tipo, archivo, paginas,
+                           pagina_desde, pagina_hasta, rango_paginas,
+                           rango_anexos, creada_en)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        """,
+                        [
                             (
                                 documento_id,
                                 (item.get("code") or "")[:32],
@@ -243,9 +253,11 @@ class MySQLInventory(InventoryReads):
                                 _cabe(_compact(item.get("page_numbers") or []) or None, 255),
                                 _cabe(_compact(item.get("attachments") or []) or None, 255),
                                 moment,
-                            ),
-                        )
-                        written += cursor.rowcount
+                            )
+                            for item in items
+                        ],
+                    )
+                    written = max(cursor.rowcount, 0)
                 connection.commit()
                 return written
             except Exception:
@@ -402,27 +414,38 @@ class MySQLInventory(InventoryReads):
         regla tiene que vivir para que nadie la reimplemente distinto desde otro
         lado.
         """
+        return self.remove_documents([job_id]).get(job_id, 0)
+
+    def remove_documents(self, job_ids) -> dict[str, int]:
+        """Borra varios documentos en una sola conexión y una sola transacción; filas eliminadas por documento.
+
+        Un borrado en lote abría una conexión por documento (2026-12-09). Uno
+        sin resoluciones no sale en la respuesta, igual que en el archivo.
+        """
+        borradas: dict[str, int] = {}
         with self._lock:
             connection = self._connect()
             try:
                 with connection.cursor() as cursor:
-                    # Las resoluciones se borran a mano aunque la cascada las
-                    # arrastraría igual: es la única forma de saber cuántas eran
-                    # y poder decírselo a quien lo pidió.
-                    cursor.execute(
-                        "DELETE r FROM resolucion r JOIN documento d "
-                        "ON d.id = r.documento_id WHERE d.uuid = %s",
-                        (job_id[:32],),
-                    )
-                    resoluciones = cursor.rowcount
-                    cursor.execute("DELETE FROM documento WHERE uuid = %s", (job_id[:32],))
+                    for job_id in dict.fromkeys(job_ids):
+                        # Las resoluciones se borran a mano aunque la cascada las
+                        # arrastraría igual: es la única forma de saber cuántas
+                        # eran y poder decírselo a quien lo pidió.
+                        cursor.execute(
+                            "DELETE r FROM resolucion r JOIN documento d "
+                            "ON d.id = r.documento_id WHERE d.uuid = %s",
+                            (job_id[:32],),
+                        )
+                        if cursor.rowcount:
+                            borradas[job_id] = cursor.rowcount
+                        cursor.execute("DELETE FROM documento WHERE uuid = %s", (job_id[:32],))
                 connection.commit()
             except Exception:
                 connection.rollback()
                 raise
             finally:
                 connection.close()
-        return resoluciones
+        return borradas
 
     def rename_document(self, job_id: str, source_document: str) -> int:
         """Cambia el nombre del documento de origen. Devuelve filas tocadas."""
