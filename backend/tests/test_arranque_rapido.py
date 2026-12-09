@@ -40,6 +40,7 @@ from resolutions.adapters import red_smb
 from resolutions.adapters.indice_electronico import FilaDelIndice, escribir_indice
 from resolutions.api import constancia as constancias
 from resolutions.api import folders
+from resolutions.api.corrida import listados as listados_de_la_corrida
 from resolutions.api.folders import DestinoListado, FolderRun, FolderRunner, RunState
 from resolutions.api.jobs import JobRegistry
 from resolutions.api.repetidos import buscar_repetidos
@@ -509,7 +510,7 @@ class TestElListadoEnSuHilo:
                 raise OSError(errno.ENETDOWN, "la red no está")
             yield from en_orden(raiz, al_fallar)
 
-        monkeypatch.setattr(folders, "en_orden_de_ruta", con_una_caida)
+        monkeypatch.setattr(listados_de_la_corrida, "en_orden_de_ruta", con_una_caida)
         hechos: list[str] = []
 
         run = _vaciar(_motor(ajustes, hechos), origen, destino)

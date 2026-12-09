@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import errno
-import json
 import logging
 import os
 import re
@@ -11,15 +10,12 @@ import shutil
 import threading
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field, replace
-from datetime import UTC, date, datetime
-from enum import StrEnum
+from dataclasses import asdict, replace
+from datetime import datetime
 from functools import partial
-from itertools import islice
 from pathlib import Path
-from queue import Empty, Full, Queue
 from uuid import uuid4
 
 from ..adapters import red_smb
@@ -41,9 +37,8 @@ from ..application.coordinacion import (
     resumen_de_los_equipos,
 )
 from ..application.entrega import copia_exacta
-from ..application.motor_de_garantia import LibroEnMemoria, MotorDeGarantia, Veredicto
+from ..application.motor_de_garantia import MotorDeGarantia, Veredicto
 from ..application.orden_del_recorrido import lo_pendiente_primero, nombre_de_la_carpeta
-from ..application.revisor_de_cortes import AgenteDeLaCorrida
 from ..domain.garantia import (
     Estado,
     Etapa,
@@ -54,10 +49,11 @@ from ..domain.garantia import (
     auditar_la_toma,
     salidas_declaradas,
 )
-from ..domain.ritmo import AvanceDeLaDescarga, Ritmo
+from ..domain.ritmo import AvanceDeLaDescarga
 from . import constancia as constancias
 from .constancia import Constancia, EstadoDeEntrega, Vigencia
 from .corrida import archivos as disco
+from .corrida import listados, modelo
 from .corrida.archivos import (
     BLOQUE_DE_COPIA as BLOQUE_DE_COPIA,
 )
@@ -124,1293 +120,94 @@ from .corrida.archivos import (
 from .corrida.archivos import (
     unique_path as unique_path,
 )
+from .corrida.carpetas_de_la_corrida import _QUOTES as _QUOTES
+from .corrida.carpetas_de_la_corrida import EXCELS_DE_LA_RED as EXCELS_DE_LA_RED
+from .corrida.carpetas_de_la_corrida import SUFIJO_DE_LA_CORRIDA as SUFIJO_DE_LA_CORRIDA
+from .corrida.carpetas_de_la_corrida import _leer_del_cliente as _leer_del_cliente
+from .corrida.carpetas_de_la_corrida import _nombre_plano as _nombre_plano
+from .corrida.carpetas_de_la_corrida import _padre_de as _padre_de
+from .corrida.carpetas_de_la_corrida import clean_path as clean_path
+from .corrida.carpetas_de_la_corrida import destino_de_la_corrida as destino_de_la_corrida
+from .corrida.carpetas_de_la_corrida import es_entrega_anterior as es_entrega_anterior
+from .corrida.carpetas_de_la_corrida import (
+    oficina_de_la_carpeta_de_origen as oficina_de_la_carpeta_de_origen,
+)
+from .corrida.carpetas_de_la_corrida import (
+    por_upd_de_la_carpeta_de_origen as por_upd_de_la_carpeta_de_origen,
+)
+from .corrida.carpetas_de_la_corrida import validate_folders as validate_folders
+from .corrida.listados import _FIN_DEL_LISTADO as _FIN_DEL_LISTADO
+from .corrida.listados import _NADA_TODAVIA as _NADA_TODAVIA
+from .corrida.listados import DestinoListado as DestinoListado
+from .corrida.listados import _EsperaSinAvance as _EsperaSinAvance
+from .corrida.listados import _FalloDelListado as _FalloDelListado
+from .corrida.listados import _ListadoEnSuHilo as _ListadoEnSuHilo
+from .corrida.listados import _lo_que_cambia as _lo_que_cambia
+from .corrida.listados import _primer_nivel as _primer_nivel
+from .corrida.listados import en_orden_de_ruta as en_orden_de_ruta
+from .corrida.modelo import _CAMPOS_DEL_CONSUMO as _CAMPOS_DEL_CONSUMO
+from .corrida.modelo import _INDICE_POR_UPD as _INDICE_POR_UPD
+from .corrida.modelo import _NUMERO_DEL_ARCHIVO as _NUMERO_DEL_ARCHIVO
+from .corrida.modelo import _SIN_MIRAR as _SIN_MIRAR
+from .corrida.modelo import AVISOS_EN_PANTALLA as AVISOS_EN_PANTALLA
+from .corrida.modelo import CONSUMED_DIR as CONSUMED_DIR
+from .corrida.modelo import DECISION_NUEVO as DECISION_NUEVO
+from .corrida.modelo import DECISION_OTRA_VEZ as DECISION_OTRA_VEZ
+from .corrida.modelo import DECISION_SE_COMPARA as DECISION_SE_COMPARA
+from .corrida.modelo import DECISION_SE_REHACE as DECISION_SE_REHACE
+from .corrida.modelo import DECISION_YA_ENTREGADO as DECISION_YA_ENTREGADO
+from .corrida.modelo import DELIVERY_WINDOW as DELIVERY_WINDOW
+from .corrida.modelo import ESPERA_DEL_TURNO_A_MITAD as ESPERA_DEL_TURNO_A_MITAD
+from .corrida.modelo import ESPERA_TRAS_TROPIEZO as ESPERA_TRAS_TROPIEZO
+from .corrida.modelo import EXTENSIONES_DEL_BOT as EXTENSIONES_DEL_BOT
+from .corrida.modelo import FUID_DE_CARPETA_CADA as FUID_DE_CARPETA_CADA
+from .corrida.modelo import GENERALES_VECES_LO_QUE_DURAN as GENERALES_VECES_LO_QUE_DURAN
+from .corrida.modelo import INDICES_REVISADOS_CADA as INDICES_REVISADOS_CADA
+from .corrida.modelo import INVENTARIO_GENERAL_CADA as INVENTARIO_GENERAL_CADA
+from .corrida.modelo import (
+    INVENTARIO_GENERAL_CADA_COMPARTIDA as INVENTARIO_GENERAL_CADA_COMPARTIDA,
+)
+from .corrida.modelo import JOB_IDS_EN_PANTALLA as JOB_IDS_EN_PANTALLA
+from .corrida.modelo import MOTIVO_SIN_CARPETA as MOTIVO_SIN_CARPETA
+from .corrida.modelo import PREFIJO_DE_PASO as PREFIJO_DE_PASO
+from .corrida.modelo import QUEUE_PREVIEW as QUEUE_PREVIEW
+from .corrida.modelo import REEMPLAZADOS_DIR as REEMPLAZADOS_DIR
+from .corrida.modelo import TROPIEZOS_DE_LA_CORRIDA as TROPIEZOS_DE_LA_CORRIDA
+from .corrida.modelo import WATCH_INTERVAL as WATCH_INTERVAL
+from .corrida.modelo import Delivery as Delivery
+from .corrida.modelo import Entrega as Entrega
+from .corrida.modelo import EntregaIncompleta as EntregaIncompleta
+from .corrida.modelo import EquipoNoEncontrado as EquipoNoEncontrado
+from .corrida.modelo import FolderError as FolderError
+from .corrida.modelo import FolderRun as FolderRun
+from .corrida.modelo import GarantiaFrena as GarantiaFrena
+from .corrida.modelo import RunState as RunState
+from .corrida.modelo import SinRespuestaDeLaRed as SinRespuestaDeLaRed
+from .corrida.modelo import SourceDisposition as SourceDisposition
+from .corrida.modelo import _acumular as _acumular
+from .corrida.modelo import _EntregaPreparada as _EntregaPreparada
+from .corrida.modelo import _filas_de_la_constancia as _filas_de_la_constancia
+from .corrida.modelo import _huella_de_la_constancia as _huella_de_la_constancia
+from .corrida.modelo import _indice_a_dict as _indice_a_dict
+from .corrida.modelo import _now as _now
+from .corrida.modelo import _numeracion_del_nic as _numeracion_del_nic
+from .corrida.modelo import _orden_del_archivo as _orden_del_archivo
+from .corrida.modelo import _prefijo_de_la_constancia as _prefijo_de_la_constancia
+from .corrida.modelo import _sin_el_prefijo as _sin_el_prefijo
+from .corrida.modelo import _sumar_consumo as _sumar_consumo
 from .errores import explicar_fallo
 from .jobs import IN_FLIGHT, Job, JobRegistry, JobState
 from .planificador import Planificador
 from .reintentos import merece_otra_vuelta
-from .retomar import ControlDeUnLibro, HuellasDelOrigen, Retomar
-from .rutas_del_equipo import al_operador, al_servicio, por_que_no_se_ve
+from .retomar import ControlDeUnLibro, Retomar
+from .rutas_del_equipo import al_operador, al_servicio
 from .settings import Settings
 
 logger = logging.getLogger(__name__)
 
-#: Lo que lleva detrás del nombre de la carpeta elegida la carpeta de la corrida
-#: en el destino: «14. ENFERMERIA 3277-3283 P - PROCESADO».
-SUFIJO_DE_LA_CORRIDA = " - PROCESADO"
-
-
-def destino_de_la_corrida(source: str, destination: str) -> str:
-    """La carpeta de la corrida dentro del destino elegido en la pantalla.
-
-    Lo pidió el operador el 2026-10-30, para todo el software: en la raíz del
-    destino, una carpeta con el nombre de la elegida y «- PROCESADO», y dentro
-    sus cajas, sus UPD y todos sus Excel. Si ya eligió esa carpeta, se respeta;
-    y también si eligió una entrega anterior de esa misma carpeta
-    (``es_entrega_anterior``), aunque se llame de otra manera.
-    """
-    import ntpath
-
-    # Como en `validate_folders`: una ruta pegada con comillas o espacios.
-    source, destination = clean_path(source), clean_path(destination)
-    nombre = ntpath.basename(source.rstrip("\\/")) or "RAIZ"
-    destino = destination.rstrip("\\/")
-    if not source.strip() or not destino or ntpath.basename(destino) == f"{nombre}{SUFIJO_DE_LA_CORRIDA}":
-        return destination
-    if es_entrega_anterior(source, destination):
-        return destination
-    separador = "/" if "/" in destino and "\\" not in destino else "\\"
-    return f"{destino}{separador}{nombre}{SUFIJO_DE_LA_CORRIDA}"
-
-
-def _nombre_plano(texto: str) -> str:
-    """«Magangüe_procesado» -> «MAGANGUE PROCESADO»: sin tildes, en mayúsculas, con espacios."""
-    import unicodedata
-
-    sin_tildes = unicodedata.normalize("NFD", texto).encode("ascii", "ignore").decode()
-    return " ".join(re.sub(r"[^A-Z0-9]+", " ", sin_tildes.upper()).split())
-
-
-def es_entrega_anterior(source: str, destination: str) -> bool:
-    """Si el destino elegido ya es una entrega del bot de esa misma carpeta: se sigue en ella.
-
-    Lo pidió el operador el 2026-11-04. MAGANGUE se entregó el 2026-10-28 en
-    «MAGANGUE PROCESADO», antes de la regla de «- PROCESADO»; al relanzarla
-    para las cajas que faltaban, el bot abría «MAGANGUE PROCESADO\\MAGANGUE -
-    PROCESADO», vacía: no veía las constancias de las 29 971 cajas entregadas
-    y las habría vuelto a procesar -- y a pagar --. Con el destino tal cual,
-    cada PDF encuentra su constancia y se salta lo ya entregado.
-
-    Es una entrega si en su raíz están los Excel generales que deja el bot, y es
-    de esa carpeta si su nombre empieza por el de la carpeta elegida
-    («MAGANGUE PROCESADO» para «MAGANGUE»): una entrega de otra carpeta no se
-    mezcla con ésta. Una carpeta de red que el servicio lee por su cliente SMB
-    no se mira: ahí no se puede entregar.
-    """
-    import ntpath
-
-    from ..adapters.analisis_de_la_entrega import NOMBRE_DEL_ANALISIS
-    from ..adapters.excel_inventory import NOMBRE_DEL_INVENTARIO_DE_PROCESOS
-    from ..adapters.indice_electronico import NOMBRE_DEL_INDICE
-
-    source, destination = clean_path(source), clean_path(destination)
-    nombre = _nombre_plano(ntpath.basename(source.rstrip("\\/")))
-    elegido = _nombre_plano(ntpath.basename(destination.rstrip("\\/")))
-    if not nombre or not (elegido == nombre or elegido.startswith(f"{nombre} ")):
-        return False
-    ruta = al_servicio(destination)
-    if red_smb.por_smb(ruta):
-        return False
-    carpeta = Path(ruta).expanduser()
-    try:
-        return any(
-            (carpeta / general).is_file()
-            for general in (NOMBRE_DEL_ANALISIS, NOMBRE_DEL_INVENTARIO_DE_PROCESOS, NOMBRE_DEL_INDICE)
-        )
-    except OSError:
-        return False
-
-#: Deliveries kept for the live view. It is a window on a running job, not a
-#: record -- the inventory is the record -- so it never grows without bound.
-DELIVERY_WINDOW = 60
-
-#: How often a watching run looks for new files. Long enough that an idle folder
-#: costs one directory listing a few times a minute.
-WATCH_INTERVAL = 5.0
-
-#: Cada cuánto, como mucho, se reescribe el Excel general mientras la carpeta
-#: corre. Con 2.600 filas cuesta doce segundos, y reescribirlo tras cada PDF
-#: sumaba seis minutos a una corrida de 41. El de la subcarpeta del PDF que
-#: acaba de terminar, como mucho cada ``FUID_DE_CARPETA_CADA``; y al terminar,
-#: detener o vaciarse una carpeta vigilada se escriben todos.
-INVENTARIO_GENERAL_CADA = 45.0
-#: El FUID de una subcarpeta se reescribía entero tras cada PDF cerrado: con
-#: k PDF en la carpeta, k reescrituras que crecen, cuadrático (H4,
-#: 2026-12-09). A mitad de corrida se escribe como mucho cada tantos
-#: segundos, con todo lo que se cerró entre tanto; el cierre, detener y la
-#: carpeta vigilada que se vacía siguen escribiéndolos todos.
-FUID_DE_CARPETA_CADA = 20.0
-#: Y con varios equipos sobre el mismo destino: los escribe uno solo -- el
-#: principal desde el 2026-11-27; antes, el del rol «generales» --, y menos a
-#: menudo. Los siete reescribían los mismos Excel cada 45 s, cada reescritura
-#: miraba unos 6 000 índices de NIC y tardaba más de 10 min, y los otros seis
-#: preguntaban por el turno una vez por segundo: cerca de un millón de idas y
-#: vueltas al día contra el destino (2026-11-25). Los definitivos, con todo,
-#: los escribe el principal al cerrar.
-INVENTARIO_GENERAL_CADA_COMPARTIDA = 15 * 60.0
-#: La espera entre dos escrituras de los generales a mitad de corrida es, como
-#: poco, tantas veces lo que duró la última: con 6 000 NIC una escritura podía
-#: pasar de los 45 s y la siguiente empezaba al terminar, sin respiro para la
-#: red (H7, 2026-12-09). Así escribir los generales es, como mucho, un cuarto
-#: del tiempo de la corrida.
-GENERALES_VECES_LO_QUE_DURAN = 3
-#: A mitad de corrida, el índice de un NIC que la corrida no tocó desde que lo
-#: leyó no se vuelve a mirar en el disco: era una consulta a la red por cada
-#: NIC en cada escritura (H7). Cada tanto, y siempre al cerrar o detener, se
-#: miran todos, por si otro -- otro equipo, la corrección del RE -- lo cambió.
-INDICES_REVISADOS_CADA = 10 * 60.0
-#: Cuánto espera el turno de los generales quien escribe los de a mitad de
-#: corrida: si está ocupado, ya los está escribiendo otro.
-ESPERA_DEL_TURNO_A_MITAD = 30.0
-
-
-class RunState(StrEnum):
-    SCANNING = "scanning"
-    PROCESSING = "processing"
-    #: Nothing left to do, still watching the folder for new arrivals.
-    WATCHING = "watching"
-    #: En pausa tras una racha de fallos, o esperando a que vuelva el origen:
-    #: sigue viva y retoma sola.
-    RECOVERING = "recovering"
-    DONE = "done"
-    STOPPED = "stopped"
-    FAILED = "failed"
-
-
-class SourceDisposition(StrEnum):
-    """What happens to the original once its resolutions have been delivered."""
-
-    LEAVE = "leave"
-    MOVE = "move"
-    DELETE = "delete"
-
-
-#: Cuánta cola viaja a la pantalla en cada aviso. La pantalla enseña cuarenta
-#: nombres y un "y N más", así que mandar los catorce mil de una carpeta real es
-#: pagar 423 KB por aviso -- y hay un aviso por documento consumido -- para que
-#: el navegador tire 14.263 de ellos. El total va aparte, en `queued`, que es lo
-#: único que la vista necesita de los que no enseña.
-QUEUE_PREVIEW = 40
-
-#: Cuántos documentos de la corrida viajan, por su identificador, en cada aviso
-#: a la pantalla: los últimos. Con veinte mil PDF mandar todos eran 700 KB por
-#: aviso; el total va aparte, en ``job_count``.
-JOB_IDS_EN_PANTALLA = 200
-#: Y cuántos avisos de la corrida (una subcarpeta que no se deja leer…).
-AVISOS_EN_PANTALLA = 50
-
-#: Dónde se aparta, dentro de la carpeta de un PDF en el destino, lo que se
-#: entregó antes cuando hay que rehacerlo: una copia cortada o un origen que
-#: cambió. Apartar y no borrar: es trabajo entregado, y lo decide el operador.
-REEMPLAZADOS_DIR = "_reemplazados"
-#: Lo que el bot deja en la carpeta de un PDF entregado: sus PDF y sus Excel.
-#: Sin constancia, sólo eso se aparta al rehacer; lo demás no es suyo.
-EXTENSIONES_DEL_BOT = frozenset({".pdf", ".xlsx"})
-
-
-#: Cuántas veces se reanuda una corrida tras un fallo que no es de ningún
-#: documento antes de darla por fallida.
-TROPIEZOS_DE_LA_CORRIDA = 3
-#: Segundos de espera tras el primer tropiezo; el segundo espera el doble, y así.
-ESPERA_TRAS_TROPIEZO = 30.0
-
-
-class EntregaIncompleta(RuntimeError):
-    """La copia al destino no terminó: el documento cuenta como fallido."""
-
-    para_el_operador = True
-
-
-class GarantiaFrena(RuntimeError):
-    """Un auditor de la garantía de la entrega frenó el PDF.
-
-    Ni constancia ni original: el PDF cuenta como fallido, se anota con lo que
-    no cuadró y vuelve en la vuelta de reintento (``merece_otra_vuelta``).
-    """
-
-    para_el_operador = True
-
-    def __init__(self, relativa: str, etapa: Etapa, veredicto: Veredicto) -> None:
-        motivos = "; ".join(h.motivo for h in veredicto.hallazgos if h.severidad is Severidad.FRENA)
-        super().__init__(
-            f"La garantía de la entrega frenó «{relativa}» en la {etapa}: "
-            f"{motivos or 'la etapa no se pudo cerrar'}. Se reintenta; el original no se tocó."
-        )
-        self.etapa = etapa
-        self.veredicto = veredicto
-
-
-class SinRespuestaDeLaRed(TimeoutError):
-    """Lo que un PDF hacía contra la red -- bajarlo, entregarlo -- pasó de su tope (2026-11-28).
-
-    Un ``TimeoutError``: un fallo pasajero que vuelve en la vuelta de reintento.
-    """
-
-    para_el_operador = True
-
-
-#: Where originals go under ``MOVE``. Inside the source folder, so the operator
-#: finds them exactly where they left them.
-CONSUMED_DIR = "_procesados"
-
-
-def _now() -> str:
-    return datetime.now(UTC).isoformat()
-
-
-class FolderError(ValueError):
-    """A source or destination that cannot be used, explained in Spanish."""
-
-
-class EquipoNoEncontrado(LookupError):
-    """La corrida o el equipo al que se le quiere ordenar parar no está; el motivo va en palabras."""
-
-
 # ``OrdenNoPermitida`` es la de ``application.coordinacion``, la misma que lanza la
 # coordinación al escribir la orden: con una copia aquí, la de un equipo que se
 # acababa de retirar salía como un 500 y no como el 409 que es (2026-11-26).
-
-
-@dataclass(frozen=True, slots=True)
-class Delivery:
-    """One generated PDF copied into the destination folder."""
-
-    file_name: str
-    source_document: str
-    destination: str
-    at: str = field(default_factory=_now)
-
-    def as_dict(self) -> dict[str, object]:
-        return {
-            "file_name": self.file_name,
-            "source_document": self.source_document,
-            "destination": al_operador(self.destination),
-            "at": self.at,
-        }
-
-
-@dataclass(slots=True)
-class FolderRun:
-    """One local source folder being drained into one destination folder."""
-
-    id: str
-    source: Path
-    destination: Path
-    disposition: SourceDisposition = SourceDisposition.LEAVE
-    watch: bool = False
-    #: Qué hacer con cada documento de la carpeta. Es la misma decisión que se
-    #: toma al subir un archivo a mano, y viaja igual: hasta ahora una carpeta
-    #: sólo sabía dividir, así que un libro de diplomas tomado de una carpeta
-    #: nunca podía dejar su inventario.
-    task: str = "split"
-    oracle: str = "auto"
-    #: Con qué leer el papel de esta carpeta. Una corrida entera comparte motor
-    #: porque una carpeta suele ser un mismo tipo de material: la caja de libros
-    #: manuscritos se lee con ayuda y la de expedientes mecanografiados no la
-    #: necesita.
-    lectura: str = "local"
-    #: Con qué señal se parte cada libro de diplomas de esta carpeta. Una
-    #: estantería suele ser homogénea, así que declararlo una vez vale para
-    #: todos sus archivos.
-    corte: str = "pagina"
-    #: Qué se entrega como un archivo en una caja de correspondencia. Se fija
-    #: para la corrida entera y se copia a cada archivo que entre, igual que el
-    #: corte.
-    agrupar: str = "documento"
-    #: La territorial de las cajas de correspondencia de esta carpeta, para el
-    #: encabezado de su Índice Electrónico. Se copia a cada archivo que entre.
-    territorial: str | None = None
-    #: El acta de transferencia del inventario de Kingspan, que el operador
-    #: eligió para la carpeta. Se copia a cada archivo que entre.
-    acta: str | None = None
-    #: La oficina productora de la cabecera del FUID («FACULTAD DE MEDICINA»).
-    #: La escribe el operador o se averigua al empezar (ver
-    #: ``oficina_de_la_carpeta_de_origen``); se copia a cada archivo que entre.
-    oficina: str | None = None
-    #: Si ya se averiguó: una corrida que se reanuda no la vuelve a buscar.
-    oficina_mirada: bool = False
-    #: Si la escribió el operador: entonces manda en todos los FUID; si no, la
-    #: de cada subcarpeta que nombre su facultad pasa por delante.
-    oficina_del_operador: bool = False
-    #: Los folios -- las hojas de papel -- que el inventario del cliente anota
-    #: de cada UPD, para la fila de un PDF inventariado entero (opción B del
-    #: operador, 2026-10-30); la caja de cada UPD, para la fila que no la tiene
-    #: en su ruta; y si ya se miraron.
-    folios_del_cliente: dict[str, int] = field(default_factory=dict, repr=False)
-    cajas_del_cliente: dict[str, str] = field(default_factory=dict, repr=False)
-    folios_mirados: bool = False
-    #: Y qué clase de documento trae esta carpeta, cuando el operador lo sabe.
-    #: Una carpeta suele ser homogénea -- una estantería de libros de diplomas
-    #: --, así que declararlo una vez vale para todos sus archivos.
-    tipo: str = "auto"
-    #: Y qué plantilla de inventario llevar para una caja de correspondencia:
-    #: el índice electrónico de siempre (``None``), el inventario Kingspan o
-    #: «mixto», que deja decidir al contenido. Vale para toda la corrida, como
-    #: el corte, porque una caja suele ser un mismo material.
-    tipo_documento: str | None = None
-    #: Si esta corrida retoma una entrega anterior: ``faltantes`` procesa sólo
-    #: lo que no está en el destino, ``revisar`` sólo lo mira. Sólo para
-    #: libros de diplomas (ver ``retomar.py``).
-    retomar: str = "no"
-    #: Cuántos PDF de esta carpeta a la vez, si el operador lo eligió. ``None``
-    #: es el automático del planificador.
-    paralelo: int | None = None
-    #: Si el destino ya es la carpeta de la corrida aunque no se llame
-    #: «<carpeta> - PROCESADO»: una entrega anterior de la misma carpeta
-    #: (``es_entrega_anterior``). Dentro no se repite el nombre de la elegida.
-    en_su_carpeta: bool = False
-    #: A cuántos minutos sin avance el vigilante da un documento por atascado.
-    #: La pantalla lo dice tal cual: «si sigue así» no decía cuándo.
-    minutos_sin_avance: float = 0.0
-    #: Hasta cuántos archivos a la vez se pueden elegir en marcha: los procesos del equipo.
-    paralelo_maximo: int = 0
-    #: Lo que había de cada PDF de origen en el destino, qué se hizo y cómo
-    #: quedó, en el orden en que se tomaron. Con esto se escribe el control.
-    controles: dict[str, ControlDeUnLibro] = field(default_factory=dict)
-    #: Los PDF que ya estaban completos en el destino y no se volvieron a leer.
-    ya_entregados: int = 0
-    #: De ellos, cuántos no traían constancia de entrega: entregas de antes de
-    #: que existiera, que se dan por buenas porque su carpeta trae PDF.
-    sin_constancia: int = 0
-    #: Los que tenían la entrega cortada o el origen cambiado y se rehicieron.
-    rehechos: int = 0
-    #: Los PDF cuya copia al destino no terminó. Cuentan también como fallidos.
-    entregas_incompletas: int = 0
-    incompletas: set[str] = field(default_factory=set, repr=False)
-    #: Cuántos fallaron seguidos, para pausar la carpeta antes de quemarla.
-    fallos_seguidos: int = 0
-    #: Hasta cuándo (reloj monótono) está en pausa, y cuántas pausas lleva.
-    pausa_hasta: float = 0.0
-    pausas: int = 0
-    #: Cuántos documentos a la vez mientras se recupera: uno, hasta que uno
-    #: salga bien. ``None`` es lo normal, los que deje el planificador.
-    a_la_vez: int | None = None
-    #: Los que fallaron por algo que merece otra vuelta: ruta -> motivo.
-    fallidos: dict[str, str] = field(default_factory=dict)
-    #: Los que fallaron y salieron bien en una vuelta posterior.
-    recuperados: int = 0
-    #: Cuántas veces se reanudó tras un fallo que no era de un documento.
-    tropiezos: int = 0
-    #: Lo que hay que contar de la corrida y no es el fallo de un documento: una
-    #: subcarpeta del origen que no se dejó leer, por ejemplo.
-    avisos: list[str] = field(default_factory=list)
-    #: Dónde quedó «00.CONTROL DE ENTREGA.xlsx», cuando ya se escribió.
-    control: str | None = None
-    huellas: HuellasDelOrigen = field(default_factory=HuellasDelOrigen, repr=False)
-    #: Who started it. Attribution, never authorisation.
-    operator: str | None = None
-    state: RunState = RunState.SCANNING
-    started_at: str = field(default_factory=_now)
-    finished_at: str | None = None
-    error: str | None = None
-
-    #: Files already taken. Without this a watching run would re-consume every
-    #: document on its next pass whenever the originals are left in place.
-    seen: set[str] = field(default_factory=set)
-    queue: list[str] = field(default_factory=list)
-    #: Los que se están procesando ahora, por su trabajo y su ruta. Varios a la
-    #: vez: la carpeta toma tantos como ranuras le deje el planificador.
-    en_curso: dict[str, str] = field(default_factory=dict)
-    #: Los PDF que se bajan de la red antes de tener trabajo -- al retomar se
-    #: baja primero para ver qué falta en el destino --, por su ruta, con cómo
-    #: va su descarga. Los que ya tienen trabajo lo llevan en él
-    #: (``JobProgress.descarga``). Sólo se toca desde el bucle.
-    bajando: dict[str, dict] = field(default_factory=dict)
-    #: Cuándo se publicó la corrida por última vez por lo que baja: una vez por segundo.
-    bajando_publicado: float = 0.0
-    #: Every document this run created, in the order it took them. The screen
-    #: needs it to report on the run as a whole once it settles.
-    job_ids: list[str] = field(default_factory=list)
-    #: One entry per delivered resolution, for the spreadsheet that is left in
-    #: the destination folder. Kept whole -- unlike `deliveries`, which is a
-    #: window for the live view -- because the sheet has to list every file.
-    manifest: list[dict] = field(default_factory=list)
-    #: Las filas del inventario de cada PDF -- un acta, un graduado, un
-    #: estudiante --, en el orden en que se tomaron. Con ellas se escribe el
-    #: FUID de cada subcarpeta y el general de la corrida: una carpeta de cien
-    #: actas son cien filas de una planilla, no cien planillas de una fila.
-    inventario_filas: list[dict] = field(default_factory=list)
-    #: Dónde quedó el FUID general, cuando ya se escribió.
-    inventario: str | None = None
-    #: El FUID de cada subcarpeta: si se escribió con otro nombre porque el
-    #: suyo estaba abierto, los PDF siguientes vuelven a ése en vez de dejar un
-    #: «(3)», un «(4)»… por cada uno.
-    inventarios_de_carpeta: dict[str, str] = field(default_factory=dict)
-    #: Las subcarpetas cuyo FUID hay que reescribir. La entrega sólo las apunta,
-    #: bajo el cerrojo, y se escriben fuera de él: escribir un FUID tarda de uno
-    #: a cuatro segundos, y dentro del cerrojo las entregas en paralelo hacían
-    #: cola detrás (diez actas: 22 s en vez de 3, medido el 2026-10-30).
-    fuid_pendientes: set[str] = field(default_factory=set, repr=False)
-    #: Cuándo se escribieron por última vez los FUID de las subcarpetas, y la
-    #: tarea que escribe los que esperan (``FUID_DE_CARPETA_CADA``).
-    fuid_escrito_en: float = 0.0
-    escritor_fuid: asyncio.Task | None = field(default=None, repr=False)
-    #: Cuántas veces cambiaron las filas de cada subcarpeta, y en qué versión se
-    #: escribió su FUID: al terminar se reescriben sólo las que cambiaron.
-    version_de_carpeta: dict[str, int] = field(default_factory=dict, repr=False)
-    version_escrita: dict[str, tuple[int, int]] = field(default_factory=dict, repr=False)
-    #: Uno solo escribe los FUID de la corrida a la vez.
-    cerrojo_de_escritura: threading.Lock = field(default_factory=threading.Lock, repr=False)
-    #: El nombre de cada acta suelta entregada con el de su fila, por carpeta
-    #: espejo: {nombre en minúsculas: el origen que lo tiene}. Dos sueltas que
-    #: se llamaran igual se pisaban al copiar (la revisión, 2026-11-13).
-    nombres_de_sueltas: dict[str, dict[str, str]] = field(default_factory=dict, repr=False)
-    #: Qué orígenes reclaman cada nombre en las constancias de cada carpeta
-    #: espejo, con la versión de su carpeta de constancias: se leían todas
-    #: por cada acta suelta, bajo el cerrojo de la corrida (H5, 2026-12-09).
-    duenos_por_espejo: dict[str, tuple[int, dict[str, list[str]]]] = field(default_factory=dict, repr=False)
-    #: Por qué no se pudo escribir, si falló.
-    inventario_error: str | None = None
-    #: El control de calidad del último inventario escrito: filas completas,
-    #: completadas razonando y con algún dato que el papel no deja leer.
-    inventario_validacion: dict | None = None
-    #: Cuántas filas llevaba la última vez que se escribió, para no reescribirlo
-    #: mientras una carpeta vigilada espera sin novedades.
-    inventario_escritas: int = 0
-
-    #: Tamaño y fecha de cada PDF pendiente, tomados al descubrirlo.
-    huellas_del_origen: dict[str, tuple[int, int]] = field(default_factory=dict, repr=False)
-
-    #: Si el origen y el destino están en la red o en este equipo, y a qué
-    #: velocidad se leen y se escriben de verdad. Lo pidió el operador el
-    #: 2026-11-05: «que si es por red el bot me diga y estime en realidad cuánto
-    #: es la velocidad de la red y cuánto podría demorar». Ver
-    #: ``domain/ritmo.py`` y ``adapters/acceso.py``.
-    origen_de_red: bool | None = None
-    destino_de_red: bool | None = None
-    #: Si los PDF de un origen de red que abre el sistema (Windows: «\\servidor\…»
-    #: o «Z:») se procesan desde una copia local (2026-11-28). Se mira una vez.
-    copia_del_sistema: bool | None = None
-    ritmo_de_lectura: Ritmo = field(default_factory=Ritmo, repr=False)
-    ritmo_de_escritura: Ritmo = field(default_factory=Ritmo, repr=False)
-    #: La prueba del arranque: su estado («midiendo», «hecha») y lo que dio.
-    prueba_de_red: dict = field(default_factory=dict)
-    #: Si ya hay quien mide: una corrida que se reanuda no arranca otro.
-    midiendo: bool = False
-    #: Cuándo (reloj monótono) terminó cada PDF de la cola: el ritmo de la corrida.
-    terminados_en: deque = field(default_factory=lambda: deque(maxlen=200), repr=False)
-    #: Si el recorrido del origen terminó: hasta entonces lo que falta es «al menos».
-    recorrido_terminado: bool = False
-    #: Lo medido de cada PDF -- su descarga y su entrega, bytes y segundos --,
-    #: para su fila del inventario general de procesos.
-    medidas_del_pdf: dict[str, dict[str, tuple[int, float]]] = field(default_factory=dict, repr=False)
-    #: Lo que hizo el revisor de cortes con cada PDF de la corrida, sumado, y lo
-    #: último que corrigió o mandó a revisión (2026-11-05: «que se muestre el
-    #: trabajo del agente revisando todo en el front»).
-    agente: AgenteDeLaCorrida = field(default_factory=AgenteDeLaCorrida, repr=False)
-    #: La auditoría de cierre (2026-11-05): el origen contra el destino
-    #: (``comparacion``) y la muestra de 100 PDF revisada otra vez
-    #: (``auditoria``), y cómo termina la corrida por ellas (``etapa``).
-    comparacion: dict | None = None
-    auditoria: dict | None = None
-    etapa: str | None = None
-    etapa_detalle: str = ""
-    #: Los PDF que hay que rehacer y por qué: ruta -> (vigencia, constancia).
-    a_rehacer: dict[str, tuple] = field(default_factory=dict, repr=False)
-    #: La fila del inventario general de procesos de cada PDF, por su ruta
-    #: relativa. La guarda la corrida y no se saca del registro, porque de
-    #: allí salen los documentos viejos (ver ``trabajos_en_memoria``).
-    procesos: dict[str, object] = field(default_factory=dict, repr=False)
-    #: Las carpetas del destino con un libro de diplomas, para el FUID general.
-    carpetas_con_fuid: dict[str, Path] = field(default_factory=dict, repr=False)
-    #: El Índice Electrónico entregado de cada caja de correspondencia.
-    indices: dict[str, Path] = field(default_factory=dict, repr=False)
-    #: Lo ya leído de cada FUID del destino, para no releerlos todos cada vez.
-    lecturas_de_fuid: dict = field(default_factory=dict, repr=False)
-    #: Y de cada inventario de UPD de Kingspan, para su general (Excel #9).
-    lecturas_de_kingspan: dict = field(default_factory=dict, repr=False)
-    #: Y de cada Índice Electrónico entregado, para el libro general.
-    lecturas_de_indices: dict = field(default_factory=dict, repr=False)
-    #: La versión de cada índice de NIC, por su ruta: sube cada vez que la
-    #: corrida lo escribe o lo anota (``anotar_indice``). Y la versión con la
-    #: que se leyó por última vez para el libro general: si es la misma, a
-    #: mitad de corrida no se vuelve a mirar el disco (H7, 2026-12-09).
-    indices_version: dict[str, int] = field(default_factory=dict, repr=False)
-    indices_vistos: dict[str, int] = field(default_factory=dict, repr=False)
-    #: Cuándo se miraron en el disco todos los índices por última vez.
-    indices_revisados_en: float = 0.0
-    #: Lo que duró la última escritura de los generales (segundos).
-    generales_duran: float = 0.0
-    #: Lo que cada PDF entregado sumó a la corrida -- sus filas de actas, sus
-    #: unidades del manifiesto, sus resoluciones --, para retirarlo si el mismo
-    #: PDF se rehace en la vuelta final: se sumaba dos veces.
-    aportes: dict[str, tuple[list, list, int]] = field(default_factory=dict, repr=False)
-    #: Las filas de actas de cada subcarpeta, para escribir su Excel sin
-    #: recorrer las de toda la corrida.
-    filas_por_carpeta: dict[str, list[dict]] = field(default_factory=dict, repr=False)
-    #: Los documentos terminados, en orden, para sacar del registro los viejos.
-    terminados: deque = field(default_factory=deque, repr=False)
-    #: Lo que sumaban los documentos que ya salieron del registro, para que el
-    #: panel de la carpeta no encoja sus cifras al sacarlos.
-    retirados: dict = field(
-        default_factory=lambda: {"procedencias": {}, "revision": 0, "fallidas": 0, "consumo": None}
-    )
-    #: Si hay inventarios generales por escribir, y quién los escribe.
-    generales_pendientes: bool = False
-    escritor: asyncio.Task | None = field(default=None, repr=False)
-    #: Los generales, de uno en uno; aparte de la entrega para no pararla.
-    cerrojo_generales: threading.Lock = field(default_factory=threading.Lock, repr=False)
-    #: Cuántas unidades llevaba la planilla de la entrega al escribirla.
-    manifiesto_escrito: int = 0
-
-    discovered: int = 0
-    processed: int = 0
-    #: Net weight of everything taken from the folder so far.
-    bytes_total: int = 0
-    #: Pages read across the run. Carried here because the report is read long
-    #: after the jobs have left the registry, and a report that falls back to
-    #: zero is worse than no report: it states something untrue.
-    pages_total: int = 0
-    failed: int = 0
-    delivered: int = 0
-    resolutions: int = 0
-    deliveries: list[Delivery] = field(default_factory=list)
-    #: Cuándo se escribió por última vez el Excel general (reloj monótono).
-    inventario_general_en: float = 0.0
-    #: Cuándo se escribió por última vez el Índice Electrónico general de la
-    #: carpeta, que lee el de cada caja y no se rehace con cada PDF.
-    generales_en: float = 0.0
-    #: La memoria de la corrida -- sus filas, sus cuentas, sus entregas --, de
-    #: un hilo a la vez. Es de hilos y no de asyncio porque la entrega corre en
-    #: un hilo, y uno que ya arrancó no se detiene aunque se cancele quien lo
-    #: esperaba.
-    #:
-    #: En la entrega plana (la caja de correspondencia) **sólo guarda la
-    #: memoria**: con él tomado no se escribe en el destino ni se pide otro
-    #: cerrojo. Lo que escribe en la carpeta de un NIC va con su turno, y así
-    #: varias entregas a NIC distintos van a la vez. Hasta el 2026-11-25 cada
-    #: entrega escribía en el destino con él tomado: un PC entregaba de uno en
-    #: uno, unos 20 s cada PDF contra un servidor lento, y los ya leídos
-    #: esperaban 14-29 min. **El orden de los cerrojos es siempre el mismo**:
-    #:
-    #: 1. el turno de la carpeta entre equipos (``_turno_de``);
-    #: 2. el de la carpeta en este proceso (``cerrojo_de_la_carpeta``);
-    #: 3. el turno de entregas del equipo (``FolderRunner._entregas``): sólo lo
-    #:    pide quien ya puede escribir, y esperar la carpeta de otro equipo no
-    #:    deja sin entregar a las demás;
-    #: 4. éste, breve y sin nada dentro.
-    #:
-    #: Las demás habilidades -- actas, diplomas, Kingspan, que comparten
-    #: carpetas espejo y planillas -- siguen entregando de una en una con él.
-    cerrojo: threading.RLock = field(default_factory=threading.RLock, repr=False)
-    #: Lo que el recorrido ya metió en la cola o dejó para la segunda pasada y
-    #: todavía no se tomó. Al volver a recorrer tras una caída del origen se
-    #: salta como lo visto: lo encolaba otra vez y se leía y pagaba dos veces.
-    encolados: set[str] = field(default_factory=set, repr=False)
-    #: La raíz del destino, listada una vez por recorrido (2026-11-26): por dónde
-    #: empezar y qué PDF van por el carril rápido. Sólo mientras dura el
-    #: recorrido (``_lotes_del_origen``); sin ella, el orden de ruta de siempre.
-    destino_listado: DestinoListado | None = field(default=None, repr=False)
-    #: Los PDF que este equipo está leyendo o entregando ahora (su ruta).
-    tomados: set[str] = field(default_factory=set, repr=False)
-    #: Los entregados por otro equipo que se contaron sin leer su constancia
-    #: (la segunda pasada, por su reclamo «hecho»): el que cierra la lee.
-    contados_sin_constancia: set[str] = field(default_factory=set, repr=False)
-    #: Las carpetas de NIC entregadas a la manera de antes -- con el UPD delante
-    #: y un índice por UPD -- que hay que ordenar aunque no se procese nada.
-    cajas_por_ordenar: set[Path] = field(default_factory=set, repr=False)
-    #: Qué se decidió de cada PDF al verificar lo ya entregado, y por qué
-    #: (ruta relativa → (decisión, motivo)): lo que lee el análisis de la entrega.
-    verificaciones: dict[str, tuple[str, str]] = field(default_factory=dict, repr=False)
-    #: El motivo de la última verificación de cada PDF (ruta → motivo).
-    motivos: dict[str, str] = field(default_factory=dict, repr=False)
-    #: Dónde quedó «00.ANALISIS DE LA ENTREGA.xlsx», cuando ya se escribió.
-    analisis: str | None = None
-    #: La corrida compartida con otros equipos sobre el mismo destino
-    #: (``adapters.coordinacion_en_disco``), o ``None`` si este equipo va solo.
-    coordinacion: object | None = field(default=None, repr=False)
-    #: Lo que dice la pantalla de la corrida compartida: quién la empezó, cuántos equipos.
-    compartida: str = ""
-    #: Los PDF que tiene otro equipo en curso (ruta → equipo): se esperan al final.
-    ajenos: dict[str, str] = field(default_factory=dict, repr=False)
-    #: Los que este equipo dejó para la segunda pasada: su carpeta es de otro.
-    diferidos: list[Path] = field(default_factory=list, repr=False)
-    #: Los de la segunda pasada, que ya no se vuelven a diferir.
-    segunda_pasada: set[str] = field(default_factory=set, repr=False)
-    #: Los que se tomaron de un equipo caído: se hacen aquí aunque allí fallaran.
-    de_caidos: set[str] = field(default_factory=set, repr=False)
-    #: El reclamo de cada PDF que este equipo tiene en curso (ruta → reclamo).
-    reclamos: dict[str, object] = field(default_factory=dict, repr=False)
-    #: Los reclamos, de uno en uno y en el orden de la carpeta.
-    orden_de_toma: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
-    #: Los que entregó otro equipo de la corrida y ya se contaron aquí.
-    contados_de_otro: set[str] = field(default_factory=set, repr=False)
-    de_otros_equipos: int = 0
-    #: Los que fallaron en otro equipo (ruta relativa → equipo y motivo).
-    fallidos_en_otro: dict[str, str] = field(default_factory=dict, repr=False)
-    #: Lo repetido en el destino al cerrar (``api.repetidos``), en palabras.
-    repetidos: list[str] = field(default_factory=list, repr=False)
-    #: Los trabajos con que otros equipos entregaron sus PDF de esta corrida:
-    #: la auditoría de la corrida es una sola, con los de todos.
-    trabajos_de_otros: list[str] = field(default_factory=list, repr=False)
-    #: El monitoreo de equipos (2026-11-26). La orden de «Parar con calma» que
-    #: cumple este equipo: termina lo que tiene en curso y no toma nada nuevo.
-    parando: dict | None = None
-    #: Quién lo detuvo con una orden de parar, en palabras: completa «Detenido por …».
-    detenido_por: str | None = None
-    #: La garantía de la entrega (2026-12-09): el estado de cada PDF por etapa
-    #: y el cuadre de la corrida, en vivo y sin releer la red. Con su libro en
-    #: el disco local cuando la lanza ``FolderRunner.start``.
-    garantia: MotorDeGarantia = field(default_factory=lambda: MotorDeGarantia(LibroEnMemoria()), repr=False)
-    #: Las filas del FUID de cada PDF entregado y todavía sin cerrar, con las
-    #: carpetas cuyo FUID tocan: se suman a la corrida sólo cuando su
-    #: constancia queda cerrada (la fuga F6). Por la ruta del origen.
-    filas_por_sumar: dict[str, tuple[list[dict], set[str]]] = field(default_factory=dict, repr=False)
-
-    @property
-    def current(self) -> str | None:
-        """El primero de los que están en curso, para quien sólo enseña uno."""
-        return next(iter(self.en_curso.values()), None)
-
-    @property
-    def current_job_id(self) -> str | None:
-        return next(iter(self.en_curso), None)
-
-    @property
-    def active(self) -> bool:
-        return self.state in (
-            RunState.SCANNING,
-            RunState.PROCESSING,
-            RunState.WATCHING,
-            RunState.RECOVERING,
-        )
-
-    def anotar_indice(self, clave: str, ruta: Path) -> None:
-        """El índice de una caja en el libro general, con su versión al día: se volverá a leer."""
-        self.indices[clave] = ruta
-        self.indices_version[str(ruta)] = self.indices_version.get(str(ruta), 0) + 1
-
-    def garantia_al_cerrar(self) -> dict[str, object]:
-        """El cuadre final de la garantía de la entrega, con su libro ya en el disco."""
-        self.garantia.vaciar()
-        return self.garantia.as_dict(terminada=True)
-
-    def record(self, delivery: Delivery) -> None:
-        self.deliveries.append(delivery)
-        if len(self.deliveries) > DELIVERY_WINDOW:
-            del self.deliveries[: len(self.deliveries) - DELIVERY_WINDOW]
-        self.delivered += 1
-
-    def as_dict(self) -> dict[str, object]:
-        return {
-            "kind": "folder_run",
-            "id": self.id,
-            # Como las reconoce el operador, también cuando el servicio corre
-            # en Docker y las ve montadas en otra ruta.
-            "source": al_operador(self.source),
-            "destination": al_operador(self.destination),
-            "disposition": str(self.disposition),
-            "watch": self.watch,
-            "task": self.task,
-            "oracle": self.oracle,
-            "lectura": self.lectura,
-            "corte": self.corte,
-            "agrupar": self.agrupar,
-            "territorial": self.territorial,
-            "acta": self.acta,
-            "oficina": self.oficina,
-            "tipo": self.tipo,
-            "tipo_documento": self.tipo_documento,
-            "retomar": self.retomar,
-            "paralelo": self.paralelo,
-            "paralelo_maximo": self.paralelo_maximo,
-            "minutos_sin_avance": self.minutos_sin_avance,
-            "ya_entregados": self.ya_entregados,
-            "sin_constancia": self.sin_constancia,
-            "rehechos": self.rehechos,
-            "entregas_incompletas": self.entregas_incompletas,
-            "recuperados": self.recuperados,
-            "por_reintentar": len(self.fallidos),
-            "pausas": self.pausas,
-            "avisos": self.avisos[-AVISOS_EN_PANTALLA:],
-            "retirados": self.retirados,
-            "control": Path(self.control).name if self.control else None,
-            "control_ruta": al_operador(self.control) if self.control else None,
-            # Lo procesado y lo que no, por carpeta y por PDF, con el porqué.
-            "analisis": Path(self.analisis).name if self.analisis else None,
-            "analisis_ruta": al_operador(self.analisis) if self.analisis else None,
-            "controles": [control.as_dict() for control in islice(self.controles.values(), 500)],
-            "operator": self.operator,
-            "state": str(self.state),
-            "started_at": self.started_at,
-            "finished_at": self.finished_at,
-            "error": self.error,
-            "queue": list(self.queue[:QUEUE_PREVIEW]),
-            # Cuántos esperan de verdad, que es lo que la pantalla cuenta.
-            "queued": len(self.queue),
-            "current": self.current,
-            "current_job_id": self.current_job_id,
-            # Todos los que corren ahora, en el orden en que se tomaron.
-            "en_curso": [
-                {"job_id": job_id, "nombre": nombre} for job_id, nombre in self.en_curso.items()
-            ],
-            # Lo que se baja de la red sin trabajo todavía (al retomar).
-            "bajando": [{"nombre": nombre, "descarga": dict(datos)} for nombre, datos in self.bajando.items()],
-            # Los últimos: los demás ya salieron del registro o están por salir.
-            "job_ids": self.job_ids[-JOB_IDS_EN_PANTALLA:],
-            "job_count": len(self.job_ids),
-            "discovered": self.discovered,
-            "processed": self.processed,
-            "bytes_total": self.bytes_total,
-            "pages_total": self.pages_total,
-            "failed": self.failed,
-            "delivered": self.delivered,
-            "resolutions": self.resolutions,
-            # El Excel de las actas de la carpeta, por su nombre: la ruta
-            # completa es del disco del servicio y la pantalla sólo la enseña.
-            "inventario": Path(self.inventario).name if self.inventario else None,
-            "inventario_ruta": al_operador(self.inventario) if self.inventario else None,
-            "inventario_filas": len(self.inventario_filas),
-            "inventario_error": self.inventario_error,
-            "inventario_validacion": self.inventario_validacion,
-            # Red o local, la velocidad medida y lo que falta (2026-11-05).
-            "red": self.resumen_de_la_red(),
-            # Lo que el revisor de cortes lleva hecho en la corrida (2026-11-05);
-            # nada hasta que revisa el primer PDF.
-            "agente": self.agente.as_dict() if self.agente.pdf else None,
-            # La auditoría de cierre: el cuadre, la muestra y cómo terminó.
-            "comparacion": self.comparacion,
-            "auditoria": self.auditoria,
-            "etapa": self.etapa,
-            "etapa_detalle": self.etapa_detalle,
-            # Varios equipos sobre el mismo destino (2026-11-25).
-            "compartida": self.compartida or None,
-            "equipo": getattr(self.coordinacion, "id", None),
-            "equipos_vivos": len(self.coordinacion.equipos_vivos()) if self.coordinacion is not None else 0,
-            # La orden de parar con calma que cumple, y quién lo detuvo con una (2026-11-26).
-            "parando": dict(self.parando) if self.parando else None,
-            "detenido_por": self.detenido_por,
-            "de_otros_equipos": self.de_otros_equipos,
-            "en_otro_equipo": len(self.ajenos),
-            "fallidos_en_otro": len(self.fallidos_en_otro),
-            "repetidos": self.repetidos[:50],
-            # La garantía de la entrega: cada PDF por su estado y el cuadre.
-            "garantia": self.garantia.as_dict(terminada=not self.active),
-            # Newest first: the live view reads from the top.
-            "deliveries": [item.as_dict() for item in reversed(self.deliveries)],
-        }
-
-    def velocidades(self) -> tuple[float | None, float | None]:
-        """Lectura del origen y escritura en el destino, en MB/s: lo de en vivo, o si no aún, la prueba."""
-        lectura = self.ritmo_de_lectura.mb_por_segundo() or self.prueba_de_red.get("lectura_mb_s")
-        escritura = self.ritmo_de_escritura.mb_por_segundo() or self.prueba_de_red.get("escritura_mb_s")
-        return lectura, escritura
-
-    def resumen_de_la_red(self) -> dict[str, object]:
-        """Lo que la pantalla enseña de la red: el acceso de cada lado, su velocidad y lo que falta."""
-        from ..domain.ritmo import duracion_legible, estimar, velocidad_legible
-
-        lectura, escritura = self.velocidades()
-        # Una copia de los valores: el recorrido los añade desde su hilo.
-        pendientes_en_bytes = sum(tamano for tamano, _fecha in list(self.huellas_del_origen.values()))
-        activa = self.active
-        estimacion = estimar(
-            pendientes=len(self.queue) + len(self.en_curso) if activa else 0,
-            terminados_en=tuple(self.terminados_en),
-            ahora=time.monotonic(),
-            bytes_pendientes=pendientes_en_bytes if activa else 0,
-            lectura_mb_s=lectura,
-            escritura_mb_s=escritura,
-            origen_de_red=bool(self.origen_de_red),
-            destino_de_red=bool(self.destino_de_red),
-            recorrido_terminado=self.recorrido_terminado or not activa,
-        )
-
-        def acceso(de_red: bool | None) -> str | None:
-            return None if de_red is None else ("red" if de_red else "local")
-
-        return {
-            "origen": {"acceso": acceso(self.origen_de_red), "mb_s": lectura, "velocidad": velocidad_legible(lectura)},
-            "destino": {
-                "acceso": acceso(self.destino_de_red),
-                "mb_s": escritura,
-                "velocidad": velocidad_legible(escritura),
-            },
-            "prueba": dict(self.prueba_de_red),
-            "falta_s": estimacion.total,
-            "falta": duracion_legible(estimacion.total),
-            "red_s": estimacion.red,
-            "falta_red": duracion_legible(estimacion.red),
-            "al_menos": estimacion.al_menos,
-        }
-
-
-#: Every quote character a pasted path realistically arrives wrapped in. The
-#: curly ones come from paths that passed through Word, Outlook or a chat app,
-#: which substitute them silently.
-_QUOTES = "\"'“”‘’«»"
-
-
-def en_orden_de_ruta(raiz: Path, al_fallar: Callable[[OSError], None] | None = None):
-    """Los PDF de ``raiz`` y sus subcarpetas, a medida que se leen, en orden de ruta.
-
-    Orden de ruta, como el de antes de los lotes: archivos y subcarpetas de una
-    carpeta mezclados por nombre -- «a.pdf», «b\\1.pdf», «c.pdf» --, que es lo
-    que mantiene juntos los documentos de una caja. Se lee una carpeta cada vez,
-    cuando le toca: nunca el árbol entero antes de empezar.
-
-    Cada nivel con ``os.walk`` y no con ``rglob``: ``rglob`` se salta en
-    silencio una subcarpeta que no se deja leer -- la red que parpadea, un
-    permiso --; ``os.walk`` se la cuenta a ``al_fallar``. ``_procesados`` no se
-    recorre: bajo MOVE los originales se apartan ahí.
-    """
-
-    def nivel(carpeta: str) -> list[tuple[str, bool]]:
-        return _primer_nivel(carpeta, al_fallar)
-
-    pila = [(str(raiz), iter(nivel(str(raiz))))]
-    while pila:
-        carpeta, entradas = pila[-1]
-        siguiente = next(entradas, None)
-        if siguiente is None:
-            pila.pop()
-            continue
-        nombre, es_carpeta = siguiente
-        ruta = os.path.join(carpeta, nombre)
-        if es_carpeta:
-            pila.append((ruta, iter(nivel(ruta))))
-        else:
-            yield Path(ruta)
-
-
-def _primer_nivel(carpeta: str, al_fallar: Callable[[OSError], None] | None = None) -> list[tuple[str, bool]]:
-    """Las subcarpetas y los PDF de ``carpeta``, sin entrar en ellas: cada nivel de ``en_orden_de_ruta``.
-
-    Una sola definición del nivel -- con ``os.walk``, sin ``_procesados``, por
-    nombre sin mayúsculas -- para el recorrido que empieza por lo pendiente y
-    para ``en_orden_de_ruta``, que usa también la auditoría de cierre: con dos
-    copias, cambiar una sola haría que el cuadre contara cosas distintas de lo
-    recorrido (2026-11-26).
-    """
-    for _, subcarpetas, archivos in os.walk(carpeta, onerror=al_fallar):
-        entradas = [(nombre, True) for nombre in subcarpetas if nombre != CONSUMED_DIR]
-        entradas += [(nombre, False) for nombre in archivos if nombre.lower().endswith(".pdf")]
-        return sorted(entradas, key=lambda entrada: entrada[0].lower())
-    return []
-
-
-class DestinoListado:
-    """La raíz del destino de una corrida, listada una sola vez por recorrido del origen.
-
-    El operador, 2026-11-26: «que no se demore mucho buscando los ya procesados
-    para comenzar a procesar». Esa mañana cada equipo tardó de 3 a 28 min desde
-    que se unió hasta su primer PDF, verificando uno a uno lo ya entregado que
-    tenía delante. La raíz del destino de Magangué -- 29.480 carpetas NIC -- se
-    lista entera en 2,9 s; con ella el recorrido sabe qué carpetas del origen no
-    están en el destino y empieza por ellas, y qué PDF no tienen constancia que
-    leer porque la carpeta de la raíz donde iría no existe (el carril rápido de
-    ``_repartir``).
-
-    Sólo la raíz: una carpeta cuyo padre no existe, no existe; si la de la raíz
-    sí está, lo de dentro lo dice la constancia, como siempre. Listar además
-    cada carpeta que ya está, una tras otra en el hilo que verifica, salía más
-    caro que verificarlas en paralelo: con 2.000 cajas de un PDF y 6 ms por
-    listado, el recorrido entero pasaba de 2,1 a 16,2 s (banco del 2026-11-26).
-    Sin mayúsculas, como Windows y SMB: así puede salir «está» de más, nunca
-    «no está» de más. Lo que no se puede saber es ``None``, y quien pregunta
-    verifica como antes.
-
-    Vale mientras dura un recorrido: lo que esta corrida entrega después no
-    cambia nada, porque lo que ya tomó se salta (``seen``). Con otros equipos,
-    ``_tomar_el_pdf`` reclama cada PDF y vuelve a mirar su constancia antes de
-    leerlo; sin ellos, en el destino sólo escribe esta corrida.
-    """
-
-    def __init__(self, destino: Path) -> None:
-        self.destino = destino
-        #: Los PDF que el recorrido mandó por el carril rápido, hasta que ``_repartir`` los decide.
-        self.sin_carpeta: set[str] = set()
-        self._cerrojo = threading.Lock()
-        self._mirada = False
-        self._nombres: frozenset[str] | None = None
-        self._existe = True
-
-    def nombres_de_la_raiz(self) -> frozenset[str] | None:
-        """Los nombres de la raíz del destino, sin mayúsculas: vacío si no existe, ``None`` si no se pudo listar."""
-        with self._cerrojo:
-            if not self._mirada:
-                self._nombres, self._existe = self._listar()
-                self._mirada = True
-            return self._nombres
-
-    def existe(self, ruta: Path) -> bool | None:
-        """Si ``ruta`` está en el destino: ``False`` si seguro que no, ``True`` si es de la raíz y está, ``None`` si no se sabe."""
-        try:
-            partes = ruta.relative_to(self.destino).parts
-        except ValueError:
-            return None
-        nombres = self.nombres_de_la_raiz()
-        if nombres is None:
-            return None
-        if not partes:
-            return self._existe
-        if partes[0].lower() not in nombres:
-            return False
-        return True if len(partes) == 1 else None
-
-    def _listar(self) -> tuple[frozenset[str] | None, bool]:
-        try:
-            with os.scandir(self.destino) as entradas:
-                return frozenset(entrada.name.lower() for entrada in entradas), True
-        except (FileNotFoundError, NotADirectoryError):
-            return frozenset(), False
-        except Exception as error:  # noqa: BLE001 - sin saberlo, se verifica como antes
-            logger.warning("no se pudo listar el destino %s para empezar por lo pendiente: %s", self.destino, error)
-            return None, True
-
-
-#: Lo que deja el hilo del listado del origen al acabar, y lo que da
-#: ``_ListadoEnSuHilo.siguiente`` si se cumple la espera sin nada nuevo.
-_FIN_DEL_LISTADO = object()
-_NADA_TODAVIA = object()
-
-
-class _EsperaSinAvance:
-    """Cuánto lleva una espera de la corrida compartida sin que nada cambie (2026-11-28).
-
-    ``vencida`` anota lo que se ve: si cambió, o si ``avanza``, el reloj vuelve
-    a empezar. Dice si pasó ``tope`` sin ningún cambio.
-    """
-
-    def __init__(self, tope: float) -> None:
-        self.tope = tope
-        self._visto: object = None
-        self._desde = time.monotonic()
-
-    def vencida(self, visto: object, *, avanza: bool = False) -> bool:
-        ahora = time.monotonic()
-        if avanza or visto != self._visto:
-            self._visto, self._desde = visto, ahora
-            return False
-        return ahora - self._desde >= self.tope
-
-
-def _lo_que_cambia(id_: str, latido: Mapping[str, object]) -> tuple:
-    """Del latido de un equipo, lo que cambia cuando trabaja: lo hecho, lo que tiene en curso y su estado."""
-    return (id_, latido.get("hechos"), latido.get("en_curso_n"), tuple(latido.get("en_curso") or ()), latido.get("estado"))
-
-
-@dataclass(frozen=True, slots=True)
-class _FalloDelListado:
-    """Lo que falló al listar el origen: sale por quien lee, detrás de lo ya listado."""
-
-    error: Exception
-
-
-class _ListadoEnSuHilo:
-    """Los PDF del origen, listados en un hilo propio mientras quien los pide verifica los de antes.
-
-    Recorrer y verificar iban en serie, en el mismo hilo: cada lote de
-    constancias paraba el listado del origen, y cada listado -- 21 ms por
-    carpeta de Magangué -- paraba la verificación (2026-11-26). Aquí el listado
-    llena una cola acotada -- ``tope`` PDF, uno o dos lotes: la memoria no se
-    llena de rutas -- y quien verifica la vacía con ``siguiente``. Lo que falle
-    al listar sale por ``siguiente`` en su orden, detrás de lo ya listado.
-    ``cerrar`` lo detiene: lo que tenía por delante se tira, y el hilo se va en
-    cuanto vuelve del listado en que estaba.
-
-    Si el hilo lleva ``SEGUNDOS_SIN_NADA`` sin dar nada y sigue vivo -- colgado
-    en un listado de la red que no vuelve --, ``siguiente`` da el fallo del
-    listado (``TimeoutError``, un fallo de la red) en vez de esperarlo para
-    siempre: el recorrido se reintenta como cuando la unidad se desconecta
-    (2026-11-28).
-    """
-
-    #: Lo más que se espera a que el listado dé algo: una carpeta de red tarda
-    #: 21 ms en listarse, así que diez minutos sin un solo PDF es un listado colgado.
-    SEGUNDOS_SIN_NADA = 600.0
-
-    def __init__(self, fuente: Iterator, *, tope: int) -> None:
-        self._cola: Queue = Queue(maxsize=max(1, tope))
-        self._parar = threading.Event()
-        self._hilo = threading.Thread(target=self._listar, args=(fuente,), name="recorrido-del-origen", daemon=True)
-        self._hilo.start()
-
-    def _listar(self, fuente: Iterator) -> None:
-        final: object = _FIN_DEL_LISTADO
-        try:
-            for elemento in fuente:
-                if not self._poner(elemento):
-                    return
-        except Exception as error:  # noqa: BLE001 - sale por quien lee, en su orden
-            final = _FalloDelListado(error)
-        finally:
-            # Lo que listaba, cerrado: los listados de la red pedidos por delante se cancelan.
-            cerrar = getattr(fuente, "close", None)
-            if cerrar is not None:
-                with contextlib.suppress(Exception):
-                    cerrar()
-        self._poner(final)
-
-    def _poner(self, elemento: object) -> bool:
-        while not self._parar.is_set():
-            try:
-                self._cola.put(elemento, timeout=0.2)
-                return True
-            except Full:
-                continue
-        return False
-
-    def siguiente(self, espera: float | None = None) -> object:
-        """Lo siguiente: un (ruta, huella), ``_FIN_DEL_LISTADO`` o un ``_FalloDelListado``.
-
-        Con ``espera``, como mucho esos segundos: pasados sin nada, ``_NADA_TODAVIA``.
-        Sin ella, como mucho ``SEGUNDOS_SIN_NADA``: pasados, el fallo del listado.
-        """
-        desde = time.monotonic()
-        limite = None if espera is None else desde + espera
-        while True:
-            paso = 0.5 if limite is None else min(0.5, max(0.0, limite - time.monotonic()))
-            try:
-                return self._cola.get(timeout=paso)
-            except Empty:
-                pass
-            if limite is not None and time.monotonic() >= limite:
-                return _NADA_TODAVIA
-            if not self._hilo.is_alive() and self._cola.empty():
-                # Se fue sin decir nada (no debería pasar): se recorre otra vez.
-                return _FalloDelListado(FolderError("El listado del origen se cortó sin terminar"))
-            if time.monotonic() - desde >= self.SEGUNDOS_SIN_NADA:
-                # Vivo y callado: un listado de la red que no vuelve. Se abandona
-                # (``cerrar`` lo para cuando vuelva) y se recorre otra vez.
-                return _FalloDelListado(
-                    TimeoutError(
-                        f"El listado del origen lleva {self.SEGUNDOS_SIN_NADA / 60:.0f} min sin dar nada: "
-                        "la red no contesta"
-                    )
-                )
-
-    def cerrar(self) -> None:
-        """Detiene el listado y tira lo que tenía por delante."""
-        self._parar.set()
-        with contextlib.suppress(Empty):
-            while True:
-                self._cola.get_nowait()
-
-
-def clean_path(raw: str) -> str:
-    """Take a path the way a person actually supplies one.
-
-    Windows Explorer's "Copy as path" -- the normal way anybody gets a path onto
-    the clipboard -- wraps it in double quotes. Pasted straight in, those quotes
-    become part of the folder name and the folder "does not exist", which is a
-    baffling thing to be told about a folder you are looking at.
-
-    So the quotes come off, and so does surrounding whitespace, and so do the
-    curly quotes a path picks up passing through a chat window. This is not
-    leniency for its own sake: it is refusing to make somebody debug a clipboard.
-    """
-    value = (raw or "").strip()
-    while len(value) >= 2 and value[0] in _QUOTES and value[-1] in _QUOTES:
-        value = value[1:-1].strip()
-    return value
-
-
-def validate_folders(
-    source: str, destination: str, *, internas: Iterable[Path] = ()
-) -> tuple[Path, Path]:
-    """Resolve and check both folders before a single file is touched.
-
-    The containment check is the important one. If the destination sits inside
-    the source, every delivered resolution is a new PDF in the folder being
-    watched, and the run feeds on its own output forever.
-
-    ``internas`` son las carpetas del propio servicio -- sus datos, subidas y
-    salidas --: ni el origen ni el destino pueden caer dentro, y el origen
-    tampoco puede contenerlas. El servicio está en la red sin contraseña, y
-    con «Borrarlo» sobre una carpeta que las contiene se borraban las subidas
-    de los demás (2026-10-27).
-    """
-    source = clean_path(source)
-    destination = clean_path(destination)
-    if not source or not destination:
-        raise FolderError("Indique la carpeta de origen y la de destino")
-    # En Docker, «C:\…» del operador está montada en otra ruta del contenedor,
-    # y «Y:\…» o «Z:\…» pueden ser unidades que se leen por la red (ver
-    # `rutas_del_equipo.py`). Fuera de Docker no cambia nada. Se traduce antes
-    # de nada: lo de abajo pregunta si cada carpeta es de red.
-    escrito = destination
-    # Una unidad que el contenedor no tiene: el origen «no existía» y el
-    # destino se creaba dentro del contenedor, donde nadie lo ve.
-    for ruta in (source, destination):
-        if motivo := por_que_no_se_ve(ruta):
-            raise FolderError(motivo)
-    source = al_servicio(source)
-    destination = al_servicio(destination)
-    # Una carpeta de red se comprueba antes de nada: si el servidor pide usuario
-    # y clave, `CredencialesDeRed` sube y la pantalla los pide.
-    if red_smb.es_de_red(source):
-        red_smb.asegurar(source)
-    if red_smb.por_smb(destination):
-        # Una carpeta de red como destino (el operador, 2026-11-25: «la idea es
-        # colocar como ruta destino rutas en red»): se escribe por donde está
-        # montada en el contenedor. El cliente SMB propio sólo lee.
-        from ..adapters.acceso import montaje_de_la_red
-
-        montada = montaje_de_la_red(destination)
-        if montada is None:
-            partes = red_smb.partes(destination)
-            raiz = partes.raiz if partes else escrito
-            raise FolderError(
-                f"Para entregar en la carpeta de red {escrito}, el bot tiene que tenerla montada "
-                "en este equipo (una sola vez). En CMD, dentro de la carpeta BOT_PDF: "
-                f"«net use W: {raiz} /persistent:yes» y después «powershell -NoProfile "
-                "-ExecutionPolicy Bypass -File scripts\\montar-unidad-de-red.ps1 W». Luego vuelva "
-                "a pegar la ruta de red. Revise también que la ruta esté bien escrita (por ejemplo "
-                "«Users» y no «User»)."
-            )
-        destination = montada
-
-    target = Path(destination).expanduser()
-    if red_smb.por_smb(source):
-        origin = Path(source)
-        try:
-            existe = red_smb.es_carpeta(source)
-        except red_smb.RedNoDisponible as error:
-            raise FolderError(str(error)) from None
-        except OSError as error:
-            raise FolderError(f"No se pudo leer la carpeta de red: {error}") from None
-        if not existe:
-            raise FolderError(f"La carpeta de origen no existe: {al_operador(source)}")
-    else:
-        origin = Path(source).expanduser()
-        try:
-            origin = origin.resolve(strict=True)
-        except (OSError, FileNotFoundError):
-            raise FolderError(f"La carpeta de origen no existe: {source}") from None
-        if not origin.is_dir():
-            raise FolderError(f"El origen no es una carpeta: {origin}")
-
-    propias = [Path(carpeta).resolve() for carpeta in internas]
-
-    def es_propia(ruta: Path, *, o_las_contiene: bool = False) -> bool:
-        # Dentro de una propia, o -- para el origen -- conteniéndola.
-        return any(
-            ruta == propia or propia in ruta.parents or (o_las_contiene and ruta in propia.parents)
-            for propia in propias
-        )
-
-    if not red_smb.por_smb(origin) and es_propia(origin, o_las_contiene=True):
-        raise FolderError("El origen no puede ser ni contener las carpetas de trabajo del servicio")
-    if any(propia == target.resolve() or propia in target.resolve().parents for propia in propias):
-        raise FolderError("El destino no puede estar dentro de las carpetas de trabajo del servicio")
-
-    try:
-        target.mkdir(parents=True, exist_ok=True)
-    except OSError as error:
-        raise FolderError(f"No se pudo crear la carpeta de destino: {explicar_fallo(error)}") from None
-    target = target.resolve()
-
-    if target == origin:
-        raise FolderError("El destino no puede ser la misma carpeta que el origen")
-    if origin in target.parents:
-        raise FolderError(
-            "El destino no puede estar dentro del origen: los PDF generados se "
-            "volverían a procesar"
-        )
-    if not red_smb.por_smb(origin) and target in origin.parents:
-        # Al revés tampoco: con el origen dentro del destino, la carpeta de un
-        # PDF entregado podía caer sobre el propio origen, y el bot sólo
-        # escribe y aparta dentro del destino lo que él produjo.
-        raise FolderError(
-            "El origen no puede estar dentro del destino: elija una carpeta de destino "
-            "aparte (por ejemplo, junto al origen y no por encima de él)"
-        )
-    return origin, target
-
-
-#: Cuántos Excel sueltos de una carpeta de red se bajan buscando la oficina.
-EXCELS_DE_LA_RED = 5
-
-
-def _leer_del_cliente(carpeta: str, leer: Callable[[Path], object]) -> object:
-    """Lo que ``leer`` saca del primer Excel del cliente suelto en la carpeta que lo diga; ``None`` si ninguno.
-
-    Por la red se bajan como mucho ``EXCELS_DE_LA_RED``. Nunca falla: uno que
-    no se abre o no baja se salta.
-    """
-    import tempfile
-
-    from ..adapters.inventario_del_cliente import es_del_bot
-
-    try:
-        if red_smb.por_smb(carpeta):
-            remotos = [r for r in red_smb.archivos(carpeta, ".xlsx") if not es_del_bot(Path(r).name)]
-            with tempfile.TemporaryDirectory(prefix="cliente-") as temporal:
-                for indice, remoto in enumerate(remotos[:EXCELS_DE_LA_RED]):
-                    try:
-                        copia = red_smb.traer(remoto, Path(temporal) / f"{indice}.xlsx")
-                    except Exception:  # noqa: BLE001 - uno que no baja no tapa a los demás
-                        logger.debug("no se pudo bajar %s", remoto, exc_info=True)
-                        continue
-                    if hallado := leer(copia):
-                        return hallado
-            return None
-        excels = sorted(
-            (r for r in Path(carpeta).glob("*.xlsx") if r.is_file() and not es_del_bot(r.name)),
-            key=lambda r: r.name.lower(),
-        )
-        for excel in excels:
-            if hallado := leer(excel):
-                return hallado
-    except Exception:  # noqa: BLE001 - sin el Excel del cliente se sigue sin él
-        logger.debug("no se pudo mirar el Excel del cliente en %s", carpeta, exc_info=True)
-    return None
-
-
-def _padre_de(ruta: str) -> str:
-    """La carpeta de arriba de una ruta del servicio o de red; vacío si no tiene."""
-    limpia = ruta.rstrip("/\\")
-    separador = "/" if "/" in limpia else "\\"
-    return limpia.rsplit(separador, 1)[0] if separador in limpia else ""
-
-
-def por_upd_de_la_carpeta_de_origen(ruta: str) -> tuple[dict[str, int], dict[str, str]]:
-    """Los folios y la caja que el inventario del cliente anota de cada UPD: el de la carpeta o el de la de arriba.
-
-    De una vez: por la red, cada Excel que se mira se baja una sola vez.
-    """
-    from ..adapters.inventario_del_cliente import cajas_por_upd, folios_por_upd
-
-    def leer(excel: Path) -> tuple[dict[str, int], dict[str, str]] | None:
-        folios, cajas = folios_por_upd(excel), cajas_por_upd(excel)
-        return (folios, cajas) if folios or cajas else None
-
-    padre = _padre_de(ruta)
-    hallados = _leer_del_cliente(ruta, leer) or (_leer_del_cliente(padre, leer) if padre and padre != ruta else None)
-    return hallados if isinstance(hallados, tuple) else ({}, {})
-
-
-def oficina_de_la_carpeta_de_origen(ruta: str) -> str | None:
-    """La oficina productora de una carpeta: su inventario del cliente o, si no, su nombre.
-
-    La cabecera de su FUID (ver ``domain/oficina_productora.py``). Nunca
-    falla: una carpeta que no se deja mirar se queda con la de la plantilla.
-    """
-    import tempfile
-
-    from ..adapters.inventario_del_cliente import (
-        es_del_bot,
-        oficina_de_la_carpeta,
-        oficina_del_excel,
-    )
-    from ..domain.oficina_productora import oficina_de_la_ruta
-
-    def del_excel(carpeta: str) -> str | None:
-        try:
-            if red_smb.por_smb(carpeta):
-                remotos = [r for r in red_smb.archivos(carpeta, ".xlsx") if not es_del_bot(Path(r).name)]
-                with tempfile.TemporaryDirectory(prefix="oficina-") as temporal:
-                    for indice, remoto in enumerate(remotos[:EXCELS_DE_LA_RED]):
-                        try:
-                            copia = red_smb.traer(remoto, Path(temporal) / f"{indice}.xlsx")
-                        except Exception:  # noqa: BLE001 - uno que no baja no tapa a los demás
-                            logger.debug("no se pudo bajar %s", remoto, exc_info=True)
-                            continue
-                        if hallada := oficina_del_excel(copia):
-                            return hallada
-                return None
-            return oficina_de_la_carpeta(Path(carpeta))
-        except Exception:  # noqa: BLE001 - sin el Excel del cliente queda el nombre de la carpeta
-            logger.debug("no se pudo mirar la oficina de %s", carpeta, exc_info=True)
-            return None
-
-    # La carpeta elegida y, si no lo trae, la de arriba: una caja lanzada
-    # suelta -- «18-RESOLUCIONES INTERNAS Y ACTAS 3303\00C003303» -- tiene el
-    # Excel del cliente un nivel más arriba (2026-10-30).
-    separador = "/" if "/" in ruta else "\\"
-    padre = ruta.rstrip("/\\").rsplit(separador, 1)[0] if separador in ruta.rstrip("/\\") else ""
-    oficina = del_excel(ruta) or (del_excel(padre) if padre and padre != ruta else None)
-    return oficina or oficina_de_la_ruta(al_operador(ruta)) or oficina_de_la_ruta(ruta)
 
 
 class FolderRunner:
@@ -1863,7 +660,7 @@ class FolderRunner:
                 # bucle, el disco del destino un momento -- no tira la corrida:
                 # se anota, se espera y se sigue. Lo ya tomado no se repite.
                 run.tropiezos += 1
-                espera = ESPERA_TRAS_TROPIEZO * run.tropiezos
+                espera = modelo.ESPERA_TRAS_TROPIEZO * run.tropiezos
                 self._avisar(
                     run,
                     f"La corrida tropezó ({explicar_fallo(error)}). Se reanuda en {espera:.0f} s "
@@ -2707,7 +1504,7 @@ class FolderRunner:
         destino = run.destino_listado
         try:
             if destino is None:
-                rutas = en_orden_de_ruta(run.source, no_se_pudo)
+                rutas = listados.en_orden_de_ruta(run.source, no_se_pudo)
             else:
                 rutas = self._lo_pendiente_primero_en_el_equipo(run, destino, no_se_pudo)
             for path in rutas:
@@ -2740,7 +1537,7 @@ class FolderRunner:
         for nombre, es_carpeta in [*delante, *((nombre, True) for nombre in estan)]:
             ruta = os.path.join(raiz, nombre)
             if es_carpeta:
-                yield from en_orden_de_ruta(Path(ruta), no_se_pudo)
+                yield from listados.en_orden_de_ruta(Path(ruta), no_se_pudo)
             else:
                 yield Path(ruta)
 
@@ -4190,7 +2987,7 @@ class FolderRunner:
         """Las filas del FUID de un PDF ya cerrado, a la corrida, y el FUID de su subcarpeta (F6)."""
         if not self._sumar_lo_cerrado(run, path):
             return
-        if time.monotonic() - run.fuid_escrito_en < FUID_DE_CARPETA_CADA:
+        if time.monotonic() - run.fuid_escrito_en < modelo.FUID_DE_CARPETA_CADA:
             # Se escribió hace poco: lo de este PDF va con la próxima tanda (H4).
             self._pedir_los_fuid(run)
             return
@@ -4208,7 +3005,7 @@ class FolderRunner:
             run.escritor_fuid = asyncio.get_running_loop().create_task(self._escribir_los_fuid_luego(run))
 
     async def _escribir_los_fuid_luego(self, run: FolderRun) -> None:
-        espera = FUID_DE_CARPETA_CADA - (time.monotonic() - run.fuid_escrito_en)
+        espera = modelo.FUID_DE_CARPETA_CADA - (time.monotonic() - run.fuid_escrito_en)
         if espera > 0:
             await asyncio.sleep(espera)
         if not run.fuid_pendientes:
@@ -4951,7 +3748,7 @@ class FolderRunner:
 
     async def _escribir_generales_luego(self, run: FolderRun) -> None:
         while run.generales_pendientes:
-            cada = INVENTARIO_GENERAL_CADA if run.coordinacion is None else INVENTARIO_GENERAL_CADA_COMPARTIDA
+            cada = INVENTARIO_GENERAL_CADA if run.coordinacion is None else modelo.INVENTARIO_GENERAL_CADA_COMPARTIDA
             cada = max(cada, GENERALES_VECES_LO_QUE_DURAN * run.generales_duran)
             espera = cada - (time.monotonic() - run.generales_en)
             if run.generales_en and espera > 0:
@@ -7754,253 +6551,3 @@ class FolderRunner:
         return movidos > 0
 
 
-@dataclass(slots=True)
-class Entrega:
-    """Lo que dejó la copia de un PDF en el destino, y lo que no se pudo copiar."""
-
-    #: La carpeta respecto de la que se listan los archivos de la constancia.
-    base: Path
-    #: Dónde va la constancia.
-    constancia: Path
-    #: Lo copiado, o ``None`` para tomar todo lo que hay en ``base``.
-    archivos: list[Path] | None = None
-    fallos: list[str] = field(default_factory=list)
-    #: Las copias que fallaron y se pueden reintentar tal cual: (desde, hasta,
-    #: si puede reemplazar lo que haya en ``hasta``). Si todos los fallos son
-    #: de éstos, se reintenta sólo la copia antes de rehacer el PDF entero.
-    pendientes: list[tuple[Path, Path, bool]] = field(default_factory=list)
-    #: El Índice Electrónico de este PDF, leído, para su constancia: en la
-    #: carpeta de un NIC va uno solo para todos sus UPD (``_ordenar_la_caja``).
-    indice: dict | None = None
-    #: El tamaño de cada archivo copiado, comprobado al copiarlo: la constancia
-    #: no vuelve a preguntárselo al destino.
-    tamanos: dict[Path, int] = field(default_factory=dict)
-    #: Las citas de trece cifras de cada PDF copiado (``citas_del_pdf``), que
-    #: van en su constancia para cruzar el RE con el expediente sin releerlo.
-    citas: dict[Path, list] = field(default_factory=dict)
-    #: La constancia completa que otro equipo dejó de este PDF mientras éste lo
-    #: leía: ya está entregado y no se entrega otra vez.
-    ya_estaba: object | None = None
-    #: Si la entrega plana ya cerró su constancia en su turno (``True``/``False``);
-    #: ``None`` si la cierra después ``_dejar_constancia``.
-    cerrada: bool | None = None
-    #: Lo que hay en la carpeta del NIC al terminar la entrega plana: el
-    #: listado de antes de copiar, lo copiado y su constancia. Con su turno
-    #: tomado nadie más escribe en ella, así que el orden del NIC no la
-    #: vuelve a listar (H3a, 2026-12-09). ``None``: hay que listarla.
-    listado: list[str] | None = None
-    #: Cada PDF copiado, con la salida local de la que salió: (local, destino).
-    #: Con ellos la garantía lee de vuelta lo entregado (``copia_exacta``).
-    copias: list[tuple[Path, Path]] = field(default_factory=list)
-    #: Lo que dijo la garantía de esta entrega, si ya la auditó; ``None`` si no.
-    garantia: Veredicto | None = None
-
-
-#: Lo que se decide de cada PDF al verificar lo ya entregado (el análisis de la entrega).
-DECISION_YA_ENTREGADO = "Ya entregado: se salta"
-DECISION_SE_REHACE = "Se rehace"
-DECISION_NUEVO = "Nuevo: se procesa"
-DECISION_OTRA_VEZ = "Se procesa otra vez"
-DECISION_SE_COMPARA = "Se compara con el destino"
-#: El motivo del carril rápido (2026-11-26): ni su carpeta ni la de su
-#: constancia están en el destino, así que no hay constancia que leer.
-MOTIVO_SIN_CARPETA = "su carpeta no está en el destino"
-
-PREFIJO_DE_PASO = constancias.PREFIJO_DE_PASO
-
-#: Un reclamo que no se pudo mirar en la segunda pasada: lo decide su toma.
-_SIN_MIRAR = object()
-
-#: Un archivo de la caja de correspondencia en la carpeta de su NIC: «03_RECLAMO.pdf»,
-#: y como se entregaban hasta el 2026-10-21, con su UPD delante.
-_NUMERO_DEL_ARCHIVO = re.compile(r"^(?:UPD\d+_)?(\d+)_(.+)$", re.IGNORECASE)
-#: El índice de un UPD como se entregaba hasta el 2026-10-21: «00.INDICE ELECTRONICO UPD….xlsx».
-_INDICE_POR_UPD = re.compile(r"^00\.INDICE ELECTRONICO \S+\.xlsx$", re.IGNORECASE)
-
-
-@dataclass(slots=True)
-class _EntregaPreparada:
-    """Lo que la entrega plana de un PDF saca en este equipo antes de tomar ningún turno."""
-
-    #: Los PDF que produjo su trabajo, en orden.
-    archivos: list[Path]
-    #: Su Índice Electrónico, leído, para su constancia.
-    indice: dict | None
-    #: Las citas de trece cifras de cada PDF (``citas_del_pdf``).
-    citas: dict[Path, list]
-
-
-def _huella_de_la_constancia(constancia) -> str:
-    """Todo lo que dice una constancia, para saber si cambió sin escribirla otra vez."""
-    return json.dumps(constancia.as_dict(), sort_keys=True, ensure_ascii=False, default=str)
-
-
-def _numeracion_del_nic(constancias_del_nic: list) -> tuple[list[tuple[dict, Path, Path]], list]:
-    """El nombre final de cada PDF de la carpeta de un NIC, con todos sus UPD: (archivo, actual, nuevo), y sus filas.
-
-    Los PDF de todos los UPD -- ya ordenados por su origen -- van seguidos:
-    «01_…», «02_…», en el orden de su UPD y de sus hojas. Si cada UPD los trae
-    numerados por la fecha de su documento (``indice["por_fecha"]``) y tantas
-    filas como PDF, el PDF y su fila van al mismo puesto, por esa fecha y
-    cruzando los UPD (el operador, 2026-11-11: «como esté en el Excel, también
-    estará en el orden de archivos y numeración»). Las filas salen en ese orden.
-
-    La usan ``_ordenar_la_caja`` y la entrega a una carpeta de NIC nueva
-    (``_nombres_en_el_nic``): el nombre con que se copia es el mismo que
-    pondría el orden, y no hay que renombrar nada después.
-    """
-    from ..domain.orden_del_indice import orden_cronologico
-
-    pdfs_de = [
-        [
-            (archivo, _prefijo_de_la_constancia(constancia))
-            for archivo in sorted(
-                (a for a in constancia.archivos if str(a.get("ruta") or "").lower().endswith(".pdf")),
-                key=lambda a, c=constancia: _orden_del_archivo(a, _prefijo_de_la_constancia(c)),
-            )
-        ]
-        for constancia in constancias_del_nic
-    ]
-    filas_de = [_filas_de_la_constancia(constancia) for constancia in constancias_del_nic]
-    pdfs = [par for suyos in pdfs_de for par in suyos]
-    filas = [fila for suyas in filas_de for fila in suyas]
-    if all(
-        (constancia.indice or {}).get("por_fecha") and len(suyas) == len(suyos)
-        for constancia, suyas, suyos in zip(constancias_del_nic, filas_de, pdfs_de, strict=True)
-    ):
-        puestos = orden_cronologico([fila.fecha_creacion for fila in filas])
-        pdfs = [pdfs[puesto] for puesto in puestos]
-        filas = [filas[puesto] for puesto in puestos]
-    ancho = max(2, len(str(len(pdfs))))
-    plan = []
-    for numero, (archivo, prefijo) in enumerate(pdfs, start=1):
-        actual = Path(str(archivo["ruta"]))
-        hallado = _NUMERO_DEL_ARCHIVO.match(_sin_el_prefijo(actual.name, prefijo))
-        titulo = hallado.group(2) if hallado else _sin_el_prefijo(actual.name, prefijo)
-        plan.append((archivo, actual, actual.with_name(f"{numero:0{ancho}d}_{titulo}")))
-    return plan, filas
-
-
-def _orden_del_archivo(archivo: dict, prefijo: str = "") -> tuple[int, str]:
-    """El puesto de un PDF entre los de su UPD: el número con que empieza su nombre, sin su prefijo."""
-    ruta = str(archivo.get("ruta") or "")
-    hallado = _NUMERO_DEL_ARCHIVO.match(_sin_el_prefijo(Path(ruta).name, prefijo))
-    return (int(hallado.group(1)) if hallado else 10**6, ruta)
-
-
-def _prefijo_de_la_constancia(constancia) -> str:
-    """El prefijo con que se entregaron los archivos de un PDF en la carpeta de su NIC: «NIC 5940155-11_»."""
-    origen = str(getattr(constancia, "origen", "") or "").replace("\\", "/")
-    return f"{Path(origen).stem}_" if origen else ""
-
-
-def _sin_el_prefijo(nombre: str, prefijo: str) -> str:
-    """El nombre sin el prefijo de su PDF de origen, si lo lleva: «01_DOCUMENTO.pdf».
-
-    También como quedó mal numerado hasta el 2026-11-10 -- el número delante
-    del prefijo, «01_NIC 5940155-11_01_DOCUMENTO.pdf» --: al relanzar la
-    carpeta se arregla sin volver a procesarla.
-    """
-    if not prefijo:
-        return nombre
-    # De un origen de sólo dígitos -- «01.pdf» --, el prefijo «01_» es igual al
-    # puesto en la caja de «01_RECLAMO.pdf». Sólo es prefijo si detrás viene el
-    # número del documento, «01_01_RECLAMO.pdf» (los títulos nunca llevan «_»).
-    # Sin esto cada relanzamiento lo quitaba y la caja cambiaba de orden (la
-    # revisión, 2026-11-10).
-    solo_digitos = prefijo[:-1].isdigit()
-    numerado = re.match(r"^\d+_", nombre)
-    for candidato in (nombre, nombre[numerado.end():] if numerado else ""):
-        if candidato and candidato.casefold().startswith(prefijo.casefold()):
-            resto = candidato[len(prefijo):]
-            if not solo_digitos or re.match(r"^\d+_", resto):
-                return resto
-    return nombre
-
-
-def _filas_de_la_constancia(constancia) -> list:
-    """Las filas del índice de un UPD, de su constancia, en su orden («Orden Documento» lo pone el índice)."""
-    from ..adapters.indice_electronico import FilaDelIndice
-
-    def fecha(valor: object) -> date | None:
-        return date.fromisoformat(str(valor)) if valor else None
-
-    return [
-        FilaDelIndice(
-            nombre=str(fila.get("nombre") or ""),
-            fecha_creacion=fecha(fila.get("fecha_creacion")),
-            fecha_incorporacion=fecha(fila.get("fecha_incorporacion")),
-            orden=puesto,
-            paginas=int(fila.get("paginas") or 0),
-            formato=str(fila.get("formato") or "pdf"),
-            observaciones=str(fila.get("observaciones") or ""),
-            responsable=str(fila.get("responsable") or ""),
-        )
-        for puesto, fila in enumerate((constancia.indice or {}).get("filas") or [], start=1)
-    ]
-
-
-def _indice_a_dict(indice) -> dict:
-    """Un ``IndiceLeido`` como va en la constancia: fechas en ISO."""
-    return {
-        "nic": indice.nic,
-        "territorial": indice.territorial,
-        "expediente": indice.nombre_del_expediente,
-        "filas": [
-            {
-                "nombre": fila.nombre,
-                "fecha_creacion": fila.fecha_creacion.isoformat() if fila.fecha_creacion else None,
-                "fecha_incorporacion": fila.fecha_incorporacion.isoformat() if fila.fecha_incorporacion else None,
-                "paginas": fila.paginas,
-                "formato": fila.formato,
-                "observaciones": fila.observaciones,
-                "responsable": fila.responsable,
-            }
-            for fila in indice.filas
-        ],
-    }
-
-
-def _acumular(retirados: dict, job: Job) -> None:
-    """Suma a ``retirados`` lo que un documento aportaba al panel de la carpeta."""
-    from .jobs import FAILED_MARK
-
-    progreso = job.progress
-    procedencias = retirados["procedencias"]
-    for clave, cuantas in (progreso.by_provenance or {}).items():
-        procedencias[clave] = procedencias.get(clave, 0) + int(cuantas or 0)
-    retirados["revision"] += sum(1 for marca in progreso.marks if marca == FAILED_MARK)
-    retirados["fallidas"] += int(progreso.failed_pages or 0)
-    consumo = progreso.consumo or (job.report or {}).get("consumo")
-    if isinstance(consumo, dict) and consumo.get("peticiones"):
-        retirados["consumo"] = _sumar_consumo(retirados["consumo"], consumo)
-
-
-_CAMPOS_DEL_CONSUMO = (
-    "peticiones",
-    "paginas_facturadas",
-    "tokens_entrada",
-    "tokens_salida",
-    "tokens_cache",
-    "tokens",
-    "rechazos",
-    "fallos",
-)
-
-
-def _sumar_consumo(total: dict | None, otro: dict) -> dict:
-    """Dos consumos en uno, como ``sumarConsumos`` en la pantalla."""
-    if total is None:
-        return {
-            "proveedores": {},
-            **{campo: int(otro.get(campo) or 0) for campo in _CAMPOS_DEL_CONSUMO},
-            "coste_estimado": otro.get("coste_estimado"),
-            "moneda": otro.get("moneda"),
-        }
-    suma = {campo: int(total.get(campo) or 0) + int(otro.get(campo) or 0) for campo in _CAMPOS_DEL_CONSUMO}
-    coste = (
-        None
-        if total.get("coste_estimado") is None or otro.get("coste_estimado") is None
-        else float(total["coste_estimado"]) + float(otro["coste_estimado"])
-    )
-    return {"proveedores": {}, **suma, "coste_estimado": coste, "moneda": total.get("moneda") or otro.get("moneda")}

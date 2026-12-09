@@ -2563,11 +2563,11 @@ class TestElPrincipalEnUnaCorridaDeVerdad:
         assert _todos_retirados(destino)
 
     def test_solo_el_principal_escribe_los_generales_a_mitad_y_cierra(self, tmp_path, monkeypatch):
-        from resolutions.api import folders
+        from resolutions.api.corrida import modelo
 
         monkeypatch.setenv("BOTPDF_COORDINACION", "si")
         # Los de a mitad, en cada pedido y no cada 15 min: así se ve quién los escribe.
-        monkeypatch.setattr(folders, "INVENTARIO_GENERAL_CADA_COMPARTIDA", 0.0)
+        monkeypatch.setattr(modelo, "INVENTARIO_GENERAL_CADA_COMPARTIDA", 0.0)
         origen, destino = _origen_y_destino(tmp_path, 8100, nics=8, upds=3)
         motores = TestPararUnEquipoDesdeElMonitoreo._motores(tmp_path, 3)
         escritos: list[tuple[int, bool]] = []

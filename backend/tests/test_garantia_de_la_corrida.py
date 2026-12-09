@@ -29,6 +29,7 @@ import pytest
 from resolutions.api import constancia as constancias
 from resolutions.api import folders
 from resolutions.api.corrida import archivos as disco
+from resolutions.api.corrida import modelo
 from resolutions.api.folders import (
     CONSUMED_DIR,
     FolderRun,
@@ -446,7 +447,7 @@ class TestElFuidDeLaCarpetaPorTandas:
     """H4 (2026-12-09): el FUID de la subcarpeta no se reescribe entero tras cada PDF cerrado."""
 
     def test_tres_cerrados_seguidos_una_escritura_y_una_tanda(self, workspace, tmp_path, monkeypatch):
-        monkeypatch.setattr(folders, "FUID_DE_CARPETA_CADA", 0.2)
+        monkeypatch.setattr(modelo, "FUID_DE_CARPETA_CADA", 0.2)
         engine, _ = runner(workspace, JobRegistry())
         run = FolderRun(id="x", source=tmp_path / "origen", destination=tmp_path / "destino")
         escritas: list[str | None] = []

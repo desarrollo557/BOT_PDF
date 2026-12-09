@@ -160,7 +160,7 @@ def test_tropiezos_sueltos_en_una_corrida_larga_no_la_tumban(tmp_path, monkeypat
     """Tres errores del bucle en días de vigilancia la dejaban en FAILED: el contador no volvía a cero."""
     from dataclasses import replace
 
-    from resolutions.api import folders
+    from resolutions.api.corrida import modelo
     from resolutions.api.folders import FolderRunner, RunState
     from resolutions.api.jobs import JobRegistry
     from resolutions.api.settings import Settings
@@ -171,7 +171,7 @@ def test_tropiezos_sueltos_en_una_corrida_larga_no_la_tumban(tmp_path, monkeypat
     ajustes.ensure_directories()
     (tmp_path / "origen").mkdir()
     (tmp_path / "destino").mkdir()
-    monkeypatch.setattr(folders, "ESPERA_TRAS_TROPIEZO", 0.0)
+    monkeypatch.setattr(modelo, "ESPERA_TRAS_TROPIEZO", 0.0)
 
     async def no_corre(job):
         raise AssertionError("no hay PDF que procesar")
