@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from .anchor import Anchor, find_anchors, normalized_lines
+from .hoja_compartida import es_encabezado_del_libro
 from .resolution_code import ResolutionCode
 
 # Tokens that sit between the anchor and the number and carry no meaning.
@@ -41,7 +42,7 @@ _PEGADA_CON_GUION = re.compile(r"^[128]6[-–](\d{2,3})$")
 #: No «1/2», «1.9.2», «11h» ni el año «1.946»: con ellos la partícula era el
 #: número, y la hoja se quedaba sin candidata oficial y se unía en silencio a
 #: la anterior (revisión del 2026-12-04).
-_NUMERO_LIMPIO = re.compile(r"^\d{1,3}(?:[.:=\-–]*|[\-–]?BIS)$")
+_NUMERO_LIMPIO = re.compile(r"^\d{1,3}(?:[.:=\-–—]*|[\-–]?BIS)$")
 #: Los meses, por sus tres primeras letras: «FEB.», «MARZO», «SET».
 _MESES = frozenset({"ENE", "FEB", "MAR", "ABR", "MAY", "JUN", "JUL", "AGO", "SEP", "SET", "OCT", "NOV", "DIC"})
 #: Lo que la mano o el OCR dejan pegado detrás del número: «N° 150:», «Nº
@@ -114,8 +115,15 @@ def _looks_like_a_code(token: str) -> bool:
 #: En cuántos renglones de arriba un encabezado puede traer un número de una
 #: cifra: «Resolución Número 2.», «Resolución Nº 5» (Presidencia de la Facultad
 #: de Medicina, 1924-1928; carpeta 13, 2026-11-30). Más abajo es una cita.
+#: Y en cualquier renglón si el renglón es, entero, el encabezado del libro
+#: (``es_encabezado_del_libro``): encima van el folio sellado, el folio a mano
+#: («53/V») y el año que abre la serie («Año de 1.959»), y la «Resolución Nº 1»
+#: de cada año quedaba en el cuarto o el quinto renglón (UPD3859691, 2026-12-07).
 RENGLONES_DEL_NUMERO_DE_UNA_CIFRA = 3
-_UNA_CIFRA = re.compile(r"^(\d)[-.:–]?$")
+#: Con los adornos que la mano deja detrás: «3.-», «1=», «4~».
+_UNA_CIFRA = re.compile(r"^(\d)[-.:=–—~]*$")
+#: «#2», «#3»: la almohadilla de la mano pegada a la cifra (UPD3859691).
+_ALMOHADILLA_PEGADA = re.compile(r"^#(\d[-.:=–—~]*)$")
 
 
 def _first_code(segment: str, *, admite_una_cifra: bool = False) -> tuple[ResolutionCode, bool] | None:
@@ -181,6 +189,8 @@ def _first_code(segment: str, *, admite_una_cifra: bool = False) -> tuple[Resolu
             cleaned, bis = pegada.group(1), True
         cleaned = _COLA_DEL_NUMERO.sub("", cleaned)
         cleaned = _cifras_del_ocr(cleaned)
+        if admite_una_cifra and not numbered and (pegada := _ALMOHADILLA_PEGADA.match(cleaned)):
+            cleaned, numbered = pegada.group(1), True
         if admite_una_cifra and numbered and (sola := _UNA_CIFRA.match(cleaned)):
             # El número de una cifra con su partícula, en el encabezado: la 005
             # (Presidencia de la Facultad de Medicina, 1924-1928).
@@ -239,7 +249,9 @@ def _es_el_dia(detras: Sequence[str]) -> bool:
 BIS = "BIS"
 #: Con lo que la mano deja detrás: «Nº 9. Bis=:» (UPD3859705).
 _BIS_SOLA = re.compile(r"^[-–(]?BIS[.,:;=)]*$")
-_BIS_PEGADA = re.compile(r"^(.*\d)[-–(]?BIS[.,:;=)]*$")
+#: Y la BIS que el OCR lee con cifras, pegada con su guion: «2-815» es la «#2-Bis»
+#: de la mano (UPD3859691, pág. 163; 2026-12-07).
+_BIS_PEGADA = re.compile(r"^(.*\d)(?:[-–(]?BIS|[-–]8[1I][5S])[.,:;=)]*$")
 _GUIONES = frozenset({"-", "–", "—"})
 #: El código de una BIS, con su año o sin él: «010 BIS», «010 BIS-1925».
 _CODIGO_BIS = re.compile(r"^(\d{1,6}) BIS(?:-(\d{4}))?$")
@@ -279,7 +291,7 @@ _PARTICULA_PEGADA = re.compile(r"^(?:NRO|NUM|N[º°O.]|#)\.?\d")
 #: 26.-», «Nº 29:-» (UPD3859716, 2026-12-04). Con ella el número no se
 #: rellenaba, no tenía la forma oficial y su resolución no abría: la 025, la
 #: 026 y la 027 de 1946 se archivaban dentro de la anterior.
-_DE_FACULTAD = re.compile(r"^(?:NRO|NUM|N[º°O.]*|#)?(\d{1,3})(?:[-–]{1,2}(\d{4}|\d{2}))?[-–.:=]*$")
+_DE_FACULTAD = re.compile(r"^(?:NRO|NUM|N[º°O.]*|#)?(\d{1,3})(?:[-–]{1,2}(\d{4}|\d{2}))?[-–—.:=]*$")
 #: El año que va detrás, en el token siguiente: «- 2010», «-2011», «2011», «-14».
 _ANIO_DETRAS = re.compile(r"^(?:[-–]{0,2}((?:19|20)\d{2})|[-–]{1,2}(\d{2}))$")
 
@@ -514,7 +526,11 @@ def extract_candidates(
         sin_letras_delante = not any(c.isalpha() for c in line[: anchor.start])
         found = _first_code(
             line[anchor.end :],
-            admite_una_cifra=sin_letras_delante and anchor.line_index < RENGLONES_DEL_NUMERO_DE_UNA_CIFRA,
+            admite_una_cifra=sin_letras_delante
+            and (
+                anchor.line_index < RENGLONES_DEL_NUMERO_DE_UNA_CIFRA
+                or es_encabezado_del_libro(original[anchor.line_index])
+            ),
         )
         if found is None and anchor.line_index + 1 < total:
             # Centred headers wrap: the word ends the line and the number starts

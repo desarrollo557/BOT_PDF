@@ -21,7 +21,9 @@ _GLYPH_FOLD = str.maketrans({"0": "O", "1": "I", "5": "S", "6": "G", "8": "B", "
 _LIGATURE_FOLD = (("RN", "M"),)
 
 _TOKEN = re.compile(r"\S+")
-_EDGE_PUNCTUATION = ".,;:()[]\"'¡!¿?°º-–—_"
+#: Con los adornos de la mano que el OCR pega a la palabra: «~Resolución Nº 4~»,
+#: «=Resolución Nº 10=» (UPD3859691, 2026-12-07).
+_EDGE_PUNCTUATION = ".,;:()[]\"'¡!¿?°º-–—_~="
 
 
 @dataclass(frozen=True, slots=True)

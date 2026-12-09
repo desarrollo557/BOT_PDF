@@ -12,6 +12,7 @@ from ..domain.fechas import fecha_de_expedicion
 from ..domain.grouping import GroupingEngine, GroupingResult, PageGroup
 from ..domain.page import PageClassification
 from ..domain.puntas_del_documento import abre_una_resolucion, tramos_por_las_puntas
+from ..domain.resolution_code import ResolutionCode
 from ..domain.serie_del_legajo import (
     completar_por_la_serie,
     fechas_con_el_anio_de_la_serie,
@@ -229,6 +230,100 @@ def _con_su_anexo(anterior: PageGroup, anexa: PageGroup) -> PageGroup:
     )
 
 
+#: El código de la resolución que abre tras un cierre sin número legible.
+SIN_NUMERO = "SIN NUMERO"
+
+
+def lleva_el_numero(texto: str, codigo: str) -> bool:
+    """Si la hoja trae escrito, en su encabezado, el número de ``codigo``: «001-1955» en «Resolución Nº 1».
+
+    Un código que no empieza por cifras -- «PREVIAS-1» -- se respeta.
+    """
+    from ..domain.extraction import RENGLONES_DE_LA_CABECERA, extract_candidates
+    from ..domain.hoja_compartida import encabezados_de_la_hoja
+
+    hallado = re.match(r"\d+", codigo or "")
+    if hallado is None:
+        return True
+    numero = int(hallado.group())
+    leidos = {n for n, _ in encabezados_de_la_hoja(texto)}
+    if leidos:
+        # Con su encabezado leído, manda él: «Resolución N.º 100» citada en el
+        # considerando no es el número de la hoja (UPD3859690, hoja 80, la 101).
+        return numero in leidos
+    for candidato in extract_candidates(texto):
+        cifras = re.match(r"\d+", candidato.code.value)
+        if cifras is not None and (candidato.official_form or candidato.line_index < RENGLONES_DE_LA_CABECERA):
+            leidos.add(int(cifras.group()))
+    return numero in leidos
+
+
+def la_bis_del_tramo(texto: str, codigo: ResolutionCode) -> ResolutionCode | None:
+    """La BIS de ``codigo`` si la hoja abre con ella: «Resolución Nº 2-815» tras la 002-1963.
+
+    El tramo que las puntas parten con el número del grupo y cuyo encabezado
+    es la BIS de ese número es otra resolución: la «#2-Bis» de 1963, que el
+    OCR lee «2-815», salía como una segunda «RESOLUCION 002-1963» (UPD3859691,
+    hoja 163). Sólo cuenta la BIS escrita con forma oficial; un código que ya
+    es BIS se deja.
+    """
+    from ..domain.extraction import con_su_bis, extract_candidates, numero_de_la_bis
+
+    hallado = re.match(r"\d+", codigo.value or "")
+    if hallado is None or numero_de_la_bis(codigo.value) is not None:
+        return None
+    numero = int(hallado.group())
+    for candidato in extract_candidates(texto):
+        bis = numero_de_la_bis(candidato.code.value)
+        if bis is not None and candidato.official_form and int(bis[0]) == numero:
+            return con_su_bis(codigo)
+    return None
+
+
+#: Cuánto puede apartarse del número del grupo el que dice el encabezado del
+#: tramo partido: lo encuadernado fuera de su sitio queda a un par de hojas.
+SALTO_DEL_ENCABEZADO = 3
+
+
+def el_de_su_encabezado(texto: str, codigo: ResolutionCode, usados: set[str]) -> ResolutionCode | None:
+    """El número que dice el encabezado del tramo partido, si ninguna otra resolución del libro lo lleva.
+
+    La hoja 279 de UPD3859690 dice «Resolución N° 359» y va encuadernada
+    detrás de la 360; la franja leyó 360 y la hoja salía como una segunda
+    «RESOLUCION 360-1950» (2026-12-07). Sólo con un único encabezado en la
+    hoja, a no más de ``SALTO_DEL_ENCABEZADO`` del número del grupo, con el
+    año del grupo, y libre en todo el libro: si otra ya lo lleva, la lectura
+    no basta y el tramo sale «SIN NUMERO».
+    """
+    from ..domain.hoja_compartida import encabezados_de_la_hoja
+
+    hallado = re.fullmatch(r"(\d+)(-\d{4})?", codigo.value or "")
+    leidos = {numero for numero, _ in encabezados_de_la_hoja(texto)}
+    if hallado is None or len(leidos) != 1:
+        return None
+    numero, grupo = leidos.pop(), int(hallado.group(1))
+    if numero == grupo or abs(numero - grupo) > SALTO_DEL_ENCABEZADO:
+        return None
+    valor = f"{numero:0{len(hallado.group(1))}d}{hallado.group(2) or ''}"
+    return None if valor in usados else ResolutionCode(value=valor, raw=str(numero))
+
+
+def _sin_numero_legible(tramo: list[int], textos: dict[int, str]) -> ResolutionCode:
+    """«SIN NUMERO-1961»: la resolución que abre tras un cierre y cuyo número ni se leyó ni lo da la serie.
+
+    Antes se partía con el número del grupo del que salía, y la entrega traía
+    siete «RESOLUCION 011-1958» que sólo distinguían sus páginas (UPD3859691,
+    2026-12-07): el número era de otra. Ahora dice lo que se sabe -- que no
+    tiene número legible -- y el año de su papel, si lo dice; las páginas las
+    pone la entrega si otro PDF ya se llama así. Va a Revisión con su motivo.
+    """
+    from ..domain.serie_del_legajo import anio_de_su_papel
+
+    anio = anio_de_su_papel([textos.get(pagina, "") for pagina in tramo])
+    valor = f"{SIN_NUMERO}-{anio}" if anio else SIN_NUMERO
+    return ResolutionCode(value=valor, raw="")
+
+
 def _partido_por_las_puntas(
     result: GroupingResult, textos: dict[int, str], soportes: set[int]
 ) -> tuple[GroupingResult, dict[int, str]]:
@@ -254,6 +349,7 @@ def _partido_por_las_puntas(
     grupos = []
     partidas: dict[int, str] = {}
     sueltas: set[int] = set()
+    usados = {grupo.code.value for grupo in result.groups}
     for grupo in result.groups:
         tramos = tramos_por_las_puntas(
             grupo.page_numbers, lambda pagina: textos.get(pagina, ""), abre_una_resolucion, no_abren=soportes
@@ -268,14 +364,37 @@ def _partido_por_las_puntas(
                 # Ya va en el PDF de la resolución que abre en ella.
                 sueltas |= en_el_tramo
                 continue
-            if indice:
+            codigo = grupo.code
+            bis = la_bis_del_tramo(textos.get(tramo[0], ""), grupo.code) if indice else None
+            if bis is not None:
+                codigo = bis
+                partidas[tramo[0]] = (
+                    f"abre otra resolución tras el cierre de la {grupo.code.value}: su encabezado dice "
+                    f"la BIS, va como «{bis.value}»; revise su número en el papel"
+                )
+            elif indice and lleva_el_numero(textos.get(tramo[0], ""), grupo.code.value):
                 partidas[tramo[0]] = (
                     f"abre otra resolución tras el cierre de la anterior; se leyó con el número {grupo.code.value}: "
                     "revise su número en el papel"
                 )
+            elif indice and (suyo := el_de_su_encabezado(textos.get(tramo[0], ""), grupo.code, usados)) is not None:
+                codigo = suyo
+                usados.add(suyo.value)
+                partidas[tramo[0]] = (
+                    f"abre otra resolución tras el cierre de la {grupo.code.value}; su encabezado dice "
+                    f"«{suyo.value}», que ninguna otra lleva: revise su número en el papel"
+                )
+            elif indice:
+                # Su hoja no trae el número del grupo: era prestado (2026-12-07).
+                codigo = _sin_numero_legible(tramo, textos)
+                partidas[tramo[0]] = (
+                    f"abre otra resolución tras el cierre de la {grupo.code.value}; su número no se leyó "
+                    f"ni lo da la serie: va como «{codigo.value}», revise su número en el papel"
+                )
             grupos.append(
                 replace(
                     grupo,
+                    code=codigo,
                     page_numbers=tramo,
                     title=grupo.title if indice == 0 else None,
                     compartidas=tuple(p for p in grupo.compartidas if p in en_el_tramo),
