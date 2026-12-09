@@ -181,6 +181,91 @@ class TestSinLaCorrida:
         assert "no se guardó" in corregir_re_en_el_destino(None, 0, RE)[0]
 
 
+class TestElIndiceGeneralSeAbreSoloSiCambia:
+    """Excel #11 (2026-12-09): corregir un RE abría para escribir cada libro del
+    índice general, de miles de hojas, aunque no tuviera la hoja del NIC."""
+
+    def test_solo_se_abre_para_escribir_el_libro_con_su_unica_fila(self, tmp_path, monkeypatch):
+        from datetime import date
+        from pathlib import Path
+
+        import openpyxl
+
+        from resolutions.adapters.indice_electronico import (
+            FilaDelIndice,
+            escribir_indice,
+            escribir_indices_por_hoja,
+        )
+        from resolutions.api import correccion_del_re
+
+        def indice(caja, *nombres):
+            filas = [
+                FilaDelIndice(nombre=n, fecha_creacion=date(2024, 2, 8), fecha_incorporacion=date(2026, 10, 22), orden=i, paginas=1)
+                for i, n in enumerate(nombres, start=1)
+            ]
+            escribir_indice(tmp_path / "nics" / caja, filas, territorial="MAGANGUE", nombre_del_expediente=caja)
+            return caja, leer_indice(tmp_path / "nics" / caja / "00.INDICE ELECTRONICO.xlsx")
+
+        raiz = tmp_path / "destino"
+        # El general partido en dos libros: el NIC 1001051 sólo está en el segundo.
+        escribir_indices_por_hoja(raiz, [indice("2002002", "RECLAMO")], nombre_del_archivo="00.INDICE ELECTRONICO GENERAL 1.xlsx")
+        escribir_indices_por_hoja(raiz, [indice("1001051", "RECLAMO", "PETICION")], nombre_del_archivo="00.INDICE ELECTRONICO GENERAL 2.xlsx")
+        abiertos: list[tuple[str, bool]] = []
+        cargar = openpyxl.load_workbook
+
+        def cargar_contando(ruta, *args, **kwargs):
+            abiertos.append((Path(ruta).name, bool(kwargs.get("read_only"))))
+            return cargar(ruta, *args, **kwargs)
+
+        monkeypatch.setattr(openpyxl, "load_workbook", cargar_contando)
+
+        avisos = correccion_del_re._en_el_indice_general(str(raiz), ("1001051", "UPD1"), "RECLAMO", f"RECLAMO-{RE}")
+
+        assert avisos == []
+        para_escribir = [nombre for nombre, solo_leer in abiertos if not solo_leer]
+        assert para_escribir == ["00.INDICE ELECTRONICO GENERAL 2.xlsx"]
+        monkeypatch.setattr(openpyxl, "load_workbook", cargar)
+        uno = openpyxl.load_workbook(raiz / "00.INDICE ELECTRONICO GENERAL 1.xlsx")
+        dos = openpyxl.load_workbook(raiz / "00.INDICE ELECTRONICO GENERAL 2.xlsx")
+        valores_uno = [c.value for hoja in uno.worksheets for fila in hoja.iter_rows() for c in fila]
+        valores_dos = [c.value for hoja in dos.worksheets for fila in hoja.iter_rows() for c in fila]
+        assert f"RECLAMO-{RE}" not in valores_uno and "RECLAMO" in valores_uno
+        assert f"RECLAMO-{RE}" in valores_dos and "PETICION" in valores_dos
+
+    def test_dos_filas_iguales_no_se_tocan_ni_se_abre_para_escribir(self, tmp_path, monkeypatch):
+        from datetime import date
+
+        import openpyxl
+
+        from resolutions.adapters.indice_electronico import (
+            FilaDelIndice,
+            escribir_indice,
+            escribir_indices_por_hoja,
+        )
+        from resolutions.api import correccion_del_re
+
+        filas = [
+            FilaDelIndice(nombre="RECLAMO", fecha_creacion=date(2024, 2, 8), fecha_incorporacion=date(2026, 10, 22), orden=i, paginas=1)
+            for i in (1, 2)
+        ]
+        escribir_indice(tmp_path / "nic", filas, territorial="MAGANGUE", nombre_del_expediente="1001051")
+        raiz = tmp_path / "destino"
+        escribir_indices_por_hoja(raiz, [("1001051", leer_indice(tmp_path / "nic" / "00.INDICE ELECTRONICO.xlsx"))])
+        abiertos: list[bool] = []
+        cargar = openpyxl.load_workbook
+
+        def cargar_contando(ruta, *args, **kwargs):
+            abiertos.append(bool(kwargs.get("read_only")))
+            return cargar(ruta, *args, **kwargs)
+
+        monkeypatch.setattr(openpyxl, "load_workbook", cargar_contando)
+
+        avisos = correccion_del_re._en_el_indice_general(str(raiz), ("1001051",), "RECLAMO", f"RECLAMO-{RE}")
+
+        assert avisos and "no cambió" in avisos[0]
+        assert abiertos == [True]
+
+
 class TestLoQueCorrigioLaRevision:
     """La revisión adversarial del 2026-11-23: 14 fallos confirmados, cada uno fijado aquí."""
 

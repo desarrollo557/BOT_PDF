@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import logging
 import os
 import threading
 from collections.abc import Mapping
@@ -33,6 +34,8 @@ from ..domain.nombre_oficial import con_su_re, con_su_re_en_la_ruta
 from ..domain.resolutor_del_re import AVISO_DEL_RE
 from . import constancia as constancias
 from .errores import explicar_fallo
+
+logger = logging.getLogger(__name__)
 
 #: Lo que el operador hizo con un aviso del RE: así lo lee la Revisión y el Excel.
 CONFIRMADO = "confirmado por el operador"
@@ -248,6 +251,12 @@ def _en_el_indice_general_bajo_cerrojo(raiz: str, hojas_suyas: tuple[str, ...], 
         cambiado = False
         claves = tuple(h for h in hojas_suyas if h)
         for ruta in libros:
+            # Primero en sólo lectura: abrir para escribir un general de miles
+            # de hojas era lo que más tardaba, y casi ningún libro tiene la
+            # hoja de este NIC (Excel #11, 2026-12-09). La misma regla: una
+            # sola fila con ese nombre en sus hojas.
+            if _filas_con_el_nombre(ruta, claves, viejo) != 1:
+                continue
             libro = load_workbook(ruta)
             try:
                 celdas = [
@@ -266,7 +275,29 @@ def _en_el_indice_general_bajo_cerrojo(raiz: str, hojas_suyas: tuple[str, ...], 
                 libro.close()
         return [] if cambiado else aviso
     except Exception:  # noqa: BLE001 - lo demás ya se corrigió; se dice qué faltó
+        logger.warning("no se pudo corregir el índice general de %s", raiz, exc_info=True)
         return aviso
+
+
+def _filas_con_el_nombre(ruta: Path, claves: tuple[str, ...], nombre: str) -> int:
+    """Cuántas filas de las hojas de ``claves`` se llaman ``nombre``, leyendo el libro sin cargarlo entero."""
+    from openpyxl import load_workbook
+    from openpyxl.utils import column_index_from_string
+
+    from ..adapters.indice_electronico import COLUMNA_DEL_NOMBRE, PRIMERA_FILA
+
+    columna = column_index_from_string(COLUMNA_DEL_NOMBRE)
+    libro = load_workbook(ruta, read_only=True)
+    try:
+        return sum(
+            1
+            for hoja in libro.worksheets
+            if any(clave in hoja.title for clave in claves)
+            for (valor,) in hoja.iter_rows(min_row=PRIMERA_FILA, min_col=columna, max_col=columna, values_only=True)
+            if str(valor or "").strip() == nombre
+        )
+    finally:
+        libro.close()
 
 
 # -- el RE que cita el expediente (2026-11-24) ------------------------------------------
