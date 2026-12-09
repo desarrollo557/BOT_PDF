@@ -9,6 +9,7 @@
   } from '$lib/api';
   import AgenteDeLaCorrida from '$lib/components/AgenteDeLaCorrida.svelte';
   import AuditoriaDeCierre from '$lib/components/AuditoriaDeCierre.svelte';
+  import GarantiaDeLaCorrida from '$lib/components/GarantiaDeLaCorrida.svelte';
   import Descargas, { type GrupoDeDescargas } from '$lib/components/Descargas.svelte';
   import EquiposDeLaCorrida from '$lib/components/EquiposDeLaCorrida.svelte';
   import { confirmar } from '$lib/confirmar.svelte';
@@ -521,6 +522,12 @@
     <!-- El agente revisor, en vivo: cómo van quedando los PDF y lo último
          que corrigió (2026-11-05). -->
     <AgenteDeLaCorrida agente={run.agente} activo={active} />
+  {/if}
+
+  {#if run.garantia}
+    <!-- La garantía de la corrida: totales, hallazgos por etapa y últimos
+         hallazgos que produce el motor de garantía (paralelo a la auditoría). -->
+    <GarantiaDeLaCorrida garantia={run.garantia} />
   {/if}
 
   {#if run.auditoria}
