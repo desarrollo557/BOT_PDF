@@ -860,6 +860,40 @@ class TestLaDescargaEnVivo:
         assert run.as_dict()["bajando"] == []
 
 
+class TestNombreParcialUnico:
+    """El nombre del archivo .part debe ser único por descarga para que
+    dos descargas simultáneas del mismo PDF no se pisen."""
+
+    def test_dos_llamadas_mismo_destino_dan_rutas_distintas(self, tmp_path):
+        destino = tmp_path / "archivo.pdf"
+        ruta1 = red_smb._parcial_de(destino)
+        ruta2 = red_smb._parcial_de(destino)
+
+        # Ambas terminan en .part en la misma carpeta
+        assert ruta1.parent == destino.parent
+        assert ruta2.parent == destino.parent
+        assert ruta1.suffix == ".part"
+        assert ruta2.suffix == ".part"
+        # Pero son distintas (PID, hilo, UUID)
+        assert ruta1 != ruta2
+        # Y ambas contienen el nombre original
+        assert ruta1.name.startswith(destino.name + ".")
+        assert ruta2.name.startswith(destino.name + ".")
+
+    def test_dentro_de_una_descarga_la_misma_ruta(self, tmp_path):
+        """Dentro de la misma descarga (mismo contextvar), _parcial_de devuelve la misma ruta."""
+        destino = tmp_path / "archivo.pdf"
+        parcial = red_smb._parcial_de(destino)
+
+        # Simular lo que hace _traer_vigilado: poner en contextvar y llamar de nuevo
+        token = red_smb._parcial_actual.set(parcial)
+        try:
+            otra = red_smb._parcial_de(destino)
+            assert otra == parcial
+        finally:
+            red_smb._parcial_actual.reset(token)
+
+
 # -- el arranque rápido: la raíz de una vez y las carpetas pedidas por delante --------
 #
 # 2026-11-26: cada equipo tardaba de 3 a 28 min desde que se unía a la corrida hasta

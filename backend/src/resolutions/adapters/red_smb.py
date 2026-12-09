@@ -23,6 +23,7 @@ escribe, no se mueve y no se borra.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import io
 import logging
 import os
@@ -30,6 +31,7 @@ import re
 import stat as stat_mod
 import sys
 import threading
+import uuid
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor, wait
@@ -163,6 +165,13 @@ _cerrojo = threading.Lock()
 _turnos: dict[str, threading.BoundedSemaphore] = {}
 _descargas: dict[str, threading.BoundedSemaphore] = {}
 _adelantos: dict[str, threading.BoundedSemaphore] = {}
+
+# Contexto para la ruta .part de la descarga actual: _traer_vigilado la genera una
+# vez y la pone aquí; _volcar la lee. Funciona a través de hilos porque el
+# wrapper en _traer_vigilado corre en el mismo contexto que la llamada a vigilado.
+_parcial_actual: contextvars.ContextVar[Path | None] = contextvars.ContextVar(
+    "_parcial_actual", default=None
+)
 
 
 def _turno_del_servidor(servidor: str) -> threading.BoundedSemaphore:
@@ -979,7 +988,20 @@ def _con_su_turno(servidor: str, vigilancia: Vigilancia, hacer: Callable[[], int
 
 
 def _parcial_de(destino: Path) -> Path:
-    return destino.with_name(destino.name + ".part")
+    """Nombre único para la copia parcial de esta descarga.
+
+    Usa PID, identificador de hilo y 8 caracteres hex de UUID4 para que
+    dos descargas simultáneas del mismo PDF no escriban en el mismo .part.
+
+    Si _traer_vigilado ya generó la ruta para esta descarga, la devuelve desde
+    el contexto (contextvar). Así _volcar y _traer_vigilado usan la misma ruta
+    aunque corran en hilos distintos (el contexto se propaga al wrapper).
+    """
+    parcial = _parcial_actual.get()
+    if parcial is not None:
+        return parcial
+    sufijo = f"{os.getpid()}-{threading.get_ident()}-{uuid.uuid4().hex[:8]}"
+    return destino.with_name(f"{destino.name}.{sufijo}.part")
 
 
 def _volcar(
@@ -1024,9 +1046,20 @@ def _traer_vigilado(ruta: str, destino: Path, bajar: Callable[[Vigilancia], int]
     """La copia de ``bajar`` -- que devuelve el tamaño del original -- vigilada, comprobada y renombrada."""
     destino.parent.mkdir(parents=True, exist_ok=True)
     parcial = _parcial_de(destino)
+
+    # Wrapper que pone la ruta .part en el contextvar ANTES de llamar a bajar.
+    # vigilado ejecuta bajar en un hilo propio; el contextvar se propaga a ese hilo
+    # porque lo establecemos en el wrapper que corre en ese mismo hilo.
+    def bajar_con_parcial(vigilancia: Vigilancia) -> int:
+        token = _parcial_actual.set(parcial)
+        try:
+            return bajar(vigilancia)
+        finally:
+            _parcial_actual.reset(token)
+
     try:
         try:
-            tamano = vigilado(bajar, que=f"La descarga de {ruta}")
+            tamano = vigilado(bajar_con_parcial, que=f"La descarga de {ruta}")
         except CopiaSinAvance as error:
             raise RedSinAvance(str(error)) from error
         if parcial.stat().st_size != tamano:
