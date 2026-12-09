@@ -987,10 +987,10 @@ def _con_su_turno(servidor: str, vigilancia: Vigilancia, hacer: Callable[[], int
         turno.release()
 
 
-#: Límite de ruta en Windows (260 con el cero final). Igual que
-#: api/folders.py:LARGO_DE_RUTA_EN_WINDOWS (259). Se define aquí para no
+#: Límite de ruta en Windows (260 con el cero final = 259 útiles).
+#: Igual que api/folders.py:LARGO_DE_RUTA_EN_WINDOWS (259). Se define aquí para no
 #: importar desde api/ (las flechas apuntan hacia adentro: domain ← app ← adapters ← api).
-LARGO_DE_RUTA_EN_WINDOWS = 260
+LARGO_DE_RUTA_EN_WINDOWS = 259
 
 
 def _parcial_de(destino: Path) -> Path:
