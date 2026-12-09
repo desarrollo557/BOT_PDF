@@ -42,7 +42,10 @@ class EntregaDeActas:
         revisión, 2026-11-13). Si el nombre ya es de otro origen -- en esta
         corrida, en la constancia de otro o un archivo que nadie reclama --, se
         entrega con el del cliente, que en su carpeta es único, y se avisa.
-        Se llama con ``run.cerrojo`` tomado: las entregas van de una en una.
+        Se llama con el cerrojo de su carpeta espejo (H6) o con ``run.cerrojo``
+        tomado: dos PDF del mismo espejo nunca eligen nombre a la vez. Lo que
+        guarda por espejo (``nombres_de_sueltas``, ``duenos_por_espejo``) sólo
+        lo toca quien tiene ese espejo.
         """
         from ...application.acta_consejo import SE_ENTREGA_COMO
 
@@ -169,12 +172,14 @@ class EntregaDeActas:
             copias = []
         ruta_de_la_constancia = self._ruta_de_la_constancia(run, origin, actas=True)
         entrega = Entrega(base=espejo, constancia=ruta_de_la_constancia, archivos=[hasta for _, hasta in copias])
-        rehacer = run.a_rehacer.pop(str(origin), None)
+        with run.cerrojo:
+            rehacer = run.a_rehacer.pop(str(origin), None)
         if rehacer is not None and rehacer[1] is not None:
             # Sólo con constancia: el espejo lo comparten varios PDF y, sin la
             # lista de lo suyo, se reemplaza al copiar, como siempre.
             self._apartar_lo_anterior(run, espejo, rehacer[1], rehacer[0])
-            run.rehechos += 1
+            with run.cerrojo:
+                run.rehechos += 1
         # La espejo la comparten todos los PDF de la subcarpeta: la constancia
         # «entregando» ya lista lo que se va a copiar, para poder apartarlo si
         # la copia se corta.
@@ -200,13 +205,14 @@ class EntregaDeActas:
                 # El espejo se reemplaza al copiar: se reintenta al mismo nombre.
                 entrega.pendientes.append((desde, hasta, True))
                 continue
-            run.record(
-                Delivery(
-                    file_name=hasta.name,
-                    source_document=str(self._relative(run, origin)),
-                    destination=str(hasta.parent),
+            with run.cerrojo:
+                run.record(
+                    Delivery(
+                        file_name=hasta.name,
+                        source_document=str(self._relative(run, origin)),
+                        destination=str(hasta.parent),
+                    )
                 )
-            )
         return entrega
 
     @classmethod

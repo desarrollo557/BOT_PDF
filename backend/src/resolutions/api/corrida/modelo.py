@@ -528,8 +528,10 @@ class FolderRun:
     #:    deja sin entregar a las demás;
     #: 4. éste, breve y sin nada dentro.
     #:
-    #: Las demás habilidades -- actas, diplomas, Kingspan, que comparten
-    #: carpetas espejo y planillas -- siguen entregando de una en una con él.
+    #: Las demás habilidades -- actas, diplomas, Kingspan, historias --, igual
+    #: desde el 2026-12-09 (H6, ``entrega_por_espejo``): lo que escriben, con
+    #: el cerrojo de su carpeta espejo (``Entrega.base``), y éste sólo para la
+    #: memoria. Con el ajuste apagado, de una en una con él, como antes.
     cerrojo: threading.RLock = field(default_factory=threading.RLock, repr=False)
     #: Lo que el recorrido ya metió en la cola o dejó para la segunda pasada y
     #: todavía no se tomó. Al volver a recorrer tras una caída del origen se

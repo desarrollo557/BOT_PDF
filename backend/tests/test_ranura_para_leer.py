@@ -1,4 +1,4 @@
-"""La ranura sólo para leer (H1) y la toma con lo ya listado (H2), 2026-12-09.
+"""La ranura sólo para leer (H1), la toma con lo ya listado (H2) y la entrega por espejo (H6), 2026-12-09.
 
 Concurrencia real, con hilos y entregas lentas falsas (``disco._copiar_directo``
 y ``disco._copiar`` con esperas cortas). Lo que fija cada clase:
@@ -12,6 +12,9 @@ y ``disco._copiar`` con esperas cortas). Lo que fija cada clase:
 - ``TestLaTomaConLoListado`` (H2): en la entrega plana, la vigencia no lee la
   constancia de las actas ni la de antes si el listado de la raíz asegura que
   su carpeta no está; con el ajuste apagado, las tres.
+- ``TestLaEntregaPorEspejo`` (H6): dos PDF de actas del mismo espejo entregan
+  en fila y nunca se pisan el nombre; dos de espejos distintos, a la vez; con
+  el ajuste apagado, de una en una, como antes.
 """
 
 from __future__ import annotations
@@ -333,3 +336,167 @@ class TestLaTomaConLoListado:
         assert constancia is not None and constancia.origen == "1000001/UPD1.pdf"
         assert vigencia is not Vigencia.SIN_CONSTANCIA
 
+
+class TestLaEntregaPorEspejo:
+    @staticmethod
+    def _corrida(tmp_path, **extra):
+        motor = FolderRunner(JobRegistry(), _ajustes(tmp_path, **extra), run_job=None)
+        (tmp_path / "UPD").mkdir()
+        (tmp_path / "destino").mkdir()
+        run = FolderRun(id="r1", source=tmp_path / "UPD", destination=tmp_path / "destino", task="both")
+        return motor, run
+
+    @staticmethod
+    def _suelta(sub: Path, archivo: str, nombre: str, contenido: bytes, id_: str):
+        from resolutions.api.jobs import Job
+        from resolutions.application.acta_consejo import SE_ENTREGA_COMO, YA_ERA_UN_ACTA
+
+        sub.mkdir(parents=True, exist_ok=True)
+        (sub / archivo).write_bytes(contenido)
+        job = Job(id=id_, filename=f"{sub.name}/{archivo}", source=sub / archivo, owns_source=False)
+        job.report = {
+            "inventario_actas": [
+                {"archivo": archivo, "acta": "ACTA ORDINARIA No. 022", "fecha": "17-12-2012",
+                 "folio_inicial": 1, "folio_final": 4, "folios": 4, "resumen": "N/A",
+                 "observaciones": "", "pagina_inicial": 1, "pagina_final": 4, "numero": "022",
+                 "resultado": f"{YA_ERA_UN_ACTA}; {SE_ENTREGA_COMO} {nombre}"},
+            ],
+            "nombre_del_pdf": nombre,
+        }
+        return job
+
+    @staticmethod
+    def _copia_lenta(monkeypatch, reloj: _Reloj, segundos: float) -> None:
+        copiar = disco._copiar
+
+        def lenta(desde, hasta, *args, **opciones):
+            reloj.tramo("copiar", Path(hasta).parent.name, segundos)
+            return copiar(desde, hasta, *args, **opciones)
+
+        monkeypatch.setattr(disco, "_copiar", lenta)
+
+    @staticmethod
+    def _a_la_vez(motor, run, trabajos) -> list:
+        """Entrega cada PDF en su hilo, todos a la vez; devuelve sus entregas o sus errores."""
+        salida: list = [None] * len(trabajos)
+        salida_de_la_barrera = threading.Barrier(len(trabajos))
+
+        def entregar(indice, job, origen):
+            salida_de_la_barrera.wait(5)
+            try:
+                salida[indice] = motor._deliver(run, job, origen)
+            except Exception as error:  # noqa: BLE001 - la prueba lo mira
+                salida[indice] = error
+
+        hilos = [
+            threading.Thread(target=entregar, args=(i, job, origen)) for i, (job, origen) in enumerate(trabajos)
+        ]
+        for hilo in hilos:
+            hilo.start()
+        for hilo in hilos:
+            hilo.join(20)
+        return salida
+
+    NOMBRE = "01_ACTA DE CONSEJO DE FACULTAD - ORDINARIA - 022 - 17-12-2012.pdf"
+
+    @pytest.mark.parametrize("por_espejo", [True, False])
+    def test_dos_sueltas_del_mismo_espejo_no_se_pisan_el_nombre(self, tmp_path, monkeypatch, por_espejo):
+        pytest.importorskip("openpyxl")
+        motor, run = self._corrida(tmp_path, entrega_por_espejo=por_espejo)
+        reloj = _Reloj()
+        self._copia_lenta(monkeypatch, reloj, 0.3)
+        sub = run.source / "UPD2"
+        trabajos = [
+            (self._suelta(sub, "1N22.pdf", self.NOMBRE, b"%PDF primera", "j1"), sub / "1N22.pdf"),
+            (self._suelta(sub, "2N22 copia.pdf", self.NOMBRE, b"%PDF segunda", "j2"), sub / "2N22 copia.pdf"),
+        ]
+
+        entregas = self._a_la_vez(motor, run, trabajos)
+
+        assert all(not isinstance(e, Exception) and not e.fallos for e in entregas), entregas
+        espejo = run.destination / "UPD" / "UPD2"
+        contenidos = sorted(p.read_bytes() for p in espejo.glob("*.pdf"))
+        # Las dos llegan: una con el nombre de su fila y la otra con el suyo.
+        assert contenidos == [b"%PDF primera", b"%PDF segunda"]
+        assert (espejo / self.NOMBRE).exists()
+        assert len(list(espejo.glob("*.pdf"))) == 2
+        # Las del mismo espejo, en fila.
+        assert reloj.maximo["copiar"] == 1
+        assert len(run.deliveries) == 2
+
+    def test_dos_de_espejos_distintos_entregan_a_la_vez(self, tmp_path, monkeypatch):
+        motor, run = self._corrida(tmp_path)
+        reloj = _Reloj()
+        self._copia_lenta(monkeypatch, reloj, 0.4)
+        trabajos = [
+            (self._suelta(run.source / f"UPD{n}", f"{n}N22.pdf", self.NOMBRE, f"%PDF {n}".encode(), f"j{n}"),
+             run.source / f"UPD{n}" / f"{n}N22.pdf")
+            for n in (1, 2, 3)
+        ]
+
+        entregas = self._a_la_vez(motor, run, trabajos)
+
+        assert all(not isinstance(e, Exception) and not e.fallos for e in entregas), entregas
+        for n in (1, 2, 3):
+            assert (run.destination / "UPD" / f"UPD{n}" / self.NOMBRE).read_bytes() == f"%PDF {n}".encode()
+        assert reloj.maximo["copiar"] >= 2
+        assert run.delivered == 3
+
+    def test_apagado_entregan_de_una_en_una_como_antes(self, tmp_path, monkeypatch):
+        motor, run = self._corrida(tmp_path, entrega_por_espejo=False)
+        reloj = _Reloj()
+        self._copia_lenta(monkeypatch, reloj, 0.2)
+        trabajos = [
+            (self._suelta(run.source / f"UPD{n}", f"{n}N22.pdf", self.NOMBRE, f"%PDF {n}".encode(), f"j{n}"),
+             run.source / f"UPD{n}" / f"{n}N22.pdf")
+            for n in (1, 2, 3)
+        ]
+
+        entregas = self._a_la_vez(motor, run, trabajos)
+
+        assert all(not isinstance(e, Exception) and not e.fallos for e in entregas), entregas
+        assert reloj.maximo["copiar"] == 1
+        assert run.delivered == 3
+
+    @pytest.mark.parametrize(("valor", "encendido"), [(None, True), ("no", False), ("false", False)])
+    def test_el_ajuste_se_apaga_desde_el_entorno(self, monkeypatch, valor, encendido):
+        if valor is None:
+            monkeypatch.delenv("RESOLUTIONS_ENTREGA_POR_ESPEJO", raising=False)
+        else:
+            monkeypatch.setenv("RESOLUTIONS_ENTREGA_POR_ESPEJO", valor)
+        assert Settings.from_env().entrega_por_espejo is encendido
+
+    def test_la_constancia_completa_va_con_el_cerrojo_de_su_espejo(self, tmp_path, monkeypatch):
+        """Y no con el de la corrida: mientras se cierra la de un espejo, la memoria sigue libre."""
+        from resolutions.api import constancia as constancias
+
+        motor, run = self._corrida(tmp_path)
+        sub = run.source / "UPD1"
+        job = self._suelta(sub, "1N22.pdf", self.NOMBRE, b"%PDF 1", "j1")
+        origen = sub / "1N22.pdf"
+        entrega = motor._deliver(run, job, origen)
+        assert not entrega.fallos
+        libre: list[bool] = []
+        escribir = constancias.escribir
+
+        def mirando(ruta, constancia, **opciones):
+            # Desde otro hilo: el de la corrida, libre; el del espejo, tomado.
+            from resolutions.api.correccion_del_re import cerrojo_de_la_carpeta
+
+            def probar():
+                libre.append(run.cerrojo.acquire(timeout=1))
+                if libre[-1]:
+                    run.cerrojo.release()
+                espejo = cerrojo_de_la_carpeta(entrega.base)
+                libre.append(espejo.acquire(timeout=0.1))
+                if libre[-1]:
+                    espejo.release()
+
+            hilo = threading.Thread(target=probar)
+            hilo.start()
+            hilo.join(5)
+            return escribir(ruta, constancia, **opciones)
+
+        monkeypatch.setattr(constancias, "escribir", mirando)
+        assert motor._dejar_constancia(run, job, origen, (0, 0), entrega) is True
+        assert libre == [True, False]

@@ -7,6 +7,7 @@ etapas): ``FolderRunner`` la hereda, y quien la usaba desde ``folders`` sigue ig
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from dataclasses import asdict
 from pathlib import Path
@@ -244,7 +245,8 @@ class ConstanciaDeLaCorrida:
         La entrega plana por el camino rápido ya la dejó en su turno
         (``Entrega.cerrada``). Si no, aquí: en la entrega plana, con el turno de
         entregas, el de la carpeta y su cerrojo -- nunca el de la corrida con el
-        destino de por medio --; en las demás habilidades, como siempre.
+        destino de por medio --; en las demás habilidades, con el cerrojo de
+        su carpeta espejo (H6), o con el de la corrida si está apagado.
         """
         if entrega.cerrada is not None:
             cerrada = entrega.cerrada
@@ -270,10 +272,16 @@ class ConstanciaDeLaCorrida:
                     # un solo índice.
                     self._ordenar_la_caja(run, entrega.base)
             else:
-                with self._turno_de(run, entrega.base):
+                from ..correccion_del_re import cerrojo_de_la_carpeta
+
+                with contextlib.ExitStack() as cerrojos:
+                    cerrojos.enter_context(self._turno_de(run, entrega.base))
+                    if self._entrega_por_espejo(run):
+                        cerrojos.enter_context(cerrojo_de_la_carpeta(entrega.base))
+                        cerrojos.enter_context(self._entregas)
                     self._confirmar(run, origin)
                     try:
-                        with run.cerrojo:
+                        with contextlib.nullcontext() if self._entrega_por_espejo(run) else run.cerrojo:
                             constancias.escribir(entrega.constancia, constancia)
                     except OSError as error:
                         cerrada = False

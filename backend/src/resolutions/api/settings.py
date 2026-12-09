@@ -134,6 +134,13 @@ class Settings:
     #: encontrar nada. Apagado (``RESOLUTIONS_TOMA_CON_LO_LISTADO=no``), las
     #: tres, como antes.
     toma_con_lo_listado: bool = True
+    #: La entrega de las demás habilidades -- actas, diplomas, Kingspan,
+    #: historias --, cada una con el cerrojo de su carpeta espejo para lo que
+    #: escribe y el de la corrida sólo para la memoria (H6, 2026-12-09): dos
+    #: PDF de espejos distintos entregan a la vez; dos del mismo, en fila.
+    #: Apagado (``RESOLUTIONS_ENTREGA_POR_ESPEJO=no``), de una en una con el de
+    #: la corrida, como antes.
+    entrega_por_espejo: bool = True
 
     #: Cuántas llamadas a la IA de pago a la vez, sumando todos los documentos.
     #: Con varios documentos en paralelo cada uno pide las suyas, y el
@@ -349,6 +356,7 @@ class Settings:
             ranura_solo_para_leer=_encendido("RESOLUTIONS_RANURA_SOLO_PARA_LEER"),
             adelanto_de_la_toma=_int("RESOLUTIONS_ADELANTO_DE_LA_TOMA", 3),
             toma_con_lo_listado=_encendido("RESOLUTIONS_TOMA_CON_LO_LISTADO"),
+            entrega_por_espejo=_encendido("RESOLUTIONS_ENTREGA_POR_ESPEJO"),
             ia_a_la_vez=_int("RESOLUTIONS_IA_A_LA_VEZ", 24),
             certeza=os.environ.get("RESOLUTIONS_CERTEZA", "sombra"),
             queue_limit=_int("RESOLUTIONS_QUEUE_LIMIT", 10_000),

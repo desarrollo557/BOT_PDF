@@ -139,6 +139,13 @@ class EntregaDeLaCorrida:
                 cerrojos.enter_context(self._turno_de(run, entrega.base))
                 cerrojos.enter_context(cerrojo_de_la_carpeta(entrega.base))
                 cerrojos.enter_context(self._entregas)
+            elif self._entrega_por_espejo(run):
+                from ..correccion_del_re import cerrojo_de_la_carpeta
+
+                # El mismo orden que la plana, con la carpeta espejo (H6).
+                cerrojos.enter_context(self._turno_de(run, entrega.base))
+                cerrojos.enter_context(cerrojo_de_la_carpeta(entrega.base))
+                cerrojos.enter_context(self._entregas)
             else:
                 cerrojos.enter_context(self._turno_de(run, entrega.base))
                 cerrojos.enter_context(run.cerrojo)
@@ -197,10 +204,23 @@ class EntregaDeLaCorrida:
             # el orden de ``FolderRun.cerrojo``: sin coordinación el turno no es
             # nada, y una entrega por aquí y otra por el camino rápido al mismo
             # NIC se cruzaban.
-            del_nic = cerrojo_de_la_carpeta(carpeta) if self._plana(run) else contextlib.nullcontext()
+            del_nic: contextlib.AbstractContextManager = contextlib.nullcontext()
+            memoria: contextlib.AbstractContextManager = run.cerrojo
+            if self._plana(run):
+                del_nic = cerrojo_de_la_carpeta(carpeta)
+            elif self._entrega_por_espejo(run):
+                # H6 (2026-12-09): el cerrojo de su carpeta espejo y el turno de
+                # entregas para lo que escribe; el de la corrida, breve y dentro
+                # de ``_entregar``, sólo para la memoria. Dos PDF del mismo
+                # espejo -- que eligen nombre y apartan en la misma carpeta -- van
+                # en fila; los de espejos distintos, a la vez.
+                del_nic = contextlib.ExitStack()
+                del_nic.enter_context(cerrojo_de_la_carpeta(self._base_de_la_entrega(run, job, origin, carpeta)))
+                del_nic.enter_context(self._entregas)
+                memoria = contextlib.nullcontext()
             with self._turno_de(run, carpeta), del_nic:
                 self._confirmar(run, origin)
-                with run.cerrojo:
+                with memoria:
                     entrega = self._entregar(run, job, origin, huella)
                 # La lectura de vuelta, con el turno de su carpeta y fuera del
                 # cerrojo de la corrida: nadie mueve lo copiado mientras se lee.
@@ -210,6 +230,19 @@ class EntregaDeLaCorrida:
         # cerrada (``_sumar_lo_cerrado``): antes, se escribían aunque la
         # entrega fallara (F6).
         return entrega
+
+    def _entrega_por_espejo(self, run: FolderRun) -> bool:
+        """Si la entrega no plana va con el cerrojo de su carpeta espejo y no con el de la corrida (H6)."""
+        return not self._plana(run) and bool(getattr(self._settings, "entrega_por_espejo", False))
+
+    def _base_de_la_entrega(self, run: FolderRun, job: Job, origin: Path, carpeta: Path) -> Path:
+        """La carpeta del destino en la que escribe la entrega no plana de un PDF (``Entrega.base``).
+
+        La espejo, si trae actas -- la comparten los PDF de su subcarpeta --; si
+        no, la suya. Es la clave de su cerrojo (H6): la misma en ``_deliver``,
+        ``_copiar_lo_pendiente`` y ``_dejar_constancia``.
+        """
+        return self._espejo(run, origin) if (job.report or {}).get("inventario_actas") else carpeta
 
     def _entrega_en_el_nic(self, run: FolderRun, job: Job) -> bool:
         """Si el PDF se entrega en la carpeta de su NIC por el camino rápido (``_entregar_en_el_nic``).
@@ -572,7 +605,15 @@ class EntregaDeLaCorrida:
     def _entregar(
         self, run: FolderRun, job: Job, origin: Path, huella: tuple[int, int] = (0, 0)
     ) -> Entrega:
-        self._retirar_lo_que_sumo(run, origin)
+        """Lo de ``_deliver`` fuera del camino del NIC: con el cerrojo de la corrida o el de su espejo.
+
+        Con el de la corrida tomado entero (la entrega plana, o H6 apagado) o
+        con el de su carpeta espejo (H6): por eso la memoria va siempre con
+        ``run.cerrojo``, breve -- reentrante: no cuesta nada si ya se tiene --,
+        y nunca con E/S dentro.
+        """
+        with run.cerrojo:
+            self._retirar_lo_que_sumo(run, origin)
         filas = (job.report or {}).get("inventario_actas") or []
         if filas:
             # El nombre del acta suelta, antes de anotar sus filas: si ya es el
@@ -585,14 +626,15 @@ class EntregaDeLaCorrida:
             suyas = [{**fila, "carpeta": carpeta} for fila in filas]
             for fila in suyas:
                 self._con_los_folios_del_cliente(run, fila, origin)
-            # A la corrida cuando su constancia quede cerrada (F6), no antes.
-            self._apartar_hasta_cerrar(run, origin, suyas, carpeta)
             # Las actas son sus unidades: un libro cuenta tantas como trae. Las
             # historias académicas ya las contó su informe («groups»): sumarlas
             # aquí otra vez daba el doble de estudiantes en la pantalla.
             unidades = 0 if (job.report or {}).get("groups") else len(filas)
-            run.resolutions += unidades
-            run.aportes[str(origin)] = (suyas, self._record(run, job, origin), unidades)
+            with run.cerrojo:
+                # A la corrida cuando su constancia quede cerrada (F6), no antes.
+                self._apartar_hasta_cerrar(run, origin, suyas, carpeta)
+                run.resolutions += unidades
+                run.aportes[str(origin)] = (suyas, self._record(run, job, origin), unidades)
             entrega = self._entregar_actas(run, job, origin, huella)
             # El de su subcarpeta, cuando su constancia quede cerrada
             # (``_sumar_lo_cerrado``); el general, cada tanto (ver
@@ -627,7 +669,8 @@ class EntregaDeLaCorrida:
             )
             return entrega
 
-        rehacer = run.a_rehacer.pop(str(origin), None)
+        with run.cerrojo:
+            rehacer = run.a_rehacer.pop(str(origin), None)
         if rehacer is not None:
             anterior = None
             if prefijo:
@@ -638,7 +681,8 @@ class EntregaDeLaCorrida:
                 # (la revisión, 2026-11-10). Bajo `run.cerrojo`, como el orden.
                 anterior = constancias.leer(ruta_de_la_constancia) or rehacer[1]
             self._apartar_lo_anterior(run, carpeta, anterior, rehacer[0], prefijo=prefijo)
-            run.rehechos += 1
+            with run.cerrojo:
+                run.rehechos += 1
         if prefijo:
             self._apartar_la_entrega_de_antes(run, origin, carpeta)
             # Lo que dejó a medias una entrega cortada de este mismo UPD: va con
@@ -652,7 +696,8 @@ class EntregaDeLaCorrida:
             entrega,
         )
 
-        run.aportes[str(origin)] = ([], self._record(run, job, origin), 0)
+        with run.cerrojo:
+            run.aportes[str(origin)] = ([], self._record(run, job, origin), 0)
         indice = (job.report or {}).get("indice_electronico")
         if indice and prefijo:
             # La carpeta de un NIC lleva un solo Índice Electrónico para todos
@@ -680,7 +725,8 @@ class EntregaDeLaCorrida:
                         carpeta, self._nombre_del_indice(run, origin, hoja.name)
                     )
                     disco._copiar(hoja, destino_del_indice)
-                    run.anotar_indice(self._clave_del_indice(run, origin, carpeta), destino_del_indice)
+                    with run.cerrojo:
+                        run.anotar_indice(self._clave_del_indice(run, origin, carpeta), destino_del_indice)
                     if entrega.archivos is not None:
                         entrega.archivos.append(destino_del_indice)
             except OSError as error:
@@ -752,13 +798,14 @@ class EntregaDeLaCorrida:
                 continue
             if target.name != source_file.name:
                 renombres[source_file.name] = target.name
-            run.record(
-                Delivery(
-                    file_name=target.name,
-                    source_document=str(self._relative(run, origin)),
-                    destination=str(carpeta),
+            with run.cerrojo:
+                run.record(
+                    Delivery(
+                        file_name=target.name,
+                        source_document=str(self._relative(run, origin)),
+                        destination=str(carpeta),
+                    )
                 )
-            )
 
         fallo = self._entregar_fuid(run, job, origin, carpeta, renombres)
         if fallo:
@@ -848,7 +895,8 @@ class EntregaDeLaCorrida:
         if habilidad_del_proceso(job) != "Libro de diplomas":
             return None
         # Para el FUID general: ésta es una carpeta con un libro de diplomas.
-        run.carpetas_con_fuid[self._relativa_al_destino(run, carpeta)] = carpeta
+        with run.cerrojo:
+            run.carpetas_con_fuid[self._relativa_al_destino(run, carpeta)] = carpeta
         if not informe.get("fuid"):
             return None
         try:
