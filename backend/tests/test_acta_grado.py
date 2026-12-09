@@ -1534,3 +1534,27 @@ class TestNuncaUnaPersonaSola:
             "EXAMEN SUPLETORIO"
         )
         assert lo_que_es_el_papel("ACTA DE EXAMEN DE GRADO", examen=True) == "EXAMEN DE GRADO"
+
+
+class TestUnaPersonaTieneCincoPalabras:
+    """PDF ya entregados (2026-12-09): ninguna «persona» de seis palabras o más era una."""
+
+    def test_cinco_palabras_propias_son_una_persona(self) -> None:
+        from resolutions.domain.acta_grado import es_nombre_de_persona
+
+        assert es_nombre_de_persona("ANA MARIA DEL CARMEN LARA PINO")
+
+    def test_el_nombre_repetido_no_es_una_persona(self) -> None:
+        from resolutions.domain.acta_grado import es_nombre_de_persona
+
+        assert not es_nombre_de_persona("TOMAS LARA PINO TOMAS LARA PINO")
+
+    def test_el_alumno_pegado_a_su_padre_no_es_una_persona(self) -> None:
+        from resolutions.domain.acta_grado import es_nombre_de_persona
+
+        assert not es_nombre_de_persona("TOMAS LARA PINO RAFAEL LARA CONTADOR")
+
+    def test_un_asunto_largo_no_es_nadie(self) -> None:
+        from resolutions.domain.acta_grado import es_nombre_de_persona
+
+        assert not es_nombre_de_persona("NOMBRAR COORDINADORES " * 5)

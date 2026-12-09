@@ -43,6 +43,7 @@ from .historia_academica import (
     SIN_VERIFICAR,
     TARJETA,
 )
+from .nombres import DE_LA_IMAGEN, mas_de_una_persona, una_vez
 
 ERROR = "error"
 DUDA = "duda"
@@ -82,7 +83,7 @@ _DE_LA_PLANTILLA = frozenset({
     "HISTORIA", "ACADEMICA", "ESTUDIANTE", "NOMBRE", "NOMBRES", "APELLIDOS", "CEDULA", "CODIGO",
     "FACULTAD", "UNIVERSIDAD", "ENFERMERIA", "MEDICINA", "TARJETA", "LIBRETA", "MILITAR", "FECHA",
     "NACIMIENTO", "DIRECCION", "TELEFONO", "SEXO", "OBSERVACIONES", "REVISAR", "PAGINAS",
-})
+}) | DE_LA_IMAGEN
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,6 +217,9 @@ def revisar_una_historia(datos: DatosDeUnaHistoria, *, este_anio: int) -> list[H
         hallazgos.append(
             Hallazgo(NOMBRE, ERROR, f"el nombre «{nombre}» trae texto de la ficha ({', '.join(ajenas)})")
         )
+    elif una_vez(nombre) != nombre or mas_de_una_persona(nombre):
+        # El nombre repetido o la persona con su padre y el oficio (2026-12-09).
+        hallazgos.append(Hallazgo(NOMBRE, ERROR, f"el nombre «{nombre}» trae más de una persona o repetida"))
     elif len(palabras) < 2:
         hallazgos.append(Hallazgo(NOMBRE, DUDA, f"el nombre «{nombre}» tiene una sola palabra"))
     elif raras := [p for p in palabras if palabra_dudosa(p)]:
@@ -573,6 +577,9 @@ def revisar_una_nomina(datos: DatosDeUnaHistoria, *, este_anio: int) -> list[Hal
         hallazgos.append(Hallazgo(NOMBRE, ERROR, "no se leyó el nombre de la persona"))
     elif re.search(r"\d", nombre):
         hallazgos.append(Hallazgo(NOMBRE, ERROR, f"el nombre «{nombre}» trae cifras"))
+    elif una_vez(nombre) != nombre or mas_de_una_persona(nombre):
+        # El nombre repetido o la persona con su padre y el oficio (2026-12-09).
+        hallazgos.append(Hallazgo(NOMBRE, ERROR, f"el nombre «{nombre}» trae más de una persona o repetida"))
     elif len(palabras) < 2:
         hallazgos.append(Hallazgo(NOMBRE, DUDA, f"el nombre «{nombre}» tiene una sola palabra"))
     elif raras := [p for p in palabras if len(p) > 1 and palabra_dudosa(p)]:

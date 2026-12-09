@@ -83,6 +83,45 @@ _NO_ES_NOMBRE = {
 }
 #: Las palabras que unen un nombre y nunca se votan solas.
 CONECTORES = {"DE", "DEL", "LA", "LAS", "LOS", "Y", "SAN", "SANTA", "VDA", "VIUDA"}
+
+#: Lo que deja en el texto la imagen del Markdown del proveedor de OCR,
+#: «![img-0.jpeg](img-0.jpeg)»: sin los signos, «IMG JPEG IMG JPEG», que se
+#: entregó como nombre de 3 historias de Medicina (2026-12-09). Nunca es de un nombre.
+DE_LA_IMAGEN = frozenset({"IMG", "JPEG", "JPG", "PNG"})
+
+#: Cuántas palabras propias lleva como mucho una persona, sin contar «DE», «DEL»,
+#: «LA»: «ANA MARIA DEL CARMEN ALVAREZ CASTILLO» son cinco. Medido sobre los PDF
+#: ya entregados de la Universidad (2026-12-09): de las «personas» de seis
+#: palabras o más ninguna era una -- el alumno pegado al renglón de su padre con
+#: el oficio, una frase del acta --, y un asunto de resolución («NOMBRAR
+#: COORDINADORES …») tampoco es nadie.
+PALABRAS_DE_UNA_PERSONA = 5
+
+
+def una_vez(nombre: str) -> str:
+    """El nombre dicho una sola vez: «LARA PINO TOMAS LARA PINO TOMAS» es «LARA PINO TOMAS».
+
+    La ficha que trae el nombre en dos casillas lo deja dos veces seguidas, a
+    veces con las palabras en otro orden («RUBEN LARA PINO LARA PINO RUBEN»):
+    79 PDF de la Universidad se entregaron así (2026-12-09). Queda la primera
+    vez, como la escribe el papel. Cada mitad lleva por lo menos dos palabras:
+    «PORTO PORTO» son dos apellidos, no una persona dos veces.
+    """
+    palabras = nombre.split()
+    mitad = len(palabras) // 2
+    if mitad >= 2 and len(palabras) % 2 == 0 and sorted(palabras[:mitad]) == sorted(palabras[mitad:]):
+        return " ".join(palabras[:mitad])
+    return nombre
+
+
+def mas_de_una_persona(nombre: str) -> bool:
+    """Si lo que va en el lugar de una persona trae más palabras de las que tiene una, ya dicho una vez.
+
+    «LARA PINO TOMAS RAFAEL LARA CONTADOR»: el alumno, su padre y el oficio del
+    padre. No se adivina dónde acaba el alumno: se lee otra vez o va a Revisión.
+    """
+    propias = [p for p in re.findall(r"[A-ZÑ]+", una_vez(nombre).upper()) if p not in CONECTORES]
+    return len(propias) > PALABRAS_DE_UNA_PERSONA
 #: Los números en letras de la fecha: «noventa y siete» no es un apellido.
 _NUMEROS_EN_LETRAS = {
     "UNO", "DOS", "TRES", "CUATRO", "CINCO", "SEIS", "SIETE", "OCHO", "NUEVE", "DIEZ",

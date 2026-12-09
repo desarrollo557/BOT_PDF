@@ -40,6 +40,7 @@ from functools import lru_cache
 
 from .doble_lectura import Franja
 from .historia_academica import Expediente, Ficha, plano
+from .nombres import DE_LA_IMAGEN, mas_de_una_persona, una_vez
 from .rotulo_de_cedula import tiene_rotulo
 from .text_distance import damerau_levenshtein
 
@@ -162,7 +163,7 @@ _ROTULO_DEL_NOMBRE = re.compile(r"\bNOMBRE\b(?:\W+DEL\W+ALUMNO)?(?!\W+DE(?:L\W+P
 #: tras el rótulo son del apellido, «DEL PORTILLO RONCALLO LUIS ADOLFO».
 _NO_SON_NOMBRE = frozenset({
     "NOMBRE", "ALUMNO", "MATRICULA", "NO", "N", "CODIGO", "COD", "REGISTRO", "PROFESION",
-})
+}) | DE_LA_IMAGEN
 _CONECTORES = frozenset({"DE", "DEL", "LA", "LAS", "LOS", "Y", "SAN", "SANTA"})
 #: Las asignaturas que van justo encima del pie y se pegan al nombre en el
 #: mismo renglón: el nombre acaba antes de ellas.
@@ -213,7 +214,12 @@ def nombre_del_renglon(texto: str) -> str | None:
             if re.search(r"NOMBRE\W+DE(?:L\W+PADRE|\W+LA\W+MADRE)|PROFESION", candidato):
                 break
             if nombre := _solo_el_nombre(candidato):
-                return None if _otro_nombre_completo(renglones, nombre) else nombre
+                # Una persona, una vez: el nombre repetido se dice una vez; el
+                # alumno con su padre y el oficio no se parte a ojo (2026-12-09).
+                nombre = una_vez(nombre)
+                if mas_de_una_persona(nombre) or _otro_nombre_completo(renglones, nombre):
+                    return None
+                return nombre
         return None
     return None
 

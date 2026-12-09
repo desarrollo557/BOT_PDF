@@ -462,15 +462,21 @@ def _asunto_al_reglamento(fila: Mapping[str, object], convertida: FuidRow) -> Fu
     from ..domain.acta_grado import lo_que_es_el_papel
     from ..domain.estandar_de_nombres import (
         CONECTOR_AL_FINAL,
+        MAS_DE_UNA_PERSONA,
         PERSONA_SOLA,
         faltas_de_la_forma,
     )
     from ..domain.nombre_con_identificador import raiz_del_nombre, sin_conector_al_final
+    from ..domain.nombres import una_vez
 
     asunto = convertida.asunto
     if str(fila.get("tipo") or "") in _SIN_EL_REGLAMENTO or asunto.strip() in ("", NO_LEIDO):
         return convertida
     reglas = {falta.regla for falta in faltas_de_la_forma(asunto)}
+    if MAS_DE_UNA_PERSONA in reglas:
+        cabeza, *resto = asunto.split(" - ")
+        asunto = " - ".join([una_vez(cabeza), *resto])
+        reglas = {falta.regla for falta in faltas_de_la_forma(asunto)}
     if CONECTOR_AL_FINAL in reglas:
         asunto = sin_conector_al_final(asunto)
     if PERSONA_SOLA in reglas:

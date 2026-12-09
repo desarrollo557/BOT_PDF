@@ -3389,13 +3389,18 @@ def es_nombre_de_persona(nombre: str | None, conocidas: Collection[str] = ()) ->
     formulario -- «FECHA DE …» --, ni un tratamiento delante. «X DE CARTAGENA»
     es «Universidad de Cartagena»: el apellido Cartagena va con otros.
     """
-    from .nombres import CONECTORES, parece_palabra_de_nombre
+    from .nombres import (
+        CONECTORES,
+        DE_LA_IMAGEN,
+        PALABRAS_DE_UNA_PERSONA,
+        parece_palabra_de_nombre,
+    )
 
     palabras = [p for p in re.sub(r"[^A-ZÑ ]", " ", _plano(nombre or "").replace("Ñ", "N")).split() if p]
     if not palabras or palabras[0] in CONECTORES:
         return False
     propias = [p for p in palabras if p not in CONECTORES]
-    if len(propias) < 2:
+    if not 2 <= len(propias) <= PALABRAS_DE_UNA_PERSONA or DE_LA_IMAGEN.intersection(propias):
         return False
     if any(es_palabra_del_papel(p, conocidas) for p in propias) or parece_tratamiento(palabras[0], conocidas):
         return False
@@ -4994,6 +4999,16 @@ def es_un_titulo(texto: str | None) -> bool:
     if _DEL_GRADO.search(plano) is None:
         return False
     return not (_DE_LA_INSTITUCION.search(plano) and not _DEL_GRADO.match(plano))
+
+
+def empieza_por_su_grado(texto: str | None) -> bool:
+    """Si el texto abre con una palabra de grado: «MEDICO CIRUJANO», «DOCTOR EN MEDICINA».
+
+    Un título empieza por su grado; lo que sólo lo lleva detrás -- «LARA PINO
+    TOMAS RAFAEL LARA CONTADOR», el alumno con su padre y el oficio del padre --
+    es el lugar de una persona (2026-12-09).
+    """
+    return bool(texto) and _DEL_GRADO.match(_plano(texto).strip()) is not None
 
 
 #: Las palabras de grado que, pegadas detrás de otras letras, dicen que el

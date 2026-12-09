@@ -39,6 +39,7 @@ from ..domain.acta_grado import lo_que_es_el_papel, tipo_del_libro
 from ..domain.estandar_de_nombres import (
     ALUMNO_NO_CREIBLE,
     CONECTOR_AL_FINAL,
+    MAS_DE_UNA_PERSONA,
     PERSONA_SOLA,
     REPETIDO,
     SE_REESCRIBEN,
@@ -58,6 +59,7 @@ from ..domain.nombre_con_identificador import (
     paginas_del_pdf,
     sin_conector_al_final,
 )
+from ..domain.nombres import una_vez
 
 logger = logging.getLogger(__name__)
 
@@ -148,6 +150,14 @@ def asegurar_la_entrega(
                 conocidas=conocidas,
                 del_papel=del_papel[orden] if orden < len(del_papel) else (),
             )
+            faltas = faltas_del_nombre(
+                nombre, de_grado=de_grado[orden], del_libro=del_libro, conocidas=conocidas, anios=anios, tipo=tipo
+            )
+        cabeza, *resto = nombre.split(" - ")
+        if any(falta.regla == MAS_DE_UNA_PERSONA for falta in faltas) and una_vez(cabeza) != cabeza:
+            # La persona repetida se dice una vez; el alumno con su padre no se
+            # parte a ojo: queda medido y va a Revisión (2026-12-09).
+            nombre = arreglados[orden] = " - ".join([una_vez(cabeza), *resto])
             faltas = faltas_del_nombre(
                 nombre, de_grado=de_grado[orden], del_libro=del_libro, conocidas=conocidas, anios=anios, tipo=tipo
             )

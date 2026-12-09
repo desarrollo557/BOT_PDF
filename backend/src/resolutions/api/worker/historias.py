@@ -74,11 +74,12 @@ def asunto_de_la_historia(
         es_nombre_simple,
         paginas_del_pdf,
     )
+    from ...domain.nombres import una_vez
 
     if ficha is None:
         return con_identificador("SIN FICHA DE ESTUDIANTE", paginas=paginas)
     especialidad = (especialidad or HISTORIA_ACADEMICA).strip()
-    nombre = " ".join((ficha.nombre or "").split())
+    nombre = una_vez(" ".join((ficha.nombre or "").split()))
     if not nombre:
         persona = (paginas_del_pdf(*paginas) if paginas else None) or "NOMBRE POR REVISAR"
         return f"{persona} - {especialidad}"

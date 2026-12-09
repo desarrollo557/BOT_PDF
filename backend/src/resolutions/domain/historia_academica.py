@@ -40,6 +40,7 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 
 from .doble_lectura import Franja
+from .nombres import DE_LA_IMAGEN, mas_de_una_persona, una_vez
 from .rotulo_de_cedula import tiene_rotulo
 
 #: La clase de las filas de esta habilidad en el inventario, y la de las páginas
@@ -447,7 +448,7 @@ _NO_SON_NOMBRE = {
     "NO", "REGISTRO", "PECHA", "OBSERVACIONES", "ESTADO", "CIVIL", "PADRES", "BACHILLER",
     "COLEGIO", "LIBRETA", "MILITAR", "ACUDIENTE", "CERTIFICADO", "MATRICULA", "SEMESTRE",
     "SEMEST", "EXPEDICION", "FECHA", "PROGRAMA", "ACADEMICO", "OFICINA", "ADMISIONES",
-}
+} | DE_LA_IMAGEN
 #: Lo que abre una dirección, que va en el renglón de al lado del nombre: lo
 #: que la sigue -- «AV PEDRO DE HEREDIA ESCALLON» -- es la dirección, no un nombre.
 _DE_DIRECCION = frozenset({
@@ -503,7 +504,10 @@ def _limpio(nombre: str | None, conocidas: Collection[str] = ()) -> str | None:
         return None
     if conocidas and sum(1 for p in plenas if p in conocidas) < 2:
         return None
-    return " ".join(palabras)
+    # Una persona, una vez (2026-12-09): la ficha que repite el nombre lo dice
+    # una vez; la que pega al padre y su oficio no da nombre.
+    nombre = una_vez(" ".join(palabras))
+    return None if mas_de_una_persona(nombre) else nombre
 
 
 def leer_ficha(texto: str, conocidas: Collection[str] = ()) -> Ficha:

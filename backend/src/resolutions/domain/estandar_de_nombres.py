@@ -58,10 +58,12 @@ from dataclasses import dataclass
 from .acta_grado import (
     SIN_DILIGENCIAR,
     TITULOS_QUE_NO_SON_DE_GRADO,
+    empieza_por_su_grado,
     es_nombre_de_persona,
     es_un_titulo,
 )
 from .nombre_con_identificador import es_nombre_simple, raiz_del_nombre
+from .nombres import mas_de_una_persona, una_vez
 
 GENERICO = "generico"
 PROHIBIDO = "prohibido"
@@ -77,6 +79,7 @@ FUERA_DEL_ESTANDAR = "fuera del estandar"
 PERSONA_SOLA = "persona sola"
 CONECTOR_AL_FINAL = "conector al final"
 PAGINAS_DE_RELLENO = "paginas de relleno"
+MAS_DE_UNA_PERSONA = "mas de una persona"
 #: Cuántos años antes o después de los que dice el nombre del libro todavía
 #: caben: el libro de 1913-1928 puede cerrar con un acta de enero de 1929.
 HOLGURA_DE_LOS_ANIOS = 1
@@ -724,19 +727,32 @@ def _faltas_de_forma(partes: Sequence[str], conocidas: Collection[str], *, de_la
     if palabras and palabras[-1] in CONECTORES:
         faltas.append(FaltaAlEstandar(CONECTOR_AL_FINAL, f"el nombre acaba en «{palabras[-1]}»: quedó cortado"))
     cabeza = partes[0]
+    if una_vez(cabeza) != cabeza or (de_la_persona and _en_el_lugar_de_la_persona(partes) and mas_de_una_persona(cabeza)):
+        # Una persona, una vez (2026-12-09): el nombre repetido, en cualquier
+        # ruta; en la Universidad, además, el alumno con su padre y el oficio.
+        faltas.append(FaltaAlEstandar(MAS_DE_UNA_PERSONA, f"«{cabeza}» trae más de una persona o repetida"))
+        return faltas
     if len(partes) == 1 and _es_alumno(cabeza, conocidas):
         faltas.append(FaltaAlEstandar(PERSONA_SOLA, f"«{cabeza}» sola: el nombre no dice qué documento es"))
     elif (
         de_la_persona
         and len(partes) >= 2
-        and not re.search(r"\d", cabeza)
-        and not _CABEZA_DE_DOCUMENTO.match(cabeza)
-        and not es_un_titulo(cabeza)
+        and _en_el_lugar_de_la_persona(partes)
         and any(es_un_titulo(p) for p in partes[1:])
         and not _es_alumno(cabeza, conocidas)
     ):
         faltas.append(FaltaAlEstandar(ALUMNO_NO_CREIBLE, f"«{cabeza}» no es el nombre de una persona"))
     return faltas
+
+
+def _en_el_lugar_de_la_persona(partes: Sequence[str]) -> bool:
+    """Si la cabeza del nombre es el sitio de una persona: ni un número, ni la cabeza de un documento, ni un título."""
+    cabeza = partes[0]
+    return (
+        not re.search(r"\d", cabeza)
+        and not _CABEZA_DE_DOCUMENTO.match(cabeza)
+        and not (es_un_titulo(cabeza) and empieza_por_su_grado(cabeza))
+    )
 
 
 def faltas_de_la_forma(nombre: str, conocidas: Collection[str] = ()) -> list[FaltaAlEstandar]:
@@ -847,6 +863,13 @@ REGLAMENTO: tuple[ReglaDelEstandar, ...] = (
         "universidad",
         "TOMAS LARA PINO - DOCTOR EN MEDICINA Y CIRUGIA",
         "TOMAS LARA PINO",
+    ),
+    ReglaDelEstandar(
+        MAS_DE_UNA_PERSONA,
+        "una persona, una vez: ni el nombre repetido ni el alumno con su padre",
+        "universidad",
+        "LARA PINO TOMAS - MEDICINA",
+        "LARA PINO TOMAS LARA PINO TOMAS - MEDICINA",
     ),
     ReglaDelEstandar(
         ALUMNO_NO_CREIBLE,
