@@ -224,3 +224,247 @@ class TestElCasoDePdfNoCambia:
         assert len(cabecera) == 9
         [vacia] = filas
         assert vacia[0] == "Ninguno" and vacia[2] == SIN_MUESTRA
+
+
+class TestTablaSinMaxRow:
+    """El cambio a contador local no altera el Excel: valores y rellenos idénticos."""
+
+    def test_valores_y_rellenos_todas_las_hojas(self, tmp_path):
+        """Genera un análisis con varias filas y verifica cada celda."""
+        filas = [
+            FilaDelAnalisis("001", "a.pdf", "Procesar", "nuevo", PROCESADO, documentos=2, paginas=10),
+            FilaDelAnalisis("001", "b.pdf", "Revisar", "ya", "Ya estaba entregado", documentos=1, paginas=5),
+            FilaDelAnalisis("002", "c.pdf", "Procesar", "fallo", "Falló", documentos=0, paginas=0),
+            FilaDelAnalisis("002", "d.pdf", "Procesar", "nuevo", "Procesado", documentos=3, paginas=15),
+            FilaDelAnalisis("003", "e.pdf", "Revisar", "pendiente", "Pendiente", documentos=1, paginas=3),
+        ]
+        escribir_analisis(
+            tmp_path,
+            filas,
+            origen="X:/origen",
+            fecha="2026-11-09 10:00",
+            avisos=["Aviso 1", "Aviso 2"],
+        )
+
+        libro = openpyxl.load_workbook(tmp_path / "00.ANALISIS DE LA ENTREGA.xlsx")
+        try:
+            # Resumen: verificar conceptos y cantidades (fila 1 es cabecera "Concepto"/"Cantidad")
+            resumen = libro["Resumen"]
+            assert resumen.cell(1, 1).value == "Concepto"  # cabecera de tabla()
+            assert resumen.cell(2, 1).value == "Origen"
+            assert resumen.cell(2, 2).value == "X:/origen"
+            # Buscar "PDF vistos" en la columna Concepto
+            pdf_vistos_row = None
+            for r in range(1, resumen.max_row + 1):
+                if resumen.cell(r, 1).value == "PDF vistos":
+                    pdf_vistos_row = r
+                    break
+            assert pdf_vistos_row is not None
+            assert resumen.cell(pdf_vistos_row, 2).value == 5
+            # Cabecera en negrita y con relleno (openpyxl devuelve con prefijo 00)
+            assert resumen.cell(1, 1).font.bold is True
+            assert resumen.cell(1, 1).fill.fgColor.rgb.endswith("DDE6F0")
+
+            # Por carpeta: 3 carpetas, colores en columna Estado (col 2)
+            por_carpeta = libro["Por carpeta"]
+            assert por_carpeta.max_row == 4  # cabecera + 3 carpetas
+            for fila in range(2, 5):
+                celda_estado = por_carpeta.cell(fila, 2)
+                # openpyxl puede devolver con prefijo 00 o FF
+                rgb = celda_estado.fill.fgColor.rgb
+                assert rgb.endswith("C6EFCE") or rgb.endswith("F8CBAD") or rgb.endswith("FFF2CC")
+
+            # Por PDF: 5 filas, colores en columna Resultado (col 5)
+            por_pdf = libro["Por PDF"]
+            assert por_pdf.max_row == 6  # cabecera + 5 PDF
+            for fila in range(2, 7):
+                celda_resultado = por_pdf.cell(fila, 5)
+                rgb = celda_resultado.fill.fgColor.rgb
+                assert rgb.endswith("C6EFCE") or rgb.endswith("F8CBAD") or rgb.endswith("FFF2CC") or rgb.endswith("E2EFDA")
+
+            # Incidencias: 2 avisos
+            incidencias = libro["Incidencias"]
+            assert incidencias.max_row == 3  # cabecera + 2 avisos
+
+            # Sin hoja "Muestra auditada" ni "Margen por habilidad" (no se pasó muestra)
+            assert "Muestra auditada" not in libro.sheetnames
+            assert "Margen por habilidad" not in libro.sheetnames
+        finally:
+            libro.close()
+
+    def test_con_muestra_valores_y_rellenos(self, tmp_path):
+        """Con muestra de filas: todas las hojas incluyendo Muestra auditada y Margen por habilidad."""
+        from resolutions.domain.auditoria import (
+            BIEN,
+            ERROR,
+            PdfAuditado,
+            margen_de_error,
+        )
+
+        def _muestra(**extra) -> dict:
+            revisados = 2
+            errores = 1
+            margen = margen_de_error(errores, revisados, aceptable=0.05).as_dict()
+            return {
+                "unidad": "filas",
+                "semilla": 7,
+                "candidatos": 10,
+                "revisados": revisados,
+                "bien": 1,
+                "errores": errores,
+                "dudosos": 0,
+                "no_auditados": 0,
+                "ampliada": False,
+                "margen": margen,
+                "por_habilidad": [
+                    {
+                        "clave": "actas",
+                        "habilidad": "Actas",
+                        "revisados": revisados,
+                        "bien": 1,
+                        "errores": errores,
+                        "dudosos": 0,
+                        "no_auditados": 0,
+                        "margen": margen,
+                    }
+                ],
+                "preguntadas_a_la_ia": 3,
+                "pdfs": [
+                    PdfAuditado("001/fila1", BIEN, paginas=5, habilidad="actas").as_dict(),
+                    PdfAuditado("001/fila2", ERROR, ("error fecha",), paginas=3, habilidad="actas").as_dict(),
+                ],
+                **extra,
+            }
+
+        filas = [
+            FilaDelAnalisis("001", "a.pdf", "Procesar", "nuevo", PROCESADO, documentos=1, paginas=10),
+        ]
+        escribir_analisis(tmp_path, filas, origen="X:/origen", fecha="2026-11-09 10:00", muestra=_muestra())
+
+        libro = openpyxl.load_workbook(tmp_path / "00.ANALISIS DE LA ENTREGA.xlsx")
+        try:
+            # Muestra auditada: 2 filas de datos + cabecera
+            muestra_hoja = libro["Muestra auditada"]
+            assert muestra_hoja.max_row == 3
+            # Cabecera correcta
+            assert [c.value for c in muestra_hoja[1]] == [
+                "Fila", "Habilidad", "Resultado", "Páginas", "Preguntadas a la IA", "Hallazgos"
+            ]
+            # Colores en columna Resultado (col 3) - openpyxl puede devolver 00 o FF de prefijo
+            rgb_bien = muestra_hoja.cell(2, 3).fill.fgColor.rgb
+            rgb_error = muestra_hoja.cell(3, 3).fill.fgColor.rgb
+            assert rgb_bien.endswith("C6EFCE")  # BIEN
+            assert rgb_error.endswith("F8CBAD")  # ERROR
+
+            # Margen por habilidad: 1 fila de datos + cabecera
+            margen_hoja = libro["Margen por habilidad"]
+            assert margen_hoja.max_row == 2
+            assert margen_hoja.cell(1, 1).value == "Habilidad"
+            assert margen_hoja.cell(2, 1).value == "Actas"
+            # Colores en columna Dictamen (col 9)
+            rgb_dictamen = margen_hoja.cell(2, 9).fill.fgColor.rgb
+            assert rgb_dictamen.endswith("C6EFCE") or rgb_dictamen.endswith("F8CBAD") or rgb_dictamen.endswith("FFF2CC")
+        finally:
+            libro.close()
+
+
+class TestGarantiaPorEtapa:
+    """La hoja 'Garantía por etapa' se crea solo si se pasa el dict garantia."""
+
+    def test_con_garantia_crea_tres_hojas(self, tmp_path):
+        garantia = {
+            "descubiertos": 1240,
+            "cerrados": 1234,
+            "en_curso": 3,
+            "fallidos": 2,
+            "retenidos": 1,
+            "ya_entregados": 10,
+            "paginas_del_origen": 25000,
+            "paginas_entregadas": 24800,
+            "paginas_retenidas": 200,
+            "carpetas_sin_leer": 5,
+            "hallazgos": {"toma": 2, "proceso": 5, "escritura": 1, "entrega": 0, "constancia": 0, "original": 0, "fuid": 0},
+            "ultimos_hallazgos": [
+                {"pdf": "001/doc1.pdf", "etapa": "toma", "severidad": "frena", "motivo": "no se pudo leer"},
+                {"pdf": "002/doc2.pdf", "etapa": "proceso", "severidad": "retiene", "motivo": "fecha inválida"},
+            ],
+            "dictamen": "completa",
+            "cuadra": True,
+        }
+        filas = [FilaDelAnalisis("001", "a.pdf", "Procesar", "nuevo", PROCESADO, documentos=1, paginas=10)]
+        escribir_analisis(tmp_path, filas, origen="X:/origen", fecha="2026-11-09 10:00", garantia=garantia)
+
+        libro = openpyxl.load_workbook(tmp_path / "00.ANALISIS DE LA ENTREGA.xlsx")
+        try:
+            hojas = set(libro.sheetnames)
+            assert "Garantía por etapa" in hojas
+            assert "Hallazgos por etapa" in hojas
+            assert "Últimos hallazgos" in hojas
+
+            # Hoja "Garantía por etapa": totales (11 datos + 1 cabecera = 12)
+            g = libro["Garantía por etapa"]
+            assert g.max_row == 12
+            # Verificar algunos valores (saltar cabecera min_row=2)
+            datos = {c[0]: c[1] for c in g.iter_rows(min_row=2, max_row=12, values_only=True)}
+            assert datos["PDF descubiertos"] == 1240
+            assert datos["Cerrados (entregados con constancia)"] == 1234
+            assert datos["Dictamen"] == "completa"
+            assert datos["¿Cuadra?"] == "Sí"
+
+            # Hoja "Hallazgos por etapa" (7 datos + 1 cabecera = 8)
+            h = libro["Hallazgos por etapa"]
+            assert h.max_row == 8
+            hallazgos_datos = {c[0]: c[1] for c in h.iter_rows(min_row=2, values_only=True)}
+            assert hallazgos_datos["toma"] == 2
+            assert hallazgos_datos["proceso"] == 5
+
+            # Hoja "Últimos hallazgos" (2 datos + 1 cabecera = 3)
+            u = libro["Últimos hallazgos"]
+            assert u.max_row == 3
+            assert u.cell(2, 1).value == "001/doc1.pdf"
+            assert u.cell(2, 2).value == "toma"
+            assert u.cell(2, 3).value == "frena"
+            assert u.cell(3, 1).value == "002/doc2.pdf"
+        finally:
+            libro.close()
+
+    def test_sin_garantia_no_crea_hojas(self, tmp_path):
+        filas = [FilaDelAnalisis("001", "a.pdf", "Procesar", "nuevo", PROCESADO, documentos=1, paginas=10)]
+        escribir_analisis(tmp_path, filas, origen="X:/origen", fecha="2026-11-09 10:00", garantia=None)
+
+        libro = openpyxl.load_workbook(tmp_path / "00.ANALISIS DE LA ENTREGA.xlsx")
+        try:
+            hojas = set(libro.sheetnames)
+            assert "Garantía por etapa" not in hojas
+            assert "Hallazgos por etapa" not in hojas
+            assert "Últimos hallazgos" not in hojas
+        finally:
+            libro.close()
+
+    def test_garantia_sin_hallazgos_no_crea_esas_hojas(self, tmp_path):
+        garantia = {
+            "descubiertos": 100,
+            "cerrados": 95,
+            "ya_entregados": 5,
+            "fallidos": 0,
+            "retenidos": 0,
+            "paginas_del_origen": 1000,
+            "paginas_entregadas": 950,
+            "paginas_retenidas": 0,
+            "carpetas_sin_leer": 0,
+            "hallazgos": {},
+            "ultimos_hallazgos": [],
+            "dictamen": "completa",
+            "cuadra": True,
+        }
+        filas = [FilaDelAnalisis("001", "a.pdf", "Procesar", "nuevo", PROCESADO, documentos=1, paginas=10)]
+        escribir_analisis(tmp_path, filas, origen="X:/origen", fecha="2026-11-09 10:00", garantia=garantia)
+
+        libro = openpyxl.load_workbook(tmp_path / "00.ANALISIS DE LA ENTREGA.xlsx")
+        try:
+            hojas = set(libro.sheetnames)
+            assert "Garantía por etapa" in hojas
+            assert "Hallazgos por etapa" not in hojas
+            assert "Últimos hallazgos" not in hojas
+        finally:
+            libro.close()

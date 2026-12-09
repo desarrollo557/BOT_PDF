@@ -961,6 +961,8 @@ export interface FolderRun {
   comparacion?: ComparacionDeLaEntrega | null;
   /** Y la muestra de 100 PDF revisada otra vez, mientras se hace y al terminar. */
   auditoria?: AuditoriaDeCierre | null;
+  /** La garantía que produce el motor de garantía (paralelo a la auditoría). */
+  garantia?: GarantiaDeLaCorrida | null;
   /** Cómo terminó por la auditoría: «Terminado», «Terminado con faltantes»… */
   etapa?: string | null;
   etapa_detalle?: string;
@@ -1241,6 +1243,38 @@ export interface AuditoriaDeCierre {
   ultimo?: PdfAuditado;
   muestra?: MuestraAuditada;
   error?: string;
+}
+
+/** La garantía que produce el motor de garantía: qué pasó por etapa. */
+export interface GarantiaDeLaCorrida {
+  /** PDF que la corrida descubrió en el origen. */
+  descubiertos: number;
+  /** PDF entregados con constancia vigente. */
+  cerrados: number;
+  /** PDF en proceso al terminar la corrida. */
+  en_curso: number;
+  /** PDF que fallaron al procesarse. */
+  fallidos: number;
+  /** PDF que se retuvieron (no se entregaron). */
+  retenidos: number;
+  /** PDF que ya estaban entregados antes de esta corrida. */
+  ya_entregados: number;
+  /** Páginas totales en el origen. */
+  paginas_del_origen: number;
+  /** Páginas totales entregadas. */
+  paginas_entregadas: number;
+  /** Páginas totales retenidas. */
+  paginas_retenidas: number;
+  /** Carpetas del origen que no se pudieron leer. */
+  carpetas_sin_leer: number;
+  /** Hallazgos por etapa: etapa -> cantidad. */
+  hallazgos: Record<string, number>;
+  /** Últimos hallazgos: PDF, etapa, severidad (frena/retiene/anota), motivo. */
+  ultimos_hallazgos: { pdf: string; etapa: string; severidad: 'frena' | 'retiene' | 'anota'; motivo: string }[];
+  /** Dictamen global: 'en curso' | 'completa' | 'con faltantes' | 'con retenidos'. */
+  dictamen: 'en curso' | 'completa' | 'con faltantes' | 'con retenidos';
+  /** Si el motor dice que cuadra. */
+  cuadra: boolean;
 }
 
 /** Un lado de la corrida -- el origen que se lee o el destino en que se escribe --. */

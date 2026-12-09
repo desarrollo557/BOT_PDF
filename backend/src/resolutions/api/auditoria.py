@@ -83,6 +83,35 @@ VERIFICAR_A_LA_VEZ = 8
 DETALLE_MAXIMO = 500
 
 
+def comparar_con_el_motor(garantia: dict | None, comparacion: dict | None) -> list[str]:
+    """Compara la garantía (motor) con la auditoría de cierre (cuadrar).
+
+    Devuelve frases en español cuando no cuadran las dos fuentes:
+    - garantia["descubiertos"] contra comparacion["pdf_origen"]
+    - garantia["cerrados"] contra comparacion["pdf_entregados"] (cuenta si es número o len() si es lista)
+
+    Lista vacía si cuadran o si falta alguna de las dos.
+    """
+    if not garantia or not comparacion:
+        return []
+    frases: list[str] = []
+    # Descubiertos vs pdf_origen
+    g_desc = garantia.get("descubiertos")
+    c_origen = comparacion.get("pdf_origen")
+    if g_desc is not None and c_origen is not None:
+        c_origen_val = c_origen if isinstance(c_origen, int) else len(c_origen)
+        if g_desc != c_origen_val:
+            frases.append(f"Descubiertos: motor dice {g_desc}, cuadrar dice {c_origen_val}")
+    # Cerrados vs pdf_entregados
+    g_cerr = garantia.get("cerrados")
+    c_entr = comparacion.get("pdf_entregados")
+    if g_cerr is not None and c_entr is not None:
+        c_entr_val = c_entr if isinstance(c_entr, int) else len(c_entr)
+        if g_cerr != c_entr_val:
+            frases.append(f"Cerrados: motor dice {g_cerr}, cuadrar dice {c_entr_val}")
+    return frases
+
+
 @dataclass(slots=True)
 class EntregaVista:
     """Un PDF del origen tal como está en el destino."""
@@ -376,6 +405,8 @@ def cuadrar(runner, run, *, detener: Callable[[], bool] = lambda: False, avance=
         }
         for e in sin_entregar
     ]
+    # Total real (sin truncar) para que la auditoría diga el número correcto.
+    pdf_sin_entregar_total = len(pdf_sin_entregar)
 
     # Los registros: una fila del índice por PDF entregado.
     documentos = filas = 0
@@ -431,6 +462,7 @@ def cuadrar(runner, run, *, detener: Callable[[], bool] = lambda: False, avance=
         "sobran": sobran[:DETALLE_MAXIMO],
         "faltan": faltan[:DETALLE_MAXIMO],
         "pdf_sin_entregar": pdf_sin_entregar[:DETALLE_MAXIMO],
+        "pdf_sin_entregar_total": pdf_sin_entregar_total,
         "registros_que_no_cuadran": no_cuadran[:DETALLE_MAXIMO],
         "pdf_con_varios_sellos": len(varios_sellos),
         "varios_sellos": varios_sellos[:DETALLE_MAXIMO],
@@ -869,7 +901,9 @@ def etapa_de(comparacion: dict | None, muestra: dict | None) -> tuple[str, str]:
         if comparacion["sobran"]:
             partes.append(f"{len(comparacion['sobran'])} carpetas de más en el destino")
         if comparacion["pdf_sin_entregar"]:
-            partes.append(f"faltan {len(comparacion['pdf_sin_entregar'])} PDF")
+            # Usar el total real, no la lista truncada a DETALLE_MAXIMO.
+            total_faltantes = comparacion.get("pdf_sin_entregar_total", len(comparacion["pdf_sin_entregar"]))
+            partes.append(f"faltan {total_faltantes} PDF")
         if comparacion["registros_que_no_cuadran"]:
             partes.append(f"{len(comparacion['registros_que_no_cuadran'])} índices que no cuadran")
         if comparacion.get("pdf_con_varios_sellos"):

@@ -128,6 +128,7 @@ def escribir_analisis(
     avisos: list[str] | None = None,
     comparacion: dict | None = None,
     muestra: dict | None = None,
+    garantia: dict | None = None,
 ) -> Path:
     """Escribe el análisis en ``destino`` (entero o nada) y devuelve su ruta.
 
@@ -175,10 +176,13 @@ def escribir_analisis(
             celda.font, celda.fill = negrita, cabecera
         for indice, (_, ancho) in enumerate(columnas, start=1):
             hoja.column_dimensions[hoja.cell(1, indice).column_letter].width = ancho
+        # Contador local de fila: evita el coste cuadrático de hoja.max_row en openpyxl
+        fila_num = 1
         for renglon in renglones:
+            fila_num += 1
             hoja.append(renglon)
             if color_en is not None and (color := colores.get(str(renglon[color_en]))):
-                hoja.cell(hoja.max_row, color_en + 1).fill = PatternFill("solid", fgColor=color)
+                hoja.cell(fila_num, color_en + 1).fill = PatternFill("solid", fgColor=color)
         hoja.freeze_panes = "A2"
         hoja.auto_filter.ref = hoja.dimensions
 
@@ -425,6 +429,43 @@ def escribir_analisis(
                     for h in muestra["por_habilidad"]
                 ],
                 color_en=8,
+            )
+    if garantia:
+        # Hoja "Garantía por etapa": totales, hallazgos por etapa, últimos hallazgos
+        # Bloque de totales
+        totales = [
+            ["PDF descubiertos", garantia.get("descubiertos", 0)],
+            ["Cerrados (entregados con constancia)", garantia.get("cerrados", 0)],
+            ["Ya entregados antes", garantia.get("ya_entregados", 0)],
+            ["Fallidos", garantia.get("fallidos", 0)],
+            ["Retenidos", garantia.get("retenidos", 0)],
+            ["Páginas del origen", garantia.get("paginas_del_origen", 0)],
+            ["Páginas entregadas", garantia.get("paginas_entregadas", 0)],
+            ["Páginas retenidas", garantia.get("paginas_retenidas", 0)],
+            ["Carpetas sin leer", garantia.get("carpetas_sin_leer", 0)],
+            ["Dictamen", garantia.get("dictamen", "")],
+            ["¿Cuadra?", "Sí" if garantia.get("cuadra") else "No"],
+        ]
+        tabla(
+            libro.create_sheet("Garantía por etapa"),
+            [("Concepto", 42), ("Cantidad", 60)],
+            totales,
+        )
+        # Tabla "Hallazgos por etapa"
+        hallazgos = garantia.get("hallazgos", {})
+        if hallazgos:
+            tabla(
+                libro.create_sheet("Hallazgos por etapa"),
+                [("Etapa", 22), ("Cantidad", 12)],
+                [[etapa, cantidad] for etapa, cantidad in hallazgos.items()],
+            )
+        # Tabla "Últimos hallazgos"
+        ultimos = garantia.get("ultimos_hallazgos", [])
+        if ultimos:
+            tabla(
+                libro.create_sheet("Últimos hallazgos"),
+                [("PDF", 40), ("Etapa", 22), ("Severidad", 14), ("Motivo", 80)],
+                [[h.get("pdf", ""), h.get("etapa", ""), h.get("severidad", ""), h.get("motivo", "")] for h in ultimos],
             )
     destino.mkdir(parents=True, exist_ok=True)
     ruta = destino / NOMBRE_DEL_ANALISIS

@@ -23,6 +23,7 @@ escribe, no se mueve y no se borra.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import io
 import logging
 import os
@@ -30,6 +31,7 @@ import re
 import stat as stat_mod
 import sys
 import threading
+import uuid
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor, wait
@@ -163,6 +165,13 @@ _cerrojo = threading.Lock()
 _turnos: dict[str, threading.BoundedSemaphore] = {}
 _descargas: dict[str, threading.BoundedSemaphore] = {}
 _adelantos: dict[str, threading.BoundedSemaphore] = {}
+
+# Contexto para la ruta .part de la descarga actual: _traer_vigilado la genera una
+# vez y la pone aquí; _volcar la lee. Funciona a través de hilos porque el
+# wrapper en _traer_vigilado corre en el mismo contexto que la llamada a vigilado.
+_parcial_actual: contextvars.ContextVar[Path | None] = contextvars.ContextVar(
+    "_parcial_actual", default=None
+)
 
 
 def _turno_del_servidor(servidor: str) -> threading.BoundedSemaphore:
@@ -978,8 +987,31 @@ def _con_su_turno(servidor: str, vigilancia: Vigilancia, hacer: Callable[[], int
         turno.release()
 
 
+#: Límite de ruta en Windows (260 con el cero final = 259 útiles).
+#: Igual que api/folders.py:LARGO_DE_RUTA_EN_WINDOWS (259). Se define aquí para no
+#: importar desde api/ (las flechas apuntan hacia adentro: domain ← app ← adapters ← api).
+LARGO_DE_RUTA_EN_WINDOWS = 259
+
+
 def _parcial_de(destino: Path) -> Path:
-    return destino.with_name(destino.name + ".part")
+    """El «.part» de una copia: «<nombre>.<marca>.part», o «.<marca>.part» si con su nombre no cabe en Windows.
+
+    La marca única (8 hex de UUID4) evita que dos descargas simultáneas del mismo
+    PDF escriban en el mismo .part. Si la ruta resultante pasa de 260 caracteres
+    en Windows, se usa un nombre corto «.<marca>.part» para no romper el límite.
+
+    Si _traer_vigilado ya generó la ruta para esta descarga, la devuelve desde
+    el contexto (contextvar). Así _volcar y _traer_vigilado usan la misma ruta
+    aunque corran en hilos distintos (el contexto se propaga al wrapper).
+    """
+    parcial = _parcial_actual.get()
+    if parcial is not None:
+        return parcial
+    marca = uuid.uuid4().hex[:8]
+    parcial = destino.with_name(f"{destino.name}.{marca}.part")
+    if os.name == "nt" and len(str(parcial)) > LARGO_DE_RUTA_EN_WINDOWS:
+        return destino.with_name(f".{marca}.part")
+    return parcial
 
 
 def _volcar(
@@ -1024,9 +1056,20 @@ def _traer_vigilado(ruta: str, destino: Path, bajar: Callable[[Vigilancia], int]
     """La copia de ``bajar`` -- que devuelve el tamaño del original -- vigilada, comprobada y renombrada."""
     destino.parent.mkdir(parents=True, exist_ok=True)
     parcial = _parcial_de(destino)
+
+    # Wrapper que pone la ruta .part en el contextvar ANTES de llamar a bajar.
+    # vigilado ejecuta bajar en un hilo propio; el contextvar se propaga a ese hilo
+    # porque lo establecemos en el wrapper que corre en ese mismo hilo.
+    def bajar_con_parcial(vigilancia: Vigilancia) -> int:
+        token = _parcial_actual.set(parcial)
+        try:
+            return bajar(vigilancia)
+        finally:
+            _parcial_actual.reset(token)
+
     try:
         try:
-            tamano = vigilado(bajar, que=f"La descarga de {ruta}")
+            tamano = vigilado(bajar_con_parcial, que=f"La descarga de {ruta}")
         except CopiaSinAvance as error:
             raise RedSinAvance(str(error)) from error
         if parcial.stat().st_size != tamano:

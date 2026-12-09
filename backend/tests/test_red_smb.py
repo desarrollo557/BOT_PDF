@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import io
+import os
 import stat
 import sys
 import threading
@@ -858,6 +859,80 @@ class TestLaDescargaEnVivo:
         # Al terminar de bajarlo, ya no está.
         assert de_la_corrida[-1]["bajando"] == []
         assert run.as_dict()["bajando"] == []
+
+
+class TestNombreParcialUnico:
+    """El nombre del archivo .part debe ser único por descarga para que
+    dos descargas simultáneas del mismo PDF no se pisen."""
+
+    def test_dos_llamadas_mismo_destino_dan_rutas_distintas(self, tmp_path):
+        destino = tmp_path / "archivo.pdf"
+        ruta1 = red_smb._parcial_de(destino)
+        ruta2 = red_smb._parcial_de(destino)
+
+        # Ambas terminan en .part en la misma carpeta
+        assert ruta1.parent == destino.parent
+        assert ruta2.parent == destino.parent
+        assert ruta1.suffix == ".part"
+        assert ruta2.suffix == ".part"
+        # Pero son distintas (UUID único)
+        assert ruta1 != ruta2
+        # Y ambas contienen el nombre original + marca de 8 hex + .part
+        assert ruta1.name.startswith(destino.name + ".")
+        assert ruta2.name.startswith(destino.name + ".")
+        # La marca son 8 caracteres hex: nombre.XXXXXXXX.part
+        # Usamos rsplit para separar bien: nombre.XXXXXXXX.part
+        for r in (ruta1, ruta2):
+            # El formato es: {nombre_original}.{8_hex}.part
+            nombre_base = r.name.removesuffix(".part")  # quitar .part final
+            marca = nombre_base.split(".")[-1]  # último trozo antes de .part
+            assert len(marca) == 8
+            assert all(c in "0123456789abcdef" for c in marca)
+
+    def test_dentro_de_una_descarga_la_misma_ruta(self, tmp_path):
+        """Dentro de la misma descarga (mismo contextvar), _parcial_de devuelve la misma ruta."""
+        destino = tmp_path / "archivo.pdf"
+        parcial = red_smb._parcial_de(destino)
+
+        # Simular lo que hace _traer_vigilado: poner en contextvar y llamar de nuevo
+        token = red_smb._parcial_actual.set(parcial)
+        try:
+            otra = red_smb._parcial_de(destino)
+            assert otra == parcial
+        finally:
+            red_smb._parcial_actual.reset(token)
+
+    def test_ruta_larga_en_windows_usa_nombre_corto(self, tmp_path, monkeypatch):
+        """Si la ruta supera 260 caracteres en Windows, usa «.<marca>.part» para caber."""
+        # Simular Windows
+        monkeypatch.setattr(os, "name", "nt", raising=False)
+        # Crear un destino con ruta muy larga
+        nombre_largo = "a" * 250  # casi el límite
+        destino = tmp_path / f"{nombre_largo}.pdf"
+        destino.parent.mkdir(parents=True, exist_ok=True)
+
+        parcial = red_smb._parcial_de(destino)
+
+        # Debe usar el nombre corto .XXXXXXXX.part
+        assert parcial.name.startswith(".")
+        assert parcial.name.endswith(".part")
+        # Y la ruta total no pasa de 260
+        assert len(str(parcial)) <= red_smb.LARGO_DE_RUTA_EN_WINDOWS
+
+    def test_ruta_normal_en_windows_usa_nombre_completo(self, tmp_path, monkeypatch):
+        """Si la ruta cabe, usa «nombre.marca.part» aunque sea Windows."""
+        monkeypatch.setattr(os, "name", "nt", raising=False)
+        destino = tmp_path / "archivo.pdf"
+
+        parcial = red_smb._parcial_de(destino)
+
+        # Usa el nombre completo
+        assert parcial.name.startswith("archivo.pdf.")
+        assert parcial.name.endswith(".part")
+        # Y sigue siendo único - la marca es el penúltimo componente antes de .part
+        nombre_base = parcial.name.removesuffix(".part")
+        marca = nombre_base.split(".")[-1]
+        assert len(marca) == 8
 
 
 # -- el arranque rápido: la raíz de una vez y las carpetas pedidas por delante --------
