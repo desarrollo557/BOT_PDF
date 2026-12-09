@@ -5120,13 +5120,18 @@ class FolderRunner:
         if run.retomar == Retomar.NO or not run.controles:
             return
         def escribir() -> None:
+            # Bajo el cerrojo, sólo la copia de cada control; el Excel, fuera:
+            # escribirlo en el destino con el cerrojo tomado paraba todas las
+            # entregas del equipo mientras tanto (Excel #7, 2026-12-09). Los
+            # generales van de uno en uno (``cerrojo_generales``).
             with run.cerrojo:
-                ruta = escribir_control(
-                    list(run.controles.values()),
-                    run.destination,
-                    origen=run.source.name or str(run.source),
-                    operador=run.operator,
-                )
+                controles = [replace(control) for control in run.controles.values()]
+            ruta = escribir_control(
+                controles,
+                run.destination,
+                origen=run.source.name or str(run.source),
+                operador=run.operator,
+            )
             if ruta is not None:
                 run.control = str(ruta)
 

@@ -1079,12 +1079,49 @@ class TestUnExcelAbiertoEnLaRaiz:
         monkeypatch.setattr(retomar, "escribir_control", abierto)
         run = FolderRun(id="r", source=tmp_path / "origen", destination=tmp_path / "destino")
         run.retomar = Retomar.FALTANTES
-        run.controles = {"x": object()}
+        run.controles = {"x": retomar.ControlDeUnLibro(pdf="x.pdf", carpeta="")}
         motor, _ = _motor(ajustes, JobRegistry())
 
         motor._escribir_control(run)
 
-        assert any("CONTROL DE ENTREGA" in aviso for aviso in run.avisos)
+        assert any("CONTROL DE ENTREGA" in aviso and "permiso" in aviso for aviso in run.avisos)
+
+    def test_el_control_se_escribe_sin_parar_las_entregas(self, ajustes, tmp_path, monkeypatch):
+        """Excel #7 (2026-12-09): escribirlo en el destino con ``run.cerrojo`` tomado paraba todas
+        las entregas del equipo. Bajo el cerrojo, sólo la copia de cada control."""
+        from resolutions.api import retomar
+
+        run = FolderRun(id="r", source=tmp_path / "origen", destination=tmp_path / "destino")
+        run.retomar = Retomar.FALTANTES
+        control = retomar.ControlDeUnLibro(pdf="x.pdf", carpeta="", accion="se retomó")
+        run.controles = {"x": control}
+        visto: dict = {}
+
+        def escribir(controles, *_, **__):
+            # Otro hilo -- una entrega -- toma el cerrojo mientras se escribe.
+            libre = threading.Event()
+
+            def entregar():
+                if run.cerrojo.acquire(timeout=2):
+                    control.accion = "cambió durante la escritura"
+                    run.cerrojo.release()
+                    libre.set()
+
+            hilo = threading.Thread(target=entregar)
+            hilo.start()
+            hilo.join()
+            visto["libre"] = libre.is_set()
+            visto["accion"] = controles[0].accion
+            return None
+
+        monkeypatch.setattr(retomar, "escribir_control", escribir)
+        motor, _ = _motor(ajustes, JobRegistry())
+
+        motor._escribir_control(run)
+
+        # El cerrojo estaba libre, y lo escrito es la copia de antes del cambio.
+        assert visto == {"libre": True, "accion": "se retomó"}
+        assert run.avisos == [] or not any("CONTROL" in aviso for aviso in run.avisos)
 
 
 class TestElFuidDeUnaSubcarpetaAbierto:
