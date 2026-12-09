@@ -127,6 +127,13 @@ class Settings:
     #: poco disco libre no se adelanta ninguno, ni tras una racha de fallos.
     #: Cero, sin adelanto.
     adelanto_de_la_toma: int = 3
+    #: En la entrega plana, la vigencia de un PDF no lee la constancia de sus
+    #: actas ni la de su entrega de antes cuando el listado de la raíz del
+    #: destino (``DestinoListado``) asegura que su carpeta no está (H2,
+    #: 2026-12-09): eran idas y vueltas a la red en la toma que no podían
+    #: encontrar nada. Apagado (``RESOLUTIONS_TOMA_CON_LO_LISTADO=no``), las
+    #: tres, como antes.
+    toma_con_lo_listado: bool = True
 
     #: Cuántas llamadas a la IA de pago a la vez, sumando todos los documentos.
     #: Con varios documentos en paralelo cada uno pide las suyas, y el
@@ -341,6 +348,7 @@ class Settings:
             entregas_a_la_vez=_int("RESOLUTIONS_ENTREGAS_A_LA_VEZ", 4),
             ranura_solo_para_leer=_encendido("RESOLUTIONS_RANURA_SOLO_PARA_LEER"),
             adelanto_de_la_toma=_int("RESOLUTIONS_ADELANTO_DE_LA_TOMA", 3),
+            toma_con_lo_listado=_encendido("RESOLUTIONS_TOMA_CON_LO_LISTADO"),
             ia_a_la_vez=_int("RESOLUTIONS_IA_A_LA_VEZ", 24),
             certeza=os.environ.get("RESOLUTIONS_CERTEZA", "sombra"),
             queue_limit=_int("RESOLUTIONS_QUEUE_LIMIT", 10_000),

@@ -54,6 +54,7 @@ services:
       # a lo de antes sin otra imagen.
       RESOLUTIONS_RANURA_SOLO_PARA_LEER: ${RESOLUTIONS_RANURA_SOLO_PARA_LEER:-si}
       RESOLUTIONS_ADELANTO_DE_LA_TOMA: ${RESOLUTIONS_ADELANTO_DE_LA_TOMA:-3}
+      RESOLUTIONS_TOMA_CON_LO_LISTADO: ${RESOLUTIONS_TOMA_CON_LO_LISTADO:-si}
       # Cuántos Tesseract leen a la vez en todo el equipo (2026-11-26): vacío es
       # automático, los núcleos que ve Docker menos uno. Sin tope, en un PC
       # sobrecargado Tesseract pasaba de 90 s y la página se pagaba a Mistral.

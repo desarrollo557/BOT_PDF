@@ -174,16 +174,21 @@ class VerificacionDeLoEntregado:
     def _vigencia(self, run: FolderRun, path: Path) -> tuple[Vigencia, Constancia | None]:
         """Qué dice la constancia de un PDF -- la suya o, si es de actas, la del espejo --."""
         rutas = [
-            self._ruta_de_la_constancia(run, path, actas=False),
-            self._ruta_de_la_constancia(run, path, actas=True),
+            (self._ruta_de_la_constancia(run, path, actas=False), False),
+            (self._ruta_de_la_constancia(run, path, actas=True), True),
         ]
         if self._plana(run):
             # Una entrega de antes del 2026-10-21, en su subcarpeta UPD: también
             # vale, para que «Saltar lo ya entregado» no repita lo ya pagado.
-            rutas.append(self._entrega_de_antes(run, path) / constancias.NOMBRE)
+            rutas.append((self._entrega_de_antes(run, path) / constancias.NOMBRE, False))
+            # Ni la de sus actas ni la de antes si el listado de la raíz asegura
+            # que su carpeta no está (H2, 2026-12-09): una ida y vuelta a la red
+            # por cada una, en la toma, que no podía encontrar nada.
+            rutas = rutas[:1] + [
+                (ruta, actas) for ruta, actas in rutas[1:] if not self._no_esta_en_el_destino(run, ruta.parent)
+            ]
         danada = None
-        for indice, ruta in enumerate(rutas):
-            actas = indice == 1
+        for ruta, actas in rutas:
             constancia, esta = constancias.leer_si_hay(ruta)
             if constancia is not None:
                 base = ruta.parent.parent if actas else ruta.parent
@@ -206,6 +211,21 @@ class VerificacionDeLoEntregado:
             "no tiene constancia de entrega: no se había entregado"
         )
         return Vigencia.SIN_CONSTANCIA, None
+
+    def _no_esta_en_el_destino(self, run: FolderRun, carpeta: Path) -> bool:
+        """Si el listado de la raíz del destino asegura que ``carpeta`` no está (H2, ``toma_con_lo_listado``).
+
+        Sólo lo seguro: ``DestinoListado.existe`` dice ``False`` cuando la
+        carpeta de la raíz donde iría no está. Lo que no sabe -- sin listado, o
+        la de la raíz sí está -- se lee, como siempre. Vale mientras dura el
+        recorrido (``run.destino_listado``): lo que esta corrida entrega después
+        ya lo tomó, y la entrega plana no escribe ni en el espejo de las actas
+        ni en la subcarpeta UPD de antes.
+        """
+        if not getattr(self._settings, "toma_con_lo_listado", False):
+            return False
+        destino = run.destino_listado
+        return destino is not None and destino.existe(carpeta) is False
 
     def _recordar_la_fecha(self, run: FolderRun, ruta: Path, constancia: Constancia, fecha: int) -> None:
         """El origen se copió o se movió y su SHA-256 dice que es el mismo: se guarda su fecha nueva.

@@ -1,4 +1,4 @@
-"""La ranura sólo para leer (H1), 2026-12-09.
+"""La ranura sólo para leer (H1) y la toma con lo ya listado (H2), 2026-12-09.
 
 Concurrencia real, con hilos y entregas lentas falsas (``disco._copiar_directo``
 y ``disco._copiar`` con esperas cortas). Lo que fija cada clase:
@@ -9,6 +9,9 @@ y ``disco._copiar`` con esperas cortas). Lo que fija cada clase:
   leer, y sin rastro, lo tomado por delante; tras una racha de fallos o con
   poco disco no se adelanta nada; con el ajuste apagado, la ranura envuelve
   todo el PDF, como antes.
+- ``TestLaTomaConLoListado`` (H2): en la entrega plana, la vigencia no lee la
+  constancia de las actas ni la de antes si el listado de la raíz asegura que
+  su carpeta no está; con el ajuste apagado, las tres.
 """
 
 from __future__ import annotations
@@ -251,4 +254,82 @@ class TestLaRanuraSoloParaLeer:
         ajustes = Settings.from_env()
         assert ajustes.ranura_solo_para_leer is encendido
         assert ajustes.adelanto_de_la_toma == 4
+
+
+class TestLaTomaConLoListado:
+    @staticmethod
+    def _lecturas(tmp_path, monkeypatch, *, con_nic: bool, **extra) -> list[Path]:
+        from resolutions.api import constancia as constancias
+        from resolutions.api.corrida.listados import DestinoListado
+
+        (tmp_path / "origen" / "1000001").mkdir(parents=True)
+        (tmp_path / "destino").mkdir()
+        if con_nic:
+            (tmp_path / "destino" / "1000001").mkdir()
+        pdf = tmp_path / "origen" / "1000001" / "UPD1.pdf"
+        pdf.write_bytes(b"%PDF-1.4")
+        motor = FolderRunner(JobRegistry(), _ajustes(tmp_path, **extra), None)
+        run = FolderRun(id="r", source=tmp_path / "origen", destination=tmp_path / "destino", task="segment")
+        run.destino_listado = DestinoListado(run.destination)
+        leidas: list[Path] = []
+        leer = constancias.leer_si_hay
+
+        def contar(ruta):
+            leidas.append(ruta)
+            return leer(ruta)
+
+        monkeypatch.setattr(constancias, "leer_si_hay", contar)
+        motor._vigencia(run, pdf)
+        return leidas
+
+    def test_con_su_nic_en_el_destino_no_lee_la_de_las_actas(self, tmp_path, monkeypatch):
+        leidas = self._lecturas(tmp_path, monkeypatch, con_nic=True)
+        destino = tmp_path / "destino"
+        # La suya y la de antes (su NIC está: lo de dentro no lo sabe el listado).
+        assert leidas == [
+            destino / "1000001" / leidas[0].name,
+            destino / "1000001" / "UPD1" / leidas[1].name,
+        ]
+
+    def test_sin_su_nic_solo_lee_la_suya(self, tmp_path, monkeypatch):
+        leidas = self._lecturas(tmp_path, monkeypatch, con_nic=False)
+        assert leidas == [tmp_path / "destino" / "1000001" / leidas[0].name]
+
+    @pytest.mark.parametrize(("valor", "encendido"), [(None, True), ("no", False), ("off", False)])
+    def test_el_ajuste_se_apaga_desde_el_entorno(self, monkeypatch, valor, encendido):
+        if valor is None:
+            monkeypatch.delenv("RESOLUTIONS_TOMA_CON_LO_LISTADO", raising=False)
+        else:
+            monkeypatch.setenv("RESOLUTIONS_TOMA_CON_LO_LISTADO", valor)
+        assert Settings.from_env().toma_con_lo_listado is encendido
+
+    def test_apagado_lee_las_tres_como_antes(self, tmp_path, monkeypatch):
+        leidas = self._lecturas(tmp_path, monkeypatch, con_nic=False, toma_con_lo_listado=False)
+        assert len(leidas) == 3
+
+    def test_la_de_antes_vale_aunque_no_se_lean_las_actas(self, tmp_path, monkeypatch):
+        """Una entrega de antes del 2026-10-21 sigue saltándose: su constancia se lee."""
+        from resolutions.api import constancia as constancias
+        from resolutions.api.constancia import Constancia, Vigencia
+        from resolutions.api.corrida.listados import DestinoListado
+
+        (tmp_path / "origen" / "1000001").mkdir(parents=True)
+        pdf = tmp_path / "origen" / "1000001" / "UPD1.pdf"
+        pdf.write_bytes(b"%PDF-1.4")
+        antes = tmp_path / "destino" / "1000001" / "UPD1"
+        antes.mkdir(parents=True)
+        (antes / "01_RECLAMO.pdf").write_bytes(b"%PDF-1.4 entregado")
+        estado = pdf.stat()
+        constancias.escribir(
+            antes / constancias.NOMBRE,
+            Constancia(origen="1000001/UPD1.pdf", tamano=estado.st_size, modificado_ns=estado.st_mtime_ns, job_id="j"),
+        )
+        motor = FolderRunner(JobRegistry(), _ajustes(tmp_path), None)
+        run = FolderRun(id="r", source=tmp_path / "origen", destination=tmp_path / "destino", task="segment")
+        run.destino_listado = DestinoListado(run.destination)
+
+        vigencia, constancia = motor._vigencia(run, pdf)
+
+        assert constancia is not None and constancia.origen == "1000001/UPD1.pdf"
+        assert vigencia is not Vigencia.SIN_CONSTANCIA
 
