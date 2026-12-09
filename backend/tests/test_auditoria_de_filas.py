@@ -901,13 +901,14 @@ class TestElJuezDeMistral:
             juez.verificar(SIN_ENCABEZADO, self.DATOS)
         assert llamadas == []
 
-    def test_un_ahora_no_se_reintenta(self, monkeypatch):
+    @pytest.mark.parametrize("codigo", [429, 520, 524])
+    def test_un_ahora_no_se_reintenta(self, monkeypatch, codigo):
         intentos = []
 
         def urlopen_falso(peticion, timeout=None):
             intentos.append(1)
             if len(intentos) == 1:
-                raise urllib.error.HTTPError(peticion.full_url, 429, "despacio", {}, None)
+                raise urllib.error.HTTPError(peticion.full_url, codigo, "despacio", {}, None)
             return _respuesta_de_mistral(
                 {"datos": [{"campo": "fecha", "decision": "no_se", "cita": ""}]}
             )

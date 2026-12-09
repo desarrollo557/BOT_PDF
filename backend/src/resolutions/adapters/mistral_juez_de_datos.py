@@ -30,7 +30,9 @@ logger = logging.getLogger(__name__)
 
 ENDPOINT = "https://api.mistral.ai/v1/chat/completions"
 PROVEEDOR = "mistral-auditoria"
-_SE_REINTENTA = frozenset({429, 500, 502, 503, 504})
+#: 520-524 son de Cloudflare, delante de la API: el servidor de Mistral no
+#: contestó bien, y pasa solo como un 502 (2026-12-09, ver ``mistral_ocr``).
+_SE_REINTENTA = frozenset({429, 500, 502, 503, 504, 520, 521, 522, 523, 524})
 DECISIONES = frozenset({"esta", "no_esta", "no_se"})
 
 INSTRUCCIONES = """Eres el auditor de un inventario documental de la Universidad de Cartagena. Recibes el texto, leído por OCR, de las páginas de un documento (un acta, una ficha, una resolución) y unos datos que el inventario dice de él.

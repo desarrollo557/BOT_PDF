@@ -377,6 +377,74 @@ def _respuesta(paginas=1, markdown="135 70/1"):
     return RespuestaFalsa()
 
 
+class TestLosTropiezosDeCloudflareSeReintentan:
+    """2026-12-09: «el OCR de Mistral respondió 520» vaciaba la tanda al primer intento.
+
+    520-524 los pone Cloudflare, delante de la API, cuando el servidor de
+    Mistral no contesta bien: pasan solos, como un 502.
+    """
+
+    @staticmethod
+    def _primero_falla(codigo, respuesta):
+        import urllib.error
+
+        intentos = {"n": 0}
+
+        def urlopen_falso(peticion, timeout=None):
+            intentos["n"] += 1
+            if intentos["n"] == 1:
+                raise urllib.error.HTTPError(peticion.full_url, codigo, "cloudflare", {}, None)
+            return respuesta
+
+        return intentos, urlopen_falso
+
+    @pytest.mark.parametrize("codigo", [520, 521, 522, 523, 524])
+    def test_una_pagina_se_vuelve_a_pedir(self, monkeypatch, codigo):
+        intentos, urlopen_falso = self._primero_falla(codigo, _respuesta(markdown="200/V"))
+        monkeypatch.setattr("urllib.request.urlopen", urlopen_falso)
+        monkeypatch.setattr("json.load", lambda conexion: json.loads(conexion.read()))
+        monkeypatch.setattr("time.sleep", lambda _segundos: None)
+
+        motor = MistralOcr(api_key="x", config=MistralOcrConfig(espera_inicial=0.0))
+        assert motor.read(b"imagen").text == "200/V"
+        assert intentos["n"] == 2
+
+    def test_la_tanda_no_se_pierde_por_un_520(self, monkeypatch):
+        class RespuestaDeLaTanda:
+            def read(self):
+                return json.dumps(
+                    {
+                        "pages": [{"index": 0, "markdown": "ACTA 1"}, {"index": 1, "markdown": "ACTA 2"}],
+                        "usage_info": {"pages_processed": 2},
+                    }
+                ).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+        intentos, urlopen_falso = self._primero_falla(520, RespuestaDeLaTanda())
+        monkeypatch.setattr("urllib.request.urlopen", urlopen_falso)
+        monkeypatch.setattr("json.load", lambda conexion: json.loads(conexion.read()))
+        monkeypatch.setattr("time.sleep", lambda _segundos: None)
+        caras = [TestElSobreDeLaTanda.jpeg(300, 400), TestElSobreDeLaTanda.jpeg(300, 400)]
+
+        motor = MistralOcr(api_key="x", config=MistralOcrConfig(espera_inicial=0.0))
+        assert motor.read_many(caras) == ["ACTA 1", "ACTA 2"]
+        assert intentos["n"] == 2
+
+    def test_un_error_de_verdad_sigue_sin_reintentarse(self, monkeypatch):
+        """Un 401 -- llave mala -- no mejora por repetirlo: una sola petición."""
+        intentos, urlopen_falso = self._primero_falla(401, _respuesta())
+        monkeypatch.setattr("urllib.request.urlopen", urlopen_falso)
+        monkeypatch.setattr("time.sleep", lambda _segundos: None)
+
+        motor = MistralOcr(api_key="x", config=MistralOcrConfig(espera_inicial=0.0))
+        assert motor.read(b"imagen").text == ""
+        assert intentos["n"] == 1
+
 class TestElTopeDeGastoDelTrabajo:
     """Ni una p\u00e1gina m\u00e1s de las que el operador autoriz\u00f3.
 

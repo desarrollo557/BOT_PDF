@@ -557,7 +557,9 @@ class TestElJuezDeMistral:
         monkeypatch.setattr(mistral_revisor.urllib.request, "urlopen", lambda *a, **k: pytest.fail("llamó"))
         assert mistral_revisor.MistralJuezDeCosturas(api_key="").decidir([{"p": 1}], [(1, 2)], "") is None
 
-    def test_un_429_se_espera_y_se_repite(self, monkeypatch):
+    @pytest.mark.parametrize("codigo", [429, 520, 524])
+    def test_un_429_se_espera_y_se_repite(self, monkeypatch, codigo):
+        """Y los 52x de Cloudflare igual (2026-12-09)."""
         from resolutions.adapters import mistral_revisor
         from resolutions.application.consumo import Consumo
 
@@ -566,7 +568,7 @@ class TestElJuezDeMistral:
         def urlopen(peticion, timeout):
             llamadas.append(json.loads(peticion.data))
             if len(llamadas) == 1:
-                raise urllib.error.HTTPError(peticion.full_url, 429, "despacio", {}, io.BytesIO(b""))
+                raise urllib.error.HTTPError(peticion.full_url, codigo, "despacio", {}, io.BytesIO(b""))
             return self._respuesta({"costuras": [{"izq": 3, "der": 4, "decision": "continua", "cita": "TERCERO"}]})
 
         monkeypatch.setattr(mistral_revisor.urllib.request, "urlopen", urlopen)

@@ -42,7 +42,9 @@ logger = logging.getLogger(__name__)
 ENDPOINT = "https://api.mistral.ai/v1/chat/completions"
 PROVEEDOR = "mistral-revisor"
 #: «Ahora no», no «no»: se espera y se repite.
-_SE_REINTENTA = frozenset({429, 500, 502, 503, 504})
+#: 520-524 son de Cloudflare, delante de la API: el servidor de Mistral no
+#: contestó bien, y pasa solo como un 502 (2026-12-09, ver ``mistral_ocr``).
+_SE_REINTENTA = frozenset({429, 500, 502, 503, 504, 520, 521, 522, 523, 524})
 
 INSTRUCCIONES = """Eres el revisor final de un archivo que divide expedientes escaneados en sus documentos.
 

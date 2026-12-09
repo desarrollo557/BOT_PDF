@@ -60,7 +60,15 @@ PROVEEDOR = "mistral-ocr"
 #: Respuestas del proveedor que son "ahora no" y no "no". El 429 marca el paso;
 #: las cinco centenas son suyas y pasan solas. Cualquier otra -- una llave mala,
 #: una petición mal formada -- no mejora por repetirla.
-_SE_REINTENTA = frozenset({429, 500, 502, 503, 504})
+#:
+#: 520 a 524 no son de la API sino de Cloudflare, que va delante de ella: «el
+#: servidor de Mistral contestó vacío, no contestó o tardó demasiado». Pasan
+#: solos como un 502 o un 504, y no reintentarlos vaciaba la tanda entera --
+#: unas veinte páginas sin texto -- por un tropiezo (2026-12-09, «respondió
+#: 520: error code: 520» en una corrida de producción). Un 524 puede llegar con
+#: la tanda ya procesada, y repetirla la cobraría dos veces: es el mismo riesgo
+#: que ya se acepta al repetir una conexión cortada a media respuesta.
+_SE_REINTENTA = frozenset({429, 500, 502, 503, 504, 520, 521, 522, 523, 524})
 
 #: Se acabó el crédito de la cuenta. No es un fallo de esta página ni de esta
 #: petición: es la cuenta, y por eso no se vuelve a preguntar.
