@@ -24,6 +24,7 @@ from resolutions.adapters.indice_electronico import (
     leer_indice,
 )
 from resolutions.api import constancia as constancias
+from resolutions.api.corrida import archivos as disco
 from resolutions.api.folders import REEMPLAZADOS_DIR, FolderRunner, RunState
 from resolutions.api.jobs import JobRegistry
 from resolutions.api.settings import Settings
@@ -428,13 +429,13 @@ class TestLaEntregaDeAntes:
                 raise PermissionError(13, "Permission denied", str(desde))
             return mover(desde, hasta)
 
-        monkeypatch.setattr(folders, "_mover", abierto_en_un_visor)
+        monkeypatch.setattr(disco, "_mover", abierto_en_un_visor)
         hechos: list[str] = []
         primera = _correr(_motor(ajustes, JobRegistry(), hechos), tmp_path / "origen", tmp_path / "destino", task="segment")
         assert any("no se pudo ordenar" in aviso for aviso in primera.avisos)
         assert not (caja / INDICE).exists()
 
-        monkeypatch.setattr(folders, "_mover", mover)
+        monkeypatch.setattr(disco, "_mover", mover)
         _correr(_motor(ajustes, JobRegistry(), hechos), tmp_path / "origen", tmp_path / "destino", task="segment")
 
         assert hechos == []
@@ -684,7 +685,7 @@ class TestElOrdenDelNicNoVuelveALeerLaCarpeta:
             return leer(ruta)
 
         monkeypatch.setattr(FolderRunner, "_ordenar_la_caja", ordenar_vigilado)
-        monkeypatch.setattr(folders, "_listado", listar_vigilado)
+        monkeypatch.setattr(disco, "_listado", listar_vigilado)
         monkeypatch.setattr(constancias, "leer_si_hay", leer_vigilado)
 
         _caja(tmp_path / "origen", "1000265", "UPD1", "UPD2")

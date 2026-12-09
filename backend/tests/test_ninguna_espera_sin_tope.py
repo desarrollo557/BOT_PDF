@@ -32,6 +32,7 @@ from resolutions.adapters.coordinacion_en_disco import (
     es_de_la_red,
 )
 from resolutions.api import ejecucion, folders
+from resolutions.api.corrida import archivos as disco
 from resolutions.api.folders import FolderRun, FolderRunner, RunState
 from resolutions.api.jobs import Job, JobRegistry, JobState
 from resolutions.api.reintentos import es_transitorio, merece_otra_vuelta
@@ -446,7 +447,7 @@ class TestElOrigenDeRedDelSistema:
         (origen / "210847").mkdir()
         (origen / "210847" / "UPD1.pdf").write_bytes(b"%PDF-1.4 fake")
         monkeypatch.setattr(acceso, "es_de_red", lambda ruta: Path(str(ruta)).name == "origen")
-        monkeypatch.setattr(folders, "SEGUNDOS_DE_CALMA", 0)
+        monkeypatch.setattr(disco, "SEGUNDOS_DE_CALMA", 0)
         registro, fuentes = JobRegistry(), []
         motor, hechos = _motor(ajustes, registro, fuentes=fuentes)
 

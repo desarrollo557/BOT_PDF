@@ -17,9 +17,9 @@ def _sin_esperar_a_que_se_copie(monkeypatch):
     espera (`SEGUNDOS_DE_CALMA`); aquí cada prueba esperaría dos segundos por
     PDF sin probar nada. Las que prueban la espera le pasan su propia calma.
     """
-    from resolutions.api import folders
+    from resolutions.api.corrida import archivos as disco
 
-    monkeypatch.setattr(folders, "SEGUNDOS_DE_CALMA", 0.0)
+    monkeypatch.setattr(disco, "SEGUNDOS_DE_CALMA", 0.0)
 
 
 @pytest.fixture

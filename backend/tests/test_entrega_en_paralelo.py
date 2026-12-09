@@ -43,6 +43,7 @@ from resolutions.adapters.coordinacion_en_disco import Ajeno
 from resolutions.adapters.indice_electronico import FilaDelIndice, escribir_indice
 from resolutions.api import constancia as constancias
 from resolutions.api import folders
+from resolutions.api.corrida import archivos as disco
 from resolutions.api.folders import REEMPLAZADOS_DIR, FolderRun, FolderRunner, RunState
 from resolutions.api.jobs import JobRegistry
 from resolutions.api.repetidos import buscar_repetidos
@@ -136,7 +137,7 @@ class TestEntregasALaVez:
             tramos.append((carpeta.name, inicio, time.monotonic(), con_el_de_la_corrida))
             return hecho
 
-        monkeypatch.setattr(folders, "_copiar_directo", lento)
+        monkeypatch.setattr(disco, "_copiar_directo", lento)
         run = _correr(motor, origen, destino)
         assert run.state is RunState.DONE, run.error
         assert len(tramos) == 6
@@ -179,7 +180,7 @@ class TestUnNicNuevo:
             movidos.append((desde.name, hasta.name))
             mover(desde, hasta)
 
-        monkeypatch.setattr(folders, "_mover", espia)
+        monkeypatch.setattr(disco, "_mover", espia)
         run = _correr(_motor(ajustes, documentos), origen, destino)
         assert run.state is RunState.DONE, run.error
         nic = destino / "1000001"
@@ -293,7 +294,7 @@ class TestLoQueYaNoSeRepite:
                 raise OSError(errno.EHOSTDOWN, "Host is down")
             return copiar(desde, carpeta, nombre, medir, **opciones)
 
-        monkeypatch.setattr(folders, "_copiar_directo", sin_red)
+        monkeypatch.setattr(disco, "_copiar_directo", sin_red)
         monkeypatch.setattr(FolderRunner, "ESPERAS_DE_LA_COPIA", (0.01, 0.01, 0.01))
         run = _correr(_motor(ajustes, {"UPD1": ["RECLAMO", "RESPUESTA"]}), origen, destino)
         assert run.state is RunState.DONE, run.error
@@ -375,7 +376,7 @@ class TestLoQueYaNoSeRepite:
                 raise error
             return copiar(desde, carpeta, nombre, medir, encima_de=encima_de)
 
-        monkeypatch.setattr(folders, "_copiar_directo", corte_con_resto)
+        monkeypatch.setattr(disco, "_copiar_directo", corte_con_resto)
         monkeypatch.setattr(FolderRunner, "ESPERAS_DE_LA_COPIA", (0.01, 0.01, 0.01))
         run = _correr(_motor(ajustes, {"UPD1": ["RECLAMO", "RESPUESTA"]}), origen, destino)
         assert run.state is RunState.DONE, run.error
@@ -469,7 +470,7 @@ class TestLoQueYaNoSeRepite:
             copiados[carpeta.name] = time.monotonic()
             return hecho
 
-        monkeypatch.setattr(folders, "_copiar_directo", anotar)
+        monkeypatch.setattr(disco, "_copiar_directo", anotar)
         ocupada = cerrojo_de_la_carpeta(destino / "1000001")
         tomada = threading.Event()
         suelta: list[float] = []

@@ -28,6 +28,7 @@ import pytest
 
 from resolutions.api import constancia as constancias
 from resolutions.api import folders
+from resolutions.api.corrida import archivos as disco
 from resolutions.api.folders import (
     CONSUMED_DIR,
     FolderRun,
@@ -353,7 +354,7 @@ class TestLaTomaYLaLecturaDeVuelta:
     def test_otros_bytes_en_la_toma_frenan_antes_de_leer(self, workspace, tmp_path, monkeypatch):
         put(tmp_path / "origen", "a.pdf")
         engine, procesados = runner(workspace, JobRegistry())
-        monkeypatch.setattr(folders, "_esperar_a_que_termine_de_copiarse", lambda *_a, **_k: (999_999, 1))
+        monkeypatch.setattr(disco, "_esperar_a_que_termine_de_copiarse", lambda *_a, **_k: (999_999, 1))
         run = drain(
             engine, tmp_path / "origen", tmp_path / "destino", disposition=SourceDisposition.MOVE
         )

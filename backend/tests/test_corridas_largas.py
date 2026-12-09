@@ -36,6 +36,7 @@ import pytest
 from resolutions.api import constancia as constancias
 from resolutions.api import ejecucion, folders
 from resolutions.api.constancia import Constancia, EstadoDeEntrega, Vigencia
+from resolutions.api.corrida import archivos as disco
 from resolutions.api.ejecucion import TrabajoSinAvance, _run
 from resolutions.api.folders import (
     JOB_IDS_EN_PANTALLA,
@@ -774,7 +775,7 @@ class TestLaEntregaIncompleta:
                 raise OSError(errno.ENOSPC, "No space left on device", str(hasta))
             return original(desde, hasta, medir)
 
-        monkeypatch.setattr(folders, "_copiar", copiar)
+        monkeypatch.setattr(disco, "_copiar", copiar)
         registry = JobRegistry()
         motor, _ = _motor(ajustes, registry)
         run = _vaciar(motor, tmp_path / "origen", tmp_path / "destino", disposition=folders.SourceDisposition.DELETE)
@@ -804,7 +805,7 @@ class TestLaEntregaIncompleta:
                 raise OSError(errno.EIO, "Se perdió la conexión de red", str(hasta))
             return original(desde, hasta, medir)
 
-        monkeypatch.setattr(folders, "_copiar", un_corte)
+        monkeypatch.setattr(disco, "_copiar", un_corte)
         motor, hechos = _motor(ajustes, JobRegistry())
         run = _vaciar(motor, tmp_path / "origen", tmp_path / "destino")
 
@@ -845,7 +846,7 @@ class TestLaEntregaIncompleta:
                 },
             )
 
-        monkeypatch.setattr(folders, "_copiar", caida_un_rato)
+        monkeypatch.setattr(disco, "_copiar", caida_un_rato)
         monkeypatch.setattr(FolderRunner, "_escribir_inventario_de_actas", lambda *a, **k: None)
         motor = FolderRunner(registry, ajustes, run_job, watch_interval=0.01)
         run = _vaciar(motor, tmp_path / "origen", tmp_path / "destino")
@@ -934,7 +935,7 @@ class TestElOriginalSoloSeTocaSiEsElQueSeLeyo:
         def tomado(desde, hasta):
             raise PermissionError(errno.EACCES, "el archivo está abierto en otro programa", str(desde))
 
-        monkeypatch.setattr(folders, "_mover", tomado)
+        monkeypatch.setattr(disco, "_mover", tomado)
         motor, _ = _motor(ajustes, JobRegistry())
         run = _vaciar(motor, origen, tmp_path / "destino", disposition=folders.SourceDisposition.MOVE)
 
@@ -1037,7 +1038,7 @@ class TestUnExcelAbiertoEnLaRaiz:
             raise PermissionError(errno.EACCES, "Permission denied", "a__inventario.xlsx")
 
         monkeypatch.setattr(ExcelInventory, "write", abierta)
-        monkeypatch.setattr(folders, "ESPERAS_SI_ESTA_EN_USO", (0.0,))
+        monkeypatch.setattr(disco, "ESPERAS_SI_ESTA_EN_USO", (0.0,))
         _pon(tmp_path / "origen", "a.pdf")
         motor, _ = _motor(ajustes, JobRegistry())
         run = _vaciar(
@@ -1062,7 +1063,7 @@ class TestUnExcelAbiertoEnLaRaiz:
             return original(self, *args, **kwargs)
 
         monkeypatch.setattr(ExcelInventory, "write", un_momento)
-        monkeypatch.setattr(folders, "ESPERAS_SI_ESTA_EN_USO", (0.0, 0.0))
+        monkeypatch.setattr(disco, "ESPERAS_SI_ESTA_EN_USO", (0.0, 0.0))
         _pon(tmp_path / "origen", "a.pdf")
         motor, _ = _motor(ajustes, JobRegistry())
         run = _vaciar(motor, tmp_path / "origen", tmp_path / "destino")
