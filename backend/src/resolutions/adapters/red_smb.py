@@ -987,11 +987,18 @@ def _con_su_turno(servidor: str, vigilancia: Vigilancia, hacer: Callable[[], int
         turno.release()
 
 
-def _parcial_de(destino: Path) -> Path:
-    """Nombre único para la copia parcial de esta descarga.
+#: Límite de ruta en Windows (260 con el cero final). Igual que
+#: api/folders.py:LARGO_DE_RUTA_EN_WINDOWS (259). Se define aquí para no
+#: importar desde api/ (las flechas apuntan hacia adentro: domain ← app ← adapters ← api).
+LARGO_DE_RUTA_EN_WINDOWS = 260
 
-    Usa PID, identificador de hilo y 8 caracteres hex de UUID4 para que
-    dos descargas simultáneas del mismo PDF no escriban en el mismo .part.
+
+def _parcial_de(destino: Path) -> Path:
+    """El «.part» de una copia: «<nombre>.<marca>.part», o «.<marca>.part» si con su nombre no cabe en Windows.
+
+    La marca única (8 hex de UUID4) evita que dos descargas simultáneas del mismo
+    PDF escriban en el mismo .part. Si la ruta resultante pasa de 260 caracteres
+    en Windows, se usa un nombre corto «.<marca>.part» para no romper el límite.
 
     Si _traer_vigilado ya generó la ruta para esta descarga, la devuelve desde
     el contexto (contextvar). Así _volcar y _traer_vigilado usan la misma ruta
@@ -1000,8 +1007,11 @@ def _parcial_de(destino: Path) -> Path:
     parcial = _parcial_actual.get()
     if parcial is not None:
         return parcial
-    sufijo = f"{os.getpid()}-{threading.get_ident()}-{uuid.uuid4().hex[:8]}"
-    return destino.with_name(f"{destino.name}.{sufijo}.part")
+    marca = uuid.uuid4().hex[:8]
+    parcial = destino.with_name(f"{destino.name}.{marca}.part")
+    if os.name == "nt" and len(str(parcial)) > LARGO_DE_RUTA_EN_WINDOWS:
+        return destino.with_name(f".{marca}.part")
+    return parcial
 
 
 def _volcar(
