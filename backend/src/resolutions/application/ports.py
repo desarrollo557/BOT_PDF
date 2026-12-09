@@ -387,3 +387,24 @@ class LectorDeMarcas(Protocol):
     def leer(self, imagen: bytes, pagina: int) -> MarcasDeLaEsquina:
         """Lo que se ve escrito a mano en esa imagen de la hoja ``pagina``."""
         ...
+
+
+class LibroDeGarantias(Protocol):
+    """Donde la garantía de la entrega deja, en orden, cada cosa que le pasó a cada PDF.
+
+    De sólo añadir y por corrida: con él se reconstruye el cuadre en un pase
+    lineal si el proceso se cae. Va en el disco local, nunca en la red.
+    """
+
+    def anotar(self, evento: dict) -> None:
+        """Añade un evento. Puede quedarse en un búfer hasta ``vaciar``."""
+        ...
+
+    def vaciar(self) -> None:
+        """Lleva al disco lo que esté en el búfer. Obligatorio antes de dejar
+        una constancia o tocar un original."""
+        ...
+
+    def eventos(self) -> list[dict]:
+        """Todos los eventos, en el orden en que se anotaron."""
+        ...
