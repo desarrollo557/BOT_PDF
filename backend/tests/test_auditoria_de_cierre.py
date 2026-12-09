@@ -672,6 +672,91 @@ class TestLaRevisionAdversarialDeLasFechas:
         assert not juez.preguntas
 
 
+class TestCompararConElMotor:
+    """La función comparar_con_el_motor compara garantía vs cuadrar."""
+
+    def test_cuadran_devuelve_lista_vacia(self):
+        from resolutions.api.auditoria import comparar_con_el_motor
+        garantia = {"descubiertos": 100, "cerrados": 95}
+        comparacion = {"pdf_origen": 100, "pdf_entregados": 95}
+        assert comparar_con_el_motor(garantia, comparacion) == []
+
+    def test_descubiertos_no_cuadran(self):
+        from resolutions.api.auditoria import comparar_con_el_motor
+        garantia = {"descubiertos": 100, "cerrados": 95}
+        comparacion = {"pdf_origen": 98, "pdf_entregados": 95}
+        assert comparar_con_el_motor(garantia, comparacion) == [
+            "Descubiertos: motor dice 100, cuadrar dice 98"
+        ]
+
+    def test_cerrados_no_cuadran(self):
+        from resolutions.api.auditoria import comparar_con_el_motor
+        garantia = {"descubiertos": 100, "cerrados": 95}
+        comparacion = {"pdf_origen": 100, "pdf_entregados": 93}
+        assert comparar_con_el_motor(garantia, comparacion) == [
+            "Cerrados: motor dice 95, cuadrar dice 93"
+        ]
+
+    def test_ambos_no_cuadran(self):
+        from resolutions.api.auditoria import comparar_con_el_motor
+        garantia = {"descubiertos": 100, "cerrados": 95}
+        comparacion = {"pdf_origen": 98, "pdf_entregados": 93}
+        frases = comparar_con_el_motor(garantia, comparacion)
+        assert len(frases) == 2
+        assert "Descubiertos: motor dice 100, cuadrar dice 98" in frases
+        assert "Cerrados: motor dice 95, cuadrar dice 93" in frases
+
+    def test_falta_garantia_o_comparacion_devuelve_vacia(self):
+        from resolutions.api.auditoria import comparar_con_el_motor
+        assert comparar_con_el_motor(None, {"pdf_origen": 100}) == []
+        assert comparar_con_el_motor({"descubiertos": 100}, None) == []
+        assert comparar_con_el_motor(None, None) == []
+
+    def test_pdf_entregados_como_lista_tambien_funciona(self):
+        from resolutions.api.auditoria import comparar_con_el_motor
+        garantia = {"cerrados": 95}
+        comparacion = {"pdf_entregados": ["a.pdf", "b.pdf"] * 47 + ["c.pdf"]}  # 95
+        assert comparar_con_el_motor(garantia, comparacion) == []
+
+
+class TestEtapaDeUsaTotalReal:
+    """etapa_de usa pdf_sin_entregar_total, no la lista truncada."""
+
+    def test_faltan_usa_pdf_sin_entregar_total(self):
+        from resolutions.api.auditoria import etapa_de
+        comparacion = {
+            "sin_pdf": [],
+            "archivos_en_la_raiz": [],
+            "sobran": [],
+            "pdf_sin_entregar": [{"pdf": "a.pdf"} for _ in range(10)],  # truncada a 10
+            "pdf_sin_entregar_total": 150,  # total real
+            "registros_que_no_cuadran": [],
+            "pdf_con_varios_sellos": 0,
+            "pdf_con_nombre_simple": 0,
+            "pdf_fuera_del_estandar": 0,
+            "completa": True,
+        }
+        dictamen, detalle = etapa_de(comparacion, None)
+        assert "faltan 150 PDF" in detalle
+        assert "faltan 10 PDF" not in detalle
+
+    def test_si_no_hay_total_usa_len_de_la_lista(self):
+        from resolutions.api.auditoria import etapa_de
+        comparacion = {
+            "sin_pdf": [],
+            "archivos_en_la_raiz": [],
+            "sobran": [],
+            "pdf_sin_entregar": [{"pdf": "a.pdf"} for _ in range(7)],
+            "registros_que_no_cuadran": [],
+            "pdf_con_varios_sellos": 0,
+            "pdf_con_nombre_simple": 0,
+            "pdf_fuera_del_estandar": 0,
+            "completa": True,
+        }
+        dictamen, detalle = etapa_de(comparacion, None)
+        assert "faltan 7 PDF" in detalle
+
+
 class TestLasFechasEnLaMuestraDePdf:
     def test_el_pdf_de_la_muestra_lleva_las_filas_de_su_constancia(self, tmp_path):
         vista = _vista(tmp_path, "UPD1.pdf", [_fila("01.pdf", "30/08/2021"), _fila("02.pdf", "05/06/2021")])
