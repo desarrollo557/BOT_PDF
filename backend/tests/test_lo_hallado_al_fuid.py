@@ -11,6 +11,7 @@ from datetime import date
 
 from resolutions.application.lo_hallado_al_fuid import (
     cedula_confirmada,
+    el_anio_de_la_punta,
     el_anio_de_las_vecinas,
     el_nombre_de_la_vecina,
     fecha_confirmada,
@@ -324,3 +325,37 @@ class TestElAnioDeLasVecinas:
         libro[1].textos = [(self._SIN_ANIO, 1.0), ("a los veinte y siete días del mes de Noviembre, se", 1.0)]
         el_anio_de_las_vecinas(libro)
         assert libro[1].acta.fecha is None
+
+
+class TestElAnioDeLaPunta:
+    """La primera o la última acta con el año mal leído: «mayo de 1910» en un libro de 1950 (UPD3859678)."""
+
+    def _libro(self, primera: date, *siguientes: date) -> list[_Lectura]:
+        return [_lectura(1, fecha=primera), *(_lectura(i, fecha=f) for i, f in enumerate(siguientes, start=3))]
+
+    def test_la_primera_toma_el_anio_de_las_tres_siguientes(self):
+        libro = self._libro(date(1910, 5, 2), date(1950, 6, 3), date(1950, 5, 3), date(1950, 6, 13))
+        hallado = el_anio_de_la_punta(libro)
+        assert libro[0].acta.fecha == date(1950, 5, 2)
+        assert hallado.llevados[0].campo == "fecha"
+        assert "se leyó 02-05-1910" in libro[0].razonado[-1]
+
+    def test_la_ultima_tambien(self):
+        libro = self._libro(date(1950, 5, 2), date(1950, 6, 3), date(1950, 6, 13), date(1910, 7, 1))
+        el_anio_de_la_punta(libro)
+        assert libro[-1].acta.fecha == date(1950, 7, 1)
+
+    def test_a_un_anio_puede_ser_de_verdad(self):
+        libro = self._libro(date(1949, 12, 2), date(1950, 1, 3), date(1950, 2, 3), date(1950, 3, 13))
+        el_anio_de_la_punta(libro)
+        assert libro[0].acta.fecha == date(1949, 12, 2)
+
+    def test_con_mas_de_una_cifra_distinta_no_se_corrige(self):
+        libro = self._libro(date(1876, 5, 2), date(1950, 6, 3), date(1950, 5, 3), date(1950, 6, 13))
+        el_anio_de_la_punta(libro)
+        assert libro[0].acta.fecha == date(1876, 5, 2)
+
+    def test_si_las_siguientes_no_dicen_un_solo_anio_no_se_corrige(self):
+        libro = self._libro(date(1910, 5, 2), date(1950, 6, 3), date(1951, 5, 3), date(1950, 6, 13))
+        el_anio_de_la_punta(libro)
+        assert libro[0].acta.fecha == date(1910, 5, 2)

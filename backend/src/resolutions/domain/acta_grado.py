@@ -1585,12 +1585,14 @@ def _sin_cola(nombre: str | None) -> str | None:
 
 
 #: La cédula de quien toma posesión, como la escriben los libros de 1921-1951:
-#: «presentó su cédula de identidad N° 2586559 de Cúcuta», la firma «C#209188
-#: Bogotá». Con cinco cifras o más: las cédulas de entonces eran cortas
+#: «presentó su cédula de identidad N° 2345678 de Cúcuta», la firma «C#123456
+#: Bogotá», «C. de C. # 1234567». Con cinco cifras o más: las cédulas de entonces eran cortas
 #: (UPD3859676 hojas 25, 50 y 52, 2026-12-10).
 _CEDULA_DEL_POSESIONADO = re.compile(
     r"(?:\bCEDULA\W{1,3}DE\W{1,3}(?:CIUDADANIA|IDENTIDAD|IDENTIFICACION)(?:\W{1,3}PERSONAL)?\W{0,3}(?:N\w{0,6}\W{0,3})?"
-    r"|\bC\W{0,2}C?\W{0,2}#\W{0,2})(\d(?:[\d.,' ]{3,12})\d)\b"
+    r"|\bC\W{0,2}C?\W{0,2}#\W{0,2}"
+    # «C. de C. # 1234567», «C. de C. f. 1234567», «C. de C. N° …» (UPD3859678, 2026-12-10).
+    r"|\bC\W{0,3}DE\W{1,3}C\W{0,3}(?:#|F\b|N\w{0,2}\b)?\W{0,3})(\d(?:[\d.,' ]{3,12})\d)\b"
 )
 CIFRAS_DE_LA_CEDULA_ANTIGUA = (5, 10)
 

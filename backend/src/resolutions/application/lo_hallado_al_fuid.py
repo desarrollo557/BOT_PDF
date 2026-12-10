@@ -266,6 +266,63 @@ def el_anio_de_las_vecinas(lecturas: Sequence[Any], resultado: LoHallado | None 
     return resultado
 
 
+#: Cuántas actas fechadas del mismo lado tienen que decir el mismo año para
+#: corregir el de la primera o la última del libro.
+ACTAS_QUE_DAN_EL_ANIO = 3
+#: A cuántos años de ellas tiene que estar: a uno, puede ser de verdad de otro año.
+SALTO_DEL_ANIO_DE_LA_PUNTA = 2
+
+
+def _cifras_distintas(uno: int, otro: int) -> int:
+    return sum(a != b for a, b in zip(str(uno), str(otro), strict=False)) + abs(len(str(uno)) - len(str(otro)))
+
+
+def el_anio_de_la_punta(lecturas: Sequence[Any], resultado: LoHallado | None = None) -> LoHallado:
+    """El año de la primera o la última acta del libro, mal leído, corregido por las que le siguen (2026-12-10).
+
+    UPD3859678 hoja 1: «a los 2 días del mes de mayo de 1910» en un libro de
+    1950-1952; las correcciones del año por las vecinas exigen una a cada
+    lado, y la primera del libro no la tiene. Aquí: si las
+    ``ACTAS_QUE_DAN_EL_ANIO`` actas fechadas más cercanas dicen todas el mismo
+    año, el leído está a ``SALTO_DEL_ANIO_DE_LA_PUNTA`` o más de él y difiere
+    en una sola cifra (el 5 leído 1), es ese año. Se anota lo leído.
+    """
+    resultado = resultado if resultado is not None else LoHallado()
+    fechadas = [
+        (sesion, lectura)
+        for sesion, lectura in enumerate(lecturas, start=1)
+        if not getattr(lectura.tramo, "ceremonia", False) and lectura.acta.fecha is not None
+    ]
+    if len(fechadas) <= ACTAS_QUE_DAN_EL_ANIO:
+        return resultado
+    puntas = (
+        (fechadas[0], fechadas[1 : 1 + ACTAS_QUE_DAN_EL_ANIO]),
+        (fechadas[-1], fechadas[-1 - ACTAS_QUE_DAN_EL_ANIO : -1]),
+    )
+    for (sesion, lectura), cercanas in puntas:
+        anios = {otra.acta.fecha.year for _s, otra in cercanas}
+        leida = lectura.acta.fecha
+        if len(anios) != 1:
+            continue
+        anio = next(iter(anios))
+        if abs(leida.year - anio) < SALTO_DEL_ANIO_DE_LA_PUNTA or _cifras_distintas(leida.year, anio) != 1:
+            continue
+        try:
+            corregida = leida.replace(year=anio)
+        except ValueError:
+            continue
+        lectura.acta = replace(lectura.acta, fecha=corregida)
+        resultado.llevados.append(
+            Llevado(sesion, "fecha", corregida.strftime("%d-%m-%Y"), lectura.tramo.desde, "el año de las actas que le siguen")
+        )
+        lectura.razonado.append(
+            f"en el papel se leyó {leida.strftime('%d-%m-%Y')}; la fecha se corrigió a "
+            f"{corregida.strftime('%d-%m-%Y')}: las {len(cercanas)} actas más cercanas del libro son de {anio}: "
+            "revísela en el papel"
+        )
+    return resultado
+
+
 def _llevar_la_fecha(lectura: Any, sesion: int, hallados: list, anios: tuple[int, int] | None, resultado: LoHallado) -> None:
     if not hallados:
         return

@@ -258,6 +258,7 @@ from .control import (
 )
 from .inventory_file import MIN_CHARS
 from .lo_hallado_al_fuid import (
+    el_anio_de_la_punta,
     el_anio_de_las_vecinas,
     el_nombre_de_la_vecina,
     llevar_lo_hallado,
@@ -2611,7 +2612,10 @@ class InventariarActa:
         _fechas_del_cuerpo(paginas, lecturas)
         # Lo que el buscador de parámetros ya halló en las hojas y otra lectura
         # confirma llega a la fila: no se queda en el informe (2026-12-10).
-        hallado = el_anio_de_las_vecinas(lecturas, el_nombre_de_la_vecina(lecturas, llevar_lo_hallado(lecturas, self._parametros)))
+        hallado = llevar_lo_hallado(lecturas, self._parametros)
+        hallado = el_nombre_de_la_vecina(lecturas, hallado)
+        hallado = el_anio_de_las_vecinas(lecturas, hallado)
+        hallado = el_anio_de_la_punta(lecturas, hallado)
         if hallado.llevados or hallado.en_duda:
             self._lo_hallado = hallado.como_dict()
 

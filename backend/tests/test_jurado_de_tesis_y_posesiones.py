@@ -428,16 +428,25 @@ class TestLosParametrosDeLaDiligencia:
         texto = (
             "En Cartagena, a 2 de Mayo de 1946, se presentó al Despacho de la Secretaría el Sr. Ernesto Pardo Ruiz, "
             "con el fin de tomar posesión del cargo de Alumno Interno; el posesionado presentó su cédula de "
-            "identidad N° 2586559 de Cúcuta"
+            "identidad N° 2345678 de Cúcuta"
         )
-        assert jurado_o_posesion(texto).cedula == "2586559"
+        assert jurado_o_posesion(texto).cedula == "2345678"
 
     def test_la_cedula_corta_de_la_firma(self):
         texto = (
             "En Cartagena a 13 de mayo de 1946. Se presentó al Despacho de la Secretaría, el señor Hugo Pardo, "
-            "con el fin de tomar posesión del cargo de Externo.\nEl Posesionado\nHugo Pardo\nC#209188 Bogotá"
+            "con el fin de tomar posesión del cargo de Externo.\nEl Posesionado\nHugo Pardo\nC#123456 Bogotá"
         )
-        assert jurado_o_posesion(texto).cedula == "209188"
+        assert jurado_o_posesion(texto).cedula == "123456"
+
+    def test_la_cedula_de_ciudadania_abreviada(self):
+        # «C. de C. # 1234567» y «C. de C. f. 1234567»: las dos lecturas de la misma hoja.
+        for cedula in ("C. de C. # 1234567 expedida en Cartagena", "C. de C. f. 1234567 expedido en Cartagena"):
+            texto = (
+                "En Cartagena, a los tres (3) días del mes de Mayo de 1950, se presentó al despacho de la Secretaría "
+                f"el señor Hugo Pardo Ruiz, con el objeto de tomar posesión del cargo de Miembro del Jurado. {cedula}"
+            )
+            assert jurado_o_posesion(texto).cedula == "1234567"
 
     def test_la_diligencia_que_no_dice_posesion(self):
         texto = (
