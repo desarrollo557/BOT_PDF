@@ -1002,10 +1002,23 @@ _TRATAMIENTO_DE_QUIEN = (
     # «el ciudadano Antonio de J. Prado» (UPD3859676 hoja 76, 2026-12-10).
     r"|DIACONO|PRESBITERO|MONSENOR|CIUDADAN[OA]"
     # «el Pr. Dr. Hugo…», «el Pbro. Sr. J. Tomás…» (UPD3859675 hojas 60 y 323, 2026-12-10).
-    r"|PROF|PR|PBRO)"
+    r"|PROF|PR|PBRO"
+    # «la Sita. María…», «el Ilustrísimo y Reverendísimo Sr. Dr. …» (UPD3859679 hojas 297 y 313, 2026-12-10).
+    r"|SITA|ILUSTRISIMO(?:\W{1,3}Y\W{1,3}REVERENDISIMO)?|REVERENDISIMO|EXCELENTISIMO)"
+)
+#: Quien recibe la posesión no es quien la toma: «se presentó al despacho al Sr.
+#: Decano, el Sr. Hugo…», «se presentó el Sr. Decano el Sr. Luis…» (UPD3859679
+#: hojas 173, 246, 254, 384 y 420, 2026-12-10: el «al Sr.» se llevaba al Decano).
+_NO_ES_QUIEN_TOMA = r"(?!\W{0,3}(?:DECAN|RECTOR|VICERRECTOR|SECRETARI|PRESIDENT|DIRECTOR)\w*\b)"
+#: Lo que el papel pone entre quien toma posesión y «tomar posesión»: «con el fin
+#: de», y como lo deja el lector, «que el fin», «cm. el fin», «en sumo de», «en
+#: petición de» (UPD3859679 hojas 336, 386, 400 y 402, 2026-12-10).
+_CON_EL_FIN = (
+    r"(?:(?:CON|EN|POR|QUE|CM)\W{1,3}EL\W{1,3}(?:OBJETO|FIN|PROPOSITO|OFICIO)|EN\W{1,3}(?:SUMO|PETICION)\W{1,3}DE\W{1,3}TOMAR)"
 )
 _QUIEN_TOMA_POSESION = re.compile(
-    r"\b(?:COMPAREC\w*|SE\W{1,3}PRESENT\w*|PRESENTE\W{1,3}EL)\b.{0,160}?"
+    # «Presentóse al despacho…» (UPD3859679 hoja 159, 2026-12-10).
+    r"\b(?:COMPAREC\w*|SE\W{1,3}PRESENT\w*|PRESENTOSE|PRESENTE\W{1,3}EL)\b.{0,160}?"
     # «de la Facultad de Dutor Miquel Valiente»: la IA leyó «de» por «el».
     # «al Sr. Hugo…» (el lector por «el»), «el S. Dr.», «el C. Dr.»: la letra
     # suelta delante del tratamiento (UPD3859675 hojas 233, 261, 322 y 335, 2026-12-10).
@@ -1013,7 +1026,7 @@ _QUIEN_TOMA_POSESION = re.compile(
     # «el Sr. Dr. Dionisio Arango», «el Sr. Sr. Camilo», «la señorita doctora
     # Paulina», «el Señor Profesor Dr. …»: los tratamientos que siguen tampoco
     # son del nombre.
-    rf"(?:{_TRATAMIENTO_DE_QUIEN}\b\W{{0,3}}){{0,2}}"
+    rf"(?:{_TRATAMIENTO_DE_QUIEN}\b\W{{0,3}}){{0,3}}{_NO_ES_QUIEN_TOMA}"
 )
 #: Quiénes toman posesión, cuando son varios: «se presentaron … los señores:
 #: José Pérez y Diego R. Lara, con el fin de tomar posesión» (UPD3859676
@@ -1034,15 +1047,16 @@ _ENTRE_LOS_POSESIONADOS = re.compile(r"\s*[,;]\s*|\s+Y\s+")
 _QUIEN_ANTES_DE_TOMAR = re.compile(
     # «a presencia del Sr. Dr. … con el fin de tomar» (UPD3859675 hoja 146): con
     # la frase detrás, el «del» no es del Decano.
-    rf"\b(?:EL|LA|AL|DEL)\W{{1,3}}{_TRATAMIENTO_DE_QUIEN}\b\W{{0,3}}(?:{_TRATAMIENTO_DE_QUIEN}\b\W{{0,3}}){{0,2}}"
-    r"(?=[^\n]{0,90}?(?:CON|EN|POR)\W{1,3}EL\W{1,3}(?:OBJETO|FIN|PROPOSITO|OFICIO)\W{1,3}(?:DE\W{1,3})?(?:TOMAR|POSESIONAR))"
+    # «del Sr. Decano y señor Hugo… con el fin» (UPD3859679 hoja 284, 2026-12-10).
+    rf"\b(?:EL|LA|AL|DEL|Y)\W{{1,3}}{_TRATAMIENTO_DE_QUIEN}\b\W{{0,3}}(?:{_TRATAMIENTO_DE_QUIEN}\b\W{{0,3}}){{0,3}}{_NO_ES_QUIEN_TOMA}"
+    rf"(?=[^\n]{{0,90}}?{_CON_EL_FIN}\W{{1,3}}(?:DE\W{{1,3}})?(?:TOMAR|POSESIONAR))"
 )
 #: «compareció ante el Despacho de la Secretaría de la Facultad de Medicina [y
 #: Odont.] Hugo Pardo con el objeto de tomar posesión»: el lector se comió
 #: el «el señor» (UPD3859678 hoja 143, 2026-12-10).
 _QUIEN_SIN_TRATAMIENTO = re.compile(
     r"\bCOMPAREC\w*\b.{0,140}?\bFACULTAD\W{1,3}DE\W{1,3}MEDICINA\b(?:\W{1,3}Y\W{1,3}ODONT\w*)?\W{1,3}"
-    r"(?=[^\n]{0,70}?(?:CON|EN|POR)\W{1,3}EL\W{1,3}(?:OBJETO|FIN|PROPOSITO|OFICIO)\W{1,3}(?:DE\W{1,3})?(?:TOMAR|POSESIONAR))"
+    rf"(?=[^\n]{{0,70}}?{_CON_EL_FIN}\W{{1,3}}(?:DE\W{{1,3}})?(?:TOMAR|POSESIONAR))"
 )
 #: La persona después del cargo: «con el fin de tomar posesión del cargo de
 #: Preparador de Química y Bacteriología el señor Hugo F. Pardo S., para
@@ -1051,16 +1065,28 @@ _QUIEN_TRAS_EL_CARGO = re.compile(
     rf"\bDEL\W{{1,3}}CARGO\W{{1,3}}DE\b[^\n]{{0,120}}?\b(?:EL|LA)\W{{1,3}}{_TRATAMIENTO_DE_QUIEN}\b\W{{0,3}}"
     r"(?P<nombre>[A-Z][A-Z .]{3,60}?)\W{0,3}(?=,|\bPARA\b)"
 )
+#: La persona en la fórmula del juramento: «recibió el juramento de rigor del Sr.
+#: Hugo Pardo, quien prometió…». Cuando la primera mención no se lee -- «de la
+#: Facultad de Sr. … con tres simple copias» -- el papel la repite aquí
+#: (UPD3859679 hojas 357, 370 y 402, 2026-12-10).
+_QUIEN_JURA = re.compile(
+    r"\bRECIBIO\W{1,3}EL\W{1,3}JURAMENTO\W{1,3}(?:DE\W{1,3}(?:RIGOR|USO|LEY)\W{1,3})?"
+    rf"(?:DEL|AL|DE(?:\W{{1,3}}(?:LA|EL))?)\W{{1,3}}(?:[A-Z]\W{{1,3}})?{_TRATAMIENTO_DE_QUIEN}\b\W{{0,3}}"
+    rf"(?:{_TRATAMIENTO_DE_QUIEN}\b\W{{0,3}}){{0,3}}"
+    r"(?P<nombre>[A-Z][A-Z .]{3,60}?)\W{0,3}(?=,|\bQUIEN\b|\bPOR\W{1,3}MEDIO\b)"
+)
 #: Lo que el papel pone entre el nombre y «con el fin» y no es de él: «el señor
 #: Guillermo Taboada Vivero, alumno de esta Facultad, con el fin…», «… Profesor
 #: de esta Facultad» (102 lecturas de posesiones sin persona, 2026-12-07).
 _APOSICION_DEL_NOMBRE = re.compile(
     r",?\W{0,2}\b(?:ALUMN[OA]|PROFESORA?|ESTUDIANTE|CATEDRATICO)\W{1,3}(?:DE\W{1,3}(?:ESTA|LA)|DEL)\b"
+    # «… Pardo Ruiz, Obispo graduado de Teología» (UPD3859679 hoja 297, 2026-12-10).
+    r"|,?\W{0,2}\b(?:ARZ)?OBISPO\b"
 )
 #: Lo que corta el nombre y no lo dice ``_nombre_tras``: «, Titulada», «con el objeto».
 _DETRAS_DEL_NOMBRE = re.compile(
     # «con el oficio de tomar», «por el fin de tomar»: como los deja el lector (UPD3859675 hojas 71 y 248).
-    r"\b(?:TITULAD\w*|(?:CON|EN)\W{1,3}EL\W{1,3}(?:OBJETO|FIN|PROPOSITO|OFICIO)|POR\W{1,3}EL\W{1,3}FIN|A\W{1,3}FIN\W{1,3}DE|MAYOR\W{1,3}DE\W{1,3}EDAD"
+    rf"\b(?:TITULAD\w*|{_CON_EL_FIN}|A\W{{1,3}}FIN\W{{1,3}}DE|MAYOR\W{{1,3}}DE\W{{1,3}}EDAD"
     # «el señor Miguel Ospino, con el fin de tomar posesión» (UPD3859675-3679,
     # 1921-1951): sin el «con el fin», 3.799 de 5.180 lecturas de posesiones se
     # quedaban sin la persona y el PDF salía «POSESION … - PAGINAS» (2026-12-07).
@@ -1070,8 +1096,11 @@ _DETRAS_DEL_NOMBRE = re.compile(
 #: Hasta dónde llega el cargo: lo que el papel pone detrás de él.
 _FIN_DEL_CARGO = (
     # Con cifras: «Anatomía 1 y 2», «del 3er Hospital» (UPD3859675, 2026-12-10).
-    r"(?P<cargo>[A-Z][A-Z0-9 ]{2,200}?)"
-    r"(?=\s*[,.;:(\x22]|\s+(?:CON\s+(?:EL\s+)?SUELDO|(?:PARA|POR)\s+(?:EL\s+|LO\s+|LOS\s+)?(?:QUE|Q|CUAL|CUALES)|EN\s+(?:PROPIEDAD|INTERINIDAD)|QUE\s+(?:HA|FUE|LE|SE)|EN\s+SU\s+(?:CALIDAD|CARACTER)"
+    # Con la cifra delante: «1 Bibliotecario», «5 Prof.» (UPD3859679 hoja 240,
+    # UPD3859675 hoja 224); la cifra suelta no se sabe qué es y se quita.
+    r"(?P<cargo>[A-Z0-9][A-Z0-9 ]{2,200}?)"
+    # «Profesor Interno [?] del curso»: el lector marca así lo que duda.
+    r"(?=\s*[,.;:(\x22\[]|\s+(?:CON\s+(?:EL\s+)?SUELDO|(?:PARA|POR)\s+(?:EL\s+|LO\s+|LOS\s+)?(?:QUE|Q|CUAL|CUALES)|EN\s+(?:PROPIEDAD|INTERINIDAD)|QUE\s+(?:HA|FUE|LE|SE)|EN\s+SU\s+(?:CALIDAD|CARACTER)"
     r"|SEGUN|SEG\w{0,3}N|MEDIANTE|DE\s+FECHA|EN\s+LA\s+FACULTAD|EN\s+REEMPLAZO|EN\s+VIRTUD|POR\s+EL\s+TERMINO"
     r"|POR\s+CUANTO|MIENTRAS|CON\s+FUNCIONES|POR\s+(?:RESOLUCION|DECRETO|EL\s+CONSEJO))\b|\s*$)"
 )
@@ -1083,8 +1112,10 @@ _EL_CARGO = re.compile(
     # «posesionarse en propiedad del curso de Ginecología», «posesión de los
     # cursos de Anatomía» (UPD3859675, 2026-12-10). Lo que no empieza por una
     # palabra de cargo se descarta (``_PALABRA_DE_CARGO``).
-    rf"\bPOSESION(?:ARSE)?{_EN_PROPIEDAD}\W{{1,3}}DE(?:L|\W{{1,3}}LOS)?\W{{1,3}}"
-    rf"(?:(?:CARGOS?|EMPLEOS?|PUESTOS?){_EN_PROPIEDAD}\W{{1,6}}(?:(?:DE|COMO)\W{{1,6}})?)?"
+    # «posesión al cargo», «del cargo cargo de», «del cargo del Practicante»,
+    # «del cargo a Profesor» (UPD3859679 hojas 131, 181, 191 y 265, 2026-12-10).
+    rf"\bPOSESION(?:ARSE)?{_EN_PROPIEDAD}\W{{1,3}}(?:DE(?:L|\W{{1,3}}LOS)?|AL)\W{{1,3}}"
+    rf"(?:(?:CARGOS?|EMPLEOS?|PUESTOS?)(?:\W{{1,3}}CARGO)?{_EN_PROPIEDAD}\W{{1,6}}(?:(?:DE|DEL|COMO|A)\W{{1,6}})?)?"
     + _FIN_DEL_CARGO
 )
 #: El cargo cuando el lector deformó el verbo: «con el fin propósito proximarse
@@ -1120,12 +1151,15 @@ def _el_cargo_de_la_diligencia(plano: str) -> list[str]:
     for patron in (_EL_CARGO, _EL_CARGO_SIN_EL_VERBO):
         for cargo in patron.finditer(plano):
             palabras = cargo.group("cargo").split()
+            if palabras and palabras[0].isdigit():
+                palabras = palabras[1:]
             if sigue := _EL_CARGO_SIGUE.match(plano[cargo.end() :]):
                 palabras += sigue.group("resto").split()
             palabras = palabras[:PALABRAS_DEL_CARGO]
             while palabras and palabras[-1] in _ENLACES_DEL_NOMBRE | {"EN", "EL", "SENOR", "SR", "DR", "DOCTOR"}:
                 palabras.pop()
-            if palabras and _PALABRA_DE_CARGO.fullmatch(palabras[0]):
+            primera = palabras[1:2] if palabras and _ORDINAL_DEL_CARGO.fullmatch(palabras[0]) else palabras[:1]
+            if primera and _PALABRA_DE_CARGO.fullmatch(primera[0]):
                 return palabras
     return []
 
@@ -1170,8 +1204,14 @@ _PALABRA_DE_CARGO = re.compile(
     # «Professor», y el curso que se toma: «posesión del curso de Ginecología».
     r"|PASANTE|ANESTESI|FACULTATIV|PROSECTOR|CUIDADOR|VIGILANTE|PREPARAT|PROFES|CURSOS?\b|ASIGNATURA|CATEDRA"
     # «del cargo de [Profesor de] Clínica de Fisiopatología», «de Disección Anatómica».
-    r"|CLINICA|DISECCION)\w*"
+    r"|CLINICA|DISECCION"
+    # UPD3859679 (2026-12-10): «Síndico de la Facultad», «Sustituto del Anfiteatro»,
+    # «Registrador del Instituto», «Depositario de los instrumentos», «Bachiller
+    # interno», «Preparado de Farmacología», «Encargado», «Vicepresidente», «Primer Vice».
+    r"|SINDIC|SUSTITUT|REGISTRADOR|DEPOSITARI|SUBSECRETARI|BACHILLER|ENCARGAD|PREPARAD|VICE)\w*"
 )
+#: El ordinal delante del cargo: «de Primer Vice del Anfiteatro» (UPD3859679 hoja 23).
+_ORDINAL_DEL_CARGO = re.compile(r"PRIMER[OA]?|SEGUND[OA]|TERCER[OA]?")
 #: Lo que dice el acta que confiere el grado, que también nombra la tesis: «su
 #: Tesis titulada…», «le confirió el título de Doctor», y su examen en el
 #: Paraninfo con el postulante, aunque la capa rompa «examen final de grado»
@@ -1261,6 +1301,9 @@ def _nombre_hasta(plano: str, desde: int) -> str | None:
     # G.» -- son del segundo apellido abreviado: el nombre es lo de antes
     # (UPD3859675 hojas 82 y 282, 2026-12-10).
     entero = re.sub(r"(?:\W+(?:Y\W+)?[A-Z](?:\W+[A-Z])?\b)+\W*$", "", entero) or entero
+    # «Hugo de Pardo Jr.», «Luis Pino Sr.»: el sufijo cierra el nombre y
+    # no es de él (UPD3859679 hojas 37, 93 y 391, 2026-12-10).
+    entero = re.sub(r"\W+(?:JR|SR|JUNIOR)\W*$", "", entero) or entero
     iniciales = re.match(r"^\W*(?:\s*[A-Z]\s*[.,]\s*)+", entero)
     hueco = entero[iniciales.end() :] if iniciales else entero
     nombre = _nombre_tras(hueco)
@@ -1307,12 +1350,20 @@ def _es_del_hueco(palabras: list[str], i: int) -> bool:
     )
 
 
-def _los_posesionados(plano: str) -> list[str]:
-    """Quienes toman posesión en la misma diligencia, en el orden del papel; vacío si no son varios."""
-    quienes = _QUIENES_TOMAN_POSESION.search(plano)
-    if quienes is None:
-        return []
-    trozo = plano[quienes.end() : quienes.end() + 400]
+def _los_posesionados(plano: str, desde: int | None = None) -> list[str]:
+    """Quienes toman posesión en la misma diligencia, en el orden del papel; vacío si no son varios.
+
+    ``desde``: donde empieza la lista cuando el papel la pone tras un solo «el
+    señor» -- «el señor Hugo Pardo, Luis M. Lara y José Pino, en el fin de
+    tomar posesión de los cargos» (UPD3859679 hoja 130, 2026-12-10) --.
+    """
+    tras_uno = desde is not None
+    if desde is None:
+        quienes = _QUIENES_TOMAN_POSESION.search(plano)
+        if quienes is None:
+            return []
+        desde = quienes.end()
+    trozo = plano[desde : desde + 400]
     corte = _DETRAS_DEL_NOMBRE.search(trozo)
     if corte is None:
         return []
@@ -1321,7 +1372,27 @@ def _los_posesionados(plano: str) -> list[str]:
         nombre = _nombre_tras(f"{parte.strip(' .')} ")
         if nombre and es_nombre_de_persona(nombre) and not any(es_palabra_del_papel(p) for p in nombre.split()):
             nombres.append(nombre)
-    return list(dict.fromkeys(nombres))
+    nombres = list(dict.fromkeys(nombres))
+    return nombres if not tras_uno or len(nombres) >= 2 else []
+
+
+def _quien_jura(plano: str) -> str | None:
+    """La persona de la fórmula del juramento -- «recibió el juramento de rigor del Sr. X, quien» --, si es un nombre."""
+    jura = _QUIEN_JURA.search(plano)
+    if jura is None:
+        return None
+    nombre = _nombre_tras(f"{jura.group('nombre').strip(' .')} ")
+    if nombre is None or not es_nombre_de_persona(nombre) or any(es_palabra_del_papel(p) for p in nombre.split()):
+        return None
+    return nombre if sum(1 for p in nombre.split() if len(p) >= 3) >= 2 else None
+
+
+def _quien_antes_de_tomar(plano: str) -> re.Match[str] | None:
+    """El tratamiento más cercano a «con el fin de tomar posesión»: «del Sr. Picano el Sr. Hugo…» es Hugo."""
+    ultimo = None
+    for ultimo in _QUIEN_ANTES_DE_TOMAR.finditer(plano):  # noqa: B007
+        pass
+    return ultimo
 
 
 def jurado_o_posesion(texto: str) -> JuradoOPosesion | None:
@@ -1341,7 +1412,7 @@ def jurado_o_posesion(texto: str) -> JuradoOPosesion | None:
     if es_diligencia_de_posesion(texto):
         quien = (
             _QUIEN_TOMA_POSESION.search(plano)
-            or _QUIEN_ANTES_DE_TOMAR.search(plano)
+            or _quien_antes_de_tomar(plano)
             or _QUIEN_SIN_TRATAMIENTO.search(plano)
         )
         # «Prof. interino», «Portero-Escribiente», «Director ad-honorem» (UPD3859675
@@ -1354,7 +1425,11 @@ def jurado_o_posesion(texto: str) -> JuradoOPosesion | None:
         if nombre is None and not en_blanco and (tras := _QUIEN_TRAS_EL_CARGO.search(plano)):
             candidato = " ".join(p for p in tras.group("nombre").split() if len(p.strip(".")) > 1)
             nombre = candidato if es_nombre_de_persona(candidato) and len(candidato.split()) >= 2 else None
-        varios = [] if nombre or en_blanco else _los_posesionados(plano)
+        varios = [] if nombre or en_blanco else _los_posesionados(plano) or (
+            _los_posesionados(plano, quien.end()) if quien else []
+        )
+        if nombre is None and not varios and not en_blanco:
+            nombre = _quien_jura(plano)
         return JuradoOPosesion(
             titulo=f"{titulo} {SIN_DILIGENCIAR}" if en_blanco else titulo,
             nombre=nombre or (varios[0] if varios else None) or (None if en_blanco else _nombre_de_la_firma(texto)),

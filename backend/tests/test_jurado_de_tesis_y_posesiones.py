@@ -534,6 +534,79 @@ class TestLosParametrosDeLaDiligencia:
         comillas = 'el señor Hugo Pardo, con el fin de tomar posesión del cargo de Practicante Externo del Hospital "Santa Clara", para'
         assert jurado_o_posesion(comillas).titulo == "POSESION DEL CARGO DE PRACTICANTE EXTERNO DEL HOSPITAL"
 
+    def test_quien_recibe_la_posesion_no_es_quien_la_toma(self):
+        # «al Sr. Decano, el Sr. …», «el Sr. Decano el Sr. …»: el Decano recibe.
+        al_decano = (
+            "En Cartagena, a los trece días del mes de abril de 1940 se presentó al despacho al señor Decano, "
+            "el señor Hugo Pardo, en el fin de tomar posesión del cargo de Monitor del curso de Anatomía, para que fue"
+        )
+        assert jurado_o_posesion(al_decano).nombre == "HUGO PARDO"
+        el_decano = "En Cartagena, a 1 de abril de 1946, presentó al Rectorado el Sr. Decano el Sr. Luis Pino Lara con el fin de tomar posesión del cargo de Profesor"
+        assert jurado_o_posesion(el_decano).nombre == "LUIS PINO LARA"
+        mal_leido = "se presentó al despacho del señor Picano el señor Tomas Lara I. con el fin de tomar posesión del cargo de Preparador"
+        assert jurado_o_posesion(mal_leido).nombre == "TOMAS LARA"
+        y_senor = "se presentó el despacho del señor Decano y señor Hugo Pardo Ruiz, con el fin de tomar posesión del cargo de Preparador"
+        assert jurado_o_posesion(y_senor).nombre == "HUGO PARDO RUIZ"
+
+    def test_el_sufijo_y_los_tratamientos_largos_no_son_del_nombre(self):
+        jr = "se presentó al despacho de la Rectoría el señor Hugo de Pardo Jr., con el fin de tomar posesión del cargo de Bibliotecario"
+        assert jurado_o_posesion(jr).nombre == "HUGO DE PARDO"
+        sr = "se presentó al despacho del Sr. Decano, el Sr. Luis Pino Sr. con el fin de tomar posesión del cargo de Practicante"
+        assert jurado_o_posesion(sr).nombre == "LUIS PINO"
+        sita = "se presentó al despacho del Sr. Decano la Sita. María Lara, con el fin de tomar posesión del cargo de Profesora"
+        assert jurado_o_posesion(sita).nombre == "MARIA LARA"
+        obispo = (
+            "se presentó al despacho del Sr. Decano, el Ilustrísimo y Reverendísimo Sr. Dr. Hugo Pardo Ruiz "
+            "Obispo graduado de Teología, con el fin de tomar posesión del cargo de Profesor de Moral"
+        )
+        assert jurado_o_posesion(obispo).nombre == "HUGO PARDO RUIZ"
+        presentose = "Presentóse al despacho del señor Decano, el señor Tomas Lara Pino, con el objeto de tomar posesión del cargo de Practicante"
+        assert jurado_o_posesion(presentose).nombre == "TOMAS LARA PINO"
+
+    def test_con_el_fin_como_lo_deja_el_lector(self):
+        for frase in ("que el fin de", "en sumo de", "en petición de"):
+            texto = f"se presentó al despacho del Sr. Decano el Sr. Hugo Pardo Ruiz {frase} tomar posesión del cargo de Preparador, para que"
+            assert jurado_o_posesion(texto).nombre == "HUGO PARDO RUIZ", frase
+
+    def test_el_nombre_del_juramento_si_el_primero_no_se_lee(self):
+        texto = (
+            "En Cartagena a los 15 días del mes de mayo de 1944 se presentó al despacho del Sr. Decano de la Facultad de "
+            "Sr. Hugo Pardo con tres simple copias, precisión del cargo de Sustituto. El Sr. Decano en presencia del "
+            "infrascrito Secretario recibió el juramento de rigor del Sr. Hugo Pardo Ruiz quien prometió bajo la gravedad"
+        )
+        assert jurado_o_posesion(texto).nombre == "HUGO PARDO RUIZ"
+        # Un apellido solo no es la persona.
+        solo = texto.replace("Sr. Hugo Pardo Ruiz quien", "Sr. Pardo, quien")
+        assert jurado_o_posesion(solo).nombre is None
+
+    def test_varios_tras_un_solo_senor(self):
+        texto = (
+            "se presentó al despacho del señor Decano, el señor Hugo Pardo, Luis M. Lara M. y Tomas Pino Ruiz, "
+            "en el fin de tomar posesión de los cargos de Profesor titular del Hospital"
+        )
+        hallada = jurado_o_posesion(texto)
+        assert hallada.nombre == "HUGO PARDO"
+        assert hallada.otros == ("LUIS LARA", "TOMAS PINO RUIZ")
+
+    def test_el_cargo_como_lo_escribe_el_libro(self):
+        quien = "se presentó al despacho del Sr. Decano el Sr. Hugo Pardo Ruiz, con el fin de tomar posesión "
+        casos = {
+            "del cargo de Síndico de la Facultad, para que fue nombrado": "SINDICO DE LA FACULTAD",
+            "del cargo de Primer Vice del Anfiteatro Anatómico para que fue nombrado": "PRIMER VICE DEL ANFITEATRO ANATOMICO",
+            "del cargo de 1 Bibliotecario de la Facultad, para que fue nombrado": "BIBLIOTECARIO DE LA FACULTAD",
+            "del cargo del Practicante Interno de la Clínica Infantil, para que fue": "PRACTICANTE INTERNO DE LA CLINICA INFANTIL",
+            "del cargo a Profesor del curso de Higiene, pues que fue nombrado": "PROFESOR DEL CURSO DE HIGIENE",
+            "al cargo de Practicante Externo, para que fue nombrado": "PRACTICANTE EXTERNO",
+            "del cargo cargo de Bachiller Interno del Servicio de Pensionados para que": "BACHILLER INTERNO DEL SERVICIO DE PENSIONADOS",
+            'del cargo de "Preparado de Farmacología", para que fue nombrado': "PREPARADO DE FARMACOLOGIA",
+            "del empleo de Depositario de los Laboratorios, para el que fue nombrado": "DEPOSITARIO DE LOS LABORATORIOS",
+            "del cargo de Profesor Interino [?] del curso de Medicina": "PROFESOR INTERINO",
+        }
+        for frase, cargo in casos.items():
+            assert jurado_o_posesion(quien + frase).titulo == f"POSESION DEL CARGO DE {cargo}", frase
+        # Lo que el lector deformó no es un cargo: la diligencia queda sin él.
+        assert jurado_o_posesion(quien + "del cargo de Fidechante Intimo, para que fue").titulo == "DILIGENCIA DE POSESION"
+
     def test_el_mes_abreviado_a_mano(self):
         assert fecha_en_toda_la_hoja("EN CARTAGENA A LOS 11 DIAS DEL MES DE SEPTBRE DE 1936 SE PRESENTO")[0] == date(1936, 9, 11)
 
