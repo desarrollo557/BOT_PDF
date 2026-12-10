@@ -257,7 +257,12 @@ from .control import (
     hilos_que_esperan_turno,
 )
 from .inventory_file import MIN_CHARS
-from .lo_hallado_al_fuid import llevar_lo_hallado
+from .lo_hallado_al_fuid import (
+    el_anio_de_las_vecinas,
+    el_nombre_de_la_vecina,
+    llevar_lo_hallado,
+    que_no_falte_nada,
+)
 from .ports import (
     Band,
     DocumentAssembler,
@@ -2002,6 +2007,9 @@ class InventariarActa:
             self._fechas_fuera_del_orden(source, lecturas, document_name)
             # La lectura probabilística (2026-12-02): el porcentaje de cada dato.
             self._certeza_de_los_datos(lecturas, document_name)
+            # Lo último antes de las filas: ningún dato vacío sin buscarlo en la
+            # hoja entera, en cada una de sus lecturas (el operador, 2026-12-10).
+            self._que_no_falte_nada(lecturas)
             self._report(
                 ProgressEvent(
                     stage=Stage.IDENTIFYING,
@@ -2603,9 +2611,22 @@ class InventariarActa:
         _fechas_del_cuerpo(paginas, lecturas)
         # Lo que el buscador de parámetros ya halló en las hojas y otra lectura
         # confirma llega a la fila: no se queda en el informe (2026-12-10).
-        hallado = llevar_lo_hallado(lecturas, self._parametros)
+        hallado = el_anio_de_las_vecinas(lecturas, el_nombre_de_la_vecina(lecturas, llevar_lo_hallado(lecturas, self._parametros)))
         if hallado.llevados or hallado.en_duda:
             self._lo_hallado = hallado.como_dict()
+
+    def _que_no_falte_nada(self, lecturas: list[_Lectura]) -> None:
+        """Cada dato vacío, buscado en la hoja entera; lo hallado se suma a ``lo_hallado_al_fuid``."""
+        hallado = que_no_falte_nada(lecturas)
+        if not (hallado.llevados or hallado.en_duda):
+            return
+        previo = self._lo_hallado or {"llevados": 0, "en_duda": 0, "detalle": []}
+        nuevo = hallado.como_dict()
+        self._lo_hallado = {
+            "llevados": int(previo["llevados"]) + nuevo["llevados"],
+            "en_duda": int(previo["en_duda"]) + nuevo["en_duda"],
+            "detalle": [*previo["detalle"], *nuevo["detalle"]],
+        }
 
     def _releer_con_tinta_clara(self, source: PageSource, lecturas: list[_Lectura]) -> None:
         """La hoja de cada acta a la que le falta algo, leída otra vez con la tinta oscurecida.
@@ -5893,6 +5914,11 @@ def _por_la_resolucion_de_la_ceremonia(lecturas: list[_Lectura], paginas: Sequen
         acta = lectura.acta
         if acta.rotulo != ROTULO_DE_GRADO or acta.fecha is not None or de_la_ceremonia is None:
             continue
+        if str(acta.titulo or "").startswith(TITULOS_QUE_NO_SON_DE_GRADO):
+            # La diligencia de posesión y el Jurado de Tesis no son de ninguna
+            # ceremonia: la portada del libro de posesiones de 1946-1947 le daba
+            # su 25-04-1946 a la del 3 de mayo (UPD3859676 hoja 9, 2026-12-10).
+            continue
         if acta.examen is not None:
             # El examen manuscrito no es de una ceremonia: la resolución de 1972
             # que abre «ACTAS DE GRADO 1960-1965» le daba su fecha a los
@@ -6432,12 +6458,23 @@ def _con_el_estandar(
 
 
 def _lo_del_papel(fila: FilaDeActa | None) -> list[str]:
-    """Lo que la fila leyó en su papel y distingue a su PDF: la fecha y el folio de la esquina."""
+    """Lo que la fila leyó en su papel y distingue a su PDF: su número, la fecha y el folio de la esquina.
+
+    La diligencia de posesión y el acta del Jurado de Tesis llevan su número
+    impreso, «Diligencia de Posesión No. 12»: es lo que la identifica en el
+    libro, antes que el folio de la esquina («18_JUAN PEREZ - DILIGENCIA DE
+    POSESION - FOLIO 9», UPD3859677, 2026-12-10).
+    """
     if fila is None:
         return []
+    numero = fila.numero if fila.numero and str(fila.titulo or "").startswith(TITULOS_QUE_NO_SON_DE_GRADO) else None
     fecha = fila.fecha if fila.fecha and fila.fecha != NO_APLICA else None
     folio = fila.folio_inicial if isinstance(fila.folio_inicial, int) and fila.folio_inicial > 0 else None
-    return [*([fecha] if fecha else []), *([f"FOLIO {folio}"] if folio and not fecha else [])]
+    return [
+        *([f"No. {numero}"] if numero else []),
+        *([fecha] if fecha else []),
+        *([f"FOLIO {folio}"] if folio and not fecha else []),
+    ]
 
 
 def _con_el_titulo_del_libro(
@@ -7481,6 +7518,57 @@ def _deducir_en(filas: list[dict[str, object]]) -> None:
 
 def _folio(valor: object) -> int | None:
     return valor if isinstance(valor, int) and not isinstance(valor, bool) else None
+
+
+def clave_natural(nombre: str) -> list[tuple[int, int | str]]:
+    """El nombre con sus números como números: «2N°…» antes que «10N°…»."""
+    return [(0, int(trozo)) if trozo.isdigit() else (1, trozo.lower()) for trozo in re.split(r"(\d+)", nombre) if trozo]
+
+
+def puesto_en_su_carpeta(nombre: str, hermanos: Collection[str]) -> int:
+    """El puesto de un PDF entre los de su carpeta, desde 1, en el orden natural del FUID.
+
+    Es el «NN_» del acta suelta (el operador, 2026-12-10, UPD3859771): las diez
+    actas sueltas de la UPD salían todas «01_» porque cada PDF de origen se
+    numeraba solo, y la carpeta quedaba en otro orden que su FUID. Con su
+    puesto, la carpeta y el inventario van en el mismo orden: el de
+    ``inventario_de_la_carpeta``, que es el de los archivos del cliente.
+    """
+    todos = sorted({*hermanos, nombre}, key=clave_natural)
+    return todos.index(nombre) + 1
+
+
+#: El PDF de una fila en su columna de resultado: «Dividido en 03_X.pdf» o
+#: «Ya era un acta…; se entrega como 01_X.pdf».
+_SU_PDF = re.compile(r"(?:^Dividido en |; se entrega como )((\d+)_.+\.pdf)$", re.IGNORECASE)
+
+
+def orden_que_no_casa(filas: Sequence[Mapping[str, object]]) -> list[str]:
+    """Dónde el orden del FUID no es el de los PDF en su carpeta; vacío si casan (el operador, 2026-12-10).
+
+    «Que la posición en la que estén en la carpeta esté en el orden en el
+    inventario, y como estén en el inventario, que estén en la carpeta.» Con
+    las filas ya en el orden del FUID, cada PDF lleva delante su «NN_», que es
+    su sitio en la carpeta donde queda: el acta suelta en la de su UPD, el
+    acta de un libro dividido en la del libro. En cada carpeta, el «NN_» tiene
+    que crecer fila a fila; puede repetirse sólo en filas seguidas del mismo
+    PDF (el acta colectiva). Cada desorden se dice con los dos PDF.
+    """
+    fallas: list[str] = []
+    ultimo: dict[str, tuple[int, str]] = {}
+    for fila in filas:
+        hallado = _SU_PDF.search(str(fila.get("resultado") or "").strip())
+        if hallado is None:
+            continue
+        pdf, numero = hallado.group(1), int(hallado.group(2))
+        carpeta = str(fila.get("carpeta") or "")
+        if hallado.group(0).lower().startswith("dividido"):
+            carpeta = f"{carpeta}/{Path(str(fila.get('archivo') or '')).stem}"
+        antes = ultimo.get(carpeta)
+        if antes is not None and (numero < antes[0] or (numero == antes[0] and pdf != antes[1])):
+            fallas.append(f"«{pdf}» va en el FUID después de «{antes[1]}», pero en la carpeta va antes o en el mismo puesto")
+        ultimo[carpeta] = (numero, pdf)
+    return fallas
 
 
 def _orden_natural(fila: Mapping[str, object]) -> list[object]:

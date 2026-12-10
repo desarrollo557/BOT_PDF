@@ -107,11 +107,37 @@ def una_vez(nombre: str) -> str:
     vez, como la escribe el papel. Cada mitad lleva por lo menos dos palabras:
     «PORTO PORTO» son dos apellidos, no una persona dos veces.
     """
-    palabras = nombre.split()
+    palabras = _sin_lo_pegado(nombre.split())
     mitad = len(palabras) // 2
     if mitad >= 2 and len(palabras) % 2 == 0 and sorted(palabras[:mitad]) == sorted(palabras[mitad:]):
         return " ".join(palabras[:mitad])
-    return nombre
+    return " ".join(palabras) if len(palabras) != len(nombre.split()) else nombre
+
+
+#: Lo que el lector pega al final de un apellido cuando la frase sigue: «Pinedo- con el objeto».
+_PEGADO_AL_FINAL = ("CON", "DEL", "EL", "EN", "DE", "Y")
+#: Lo que tiene que quedar de la palabra sin lo pegado para ser otra del nombre.
+_LETRAS_DE_LA_RAIZ = 4
+
+
+def _sin_lo_pegado(palabras: list[str]) -> list[str]:
+    """Las palabras sin la que es otra del mismo nombre con un conector pegado.
+
+    «RAFAEL LARA PINEDOCON PINEDO» (UPD3859677 hoja 91, 2026-12-10):
+    el lector pegó el «con el objeto» al apellido, y el voto lo dejó dos
+    veces. Sólo si la raíz está entera en el nombre: «FALCON» o «CALDERON»
+    solos no se tocan.
+    """
+    restantes = []
+    for orden, palabra in enumerate(palabras):
+        otras = set(palabras[:orden] + palabras[orden + 1 :])
+        if any(
+            palabra.endswith(pegado) and len(palabra) - len(pegado) >= _LETRAS_DE_LA_RAIZ and palabra[: -len(pegado)] in otras
+            for pegado in _PEGADO_AL_FINAL
+        ):
+            continue
+        restantes.append(palabra)
+    return restantes
 
 
 def mas_de_una_persona(nombre: str) -> bool:

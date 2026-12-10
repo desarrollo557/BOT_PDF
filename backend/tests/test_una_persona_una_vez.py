@@ -28,6 +28,14 @@ class TestLaPiezaComun:
         assert una_vez("PORTO PORTO") == "PORTO PORTO"
         assert una_vez("TOMAS RAFAEL PINO PINO") == "TOMAS RAFAEL PINO PINO"
 
+    def test_el_apellido_con_la_frase_pegada_se_quita(self) -> None:
+        # «Pinedo- con el objeto» dejó «PINEDOCON PINEDO» (2026-12-10).
+        assert una_vez("TOMAS LARA PINOCON PINO") == "TOMAS LARA PINO"
+
+    def test_un_apellido_que_termina_igual_no_se_toca(self) -> None:
+        assert una_vez("HUGO BARRIOS FALCON") == "HUGO BARRIOS FALCON"
+        assert una_vez("ANA CALDERON RUIZ") == "ANA CALDERON RUIZ"
+
     def test_el_alumno_con_su_padre_y_el_oficio_es_mas_de_una_persona(self) -> None:
         assert mas_de_una_persona("LARA PINO TOMAS RAFAEL LARA CONTADOR")
 

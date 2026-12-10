@@ -23,6 +23,7 @@ from resolutions.domain.acta_grado import (
     actas_de_grado_del_pdf,
     asunto_del_graduado,
     clase_de_hoja,
+    dia_y_mes_sin_anio,
     es_nombre_de_persona,
     fecha_de_grado_y_como,
     identificador_del_acta,
@@ -356,3 +357,115 @@ class TestLaFechaEnTodaLaHoja:
     def test_la_cedula_y_el_folio_no_son_fechas(self):
         assert fecha_de_grado_y_como("211 se presentó el señor X, c.c. 1086419, al 2% del sueldo")[0] is None
 
+
+
+class TestLaPosesionDeVarios:
+    """Quiénes toman posesión, también cuando son varios o el lector partió la frase (2026-12-10).
+
+    Del libro de posesiones de 1946-1947, con nombres inventados: siete
+    diligencias salían sin persona y el PDF por su identificador.
+    """
+
+    def test_los_senores_el_primero_nombra_y_los_demas_van_aparte(self):
+        texto = (
+            "En Cartagena, a tres (3) de Mayo de 1946. Se presentaron al Despacho de la Secretaría los Señores "
+            "Mario Tovar B. y Julio Prado Ríos con el fin de tomar posesión del cargo de Practicantes "
+            "Externos del Hospital"
+        )
+        hallada = jurado_o_posesion(texto)
+        assert hallada.nombre == "MARIO TOVAR"
+        assert hallada.otros == ("JULIO PRADO RIOS",)
+
+    def test_varios_separados_por_comas(self):
+        texto = (
+            "Se presentaron al despacho de la Secretaría, los Srs. Luis Peralta Cano, Hugo Barrios Fal- con y "
+            "Pedro Ortiz Gómez, con el fin de tomar posesión de los cargos de Examinadores"
+        )
+        hallada = jurado_o_posesion(texto)
+        assert hallada.nombre == "LUIS PERALTA CANO"
+        assert hallada.otros == ("HUGO BARRIOS FALCON", "PEDRO ORTIZ GOMEZ")
+
+    def test_la_palabra_posesion_deformada_sigue_siendo_una_diligencia(self):
+        # «tomar poso- / sión»: salía como hoja de ceremonia, sin fila.
+        texto = "Se presentaron al Secretario, los señores: Mario Tovar / y Julio Prado; con el fin de tomar poso-\nsión del cargo"
+        assert clase_de_hoja(texto) == GRADUADO
+        assert jurado_o_posesion(texto).nombre == "MARIO TOVAR"
+
+    def test_el_ciudadano_es_quien_toma_posesion(self):
+        texto = "se presentó al Despacho de la Secretaría, el ciudadano Antonio Rúa Ospino, con el fin de tomar posesión del cargo"
+        assert jurado_o_posesion(texto).nombre == "ANTONIO RUA OSPINO"
+
+    def test_el_guion_antes_de_con_el_objeto_no_pega_la_frase_al_apellido(self):
+        # «Pinedo- con el objeto» daba «PINEDOCON» (UPD3859677 hoja 91).
+        texto = (
+            "compareció ante el Despacho de la Secretaría de la Facultad de Medicina el Señor\n"
+            "Rafael Ospino Mendoza- con el objeto de tomar posesión del cargo de Ayudante de Laboratorios"
+        )
+        assert jurado_o_posesion(texto).nombre == "RAFAEL OSPINO MENDOZA"
+
+    def test_la_fecha_del_formulario_sin_de_antes_del_anio(self):
+        texto = "En Cartagena, a los 16- días del mes de Enero 1948-\ncompareció ante el Despacho"
+        assert fecha_de_grado_y_como(texto)[0] == date(1948, 1, 16)
+
+    def test_el_anio_con_puntos_entre_las_cifras(self):
+        # «3 de Mayo de 1.9.46»: la hoja 9 salía con la fecha de la portada.
+        texto = "En Cartagena, a tres (3) de Mayo de 1.9.46. Se presentaron al Despacho"
+        assert fecha_de_grado_y_como(texto)[0] == date(1946, 5, 3)
+
+    def test_el_numero_con_guion_al_final_del_renglon(self):
+        # «Diligencia de Posesión No. 3- En Cartagena»: el guion pegaba «3EN».
+        texto = (
+            "Diligencia de Posesión No. 3-\nEn Cartagena, a 25 de Abril de 1946. Se presentó al Despacho "
+            "el Señor Ernesto Pardo Ruiz, con el fin de tomar posesión del cargo"
+        )
+        assert jurado_o_posesion(texto).numero == "3"
+
+
+class TestLosParametrosDeLaDiligencia:
+    """Cada parámetro que la diligencia trae, extraído aunque lo diga a su manera (2026-12-10)."""
+
+    def test_la_cedula_de_identidad_con_su_numero(self):
+        texto = (
+            "En Cartagena, a 2 de Mayo de 1946, se presentó al Despacho de la Secretaría el Sr. Ernesto Pardo Ruiz, "
+            "con el fin de tomar posesión del cargo de Alumno Interno; el posesionado presentó su cédula de "
+            "identidad N° 2586559 de Cúcuta"
+        )
+        assert jurado_o_posesion(texto).cedula == "2586559"
+
+    def test_la_cedula_corta_de_la_firma(self):
+        texto = (
+            "En Cartagena a 13 de mayo de 1946. Se presentó al Despacho de la Secretaría, el señor Hugo Pardo, "
+            "con el fin de tomar posesión del cargo de Externo.\nEl Posesionado\nHugo Pardo\nC#209188 Bogotá"
+        )
+        assert jurado_o_posesion(texto).cedula == "209188"
+
+    def test_la_diligencia_que_no_dice_posesion(self):
+        texto = (
+            "En Cartagena a 13 de mayo de 1946. Se presentó al Despacho de la Secretaría, el señor Hugo Pardo,\n"
+            "con el fin de tomar el cargo de Externo del Hospital"
+        )
+        hallada = jurado_o_posesion(texto)
+        assert hallada is not None and hallada.nombre == "HUGO PARDO"
+
+    def test_el_nombre_de_la_firma_cuando_el_cuerpo_no_lo_dice(self):
+        texto = (
+            "En Cartagena, a 23 de diciembre de 1946. con el fin de tomar posesión del cargo de Practicante.\n"
+            "El Decano\nX\nEl Posesionado\nA. Pardo Ruiz\n"
+        )
+        assert jurado_o_posesion(texto).nombre == "A PARDO RUIZ"
+
+    def test_la_firma_ilegible_o_el_cuerpo_no_son_un_nombre(self):
+        texto = (
+            "con el fin de tomar posesión del cargo. el Posesionado susodicho suscribió de ce f.\n"
+            "El Posesionado\nAmañuezapara\n"
+        )
+        assert jurado_o_posesion(texto).nombre is None
+
+    def test_el_dia_y_el_mes_sin_el_anio(self):
+        assert dia_y_mes_sin_anio("En Cartagena, a los veinte y ocho días del mes de Noviembre, se presentó") == (28, 11)
+        assert dia_y_mes_sin_anio("a los veinti y ocho días del mes de Noviembre, se") == (28, 11)
+        assert dia_y_mes_sin_anio("En Cartagena, a 5 de Junio. Se presentó") == (5, 6)
+
+    def test_con_el_anio_no_es_una_fecha_sin_anio(self):
+        assert dia_y_mes_sin_anio("a los veinte y ocho días del mes de Noviembre de 1946") is None
+        assert dia_y_mes_sin_anio("a 5 de Junio de 1.946") is None

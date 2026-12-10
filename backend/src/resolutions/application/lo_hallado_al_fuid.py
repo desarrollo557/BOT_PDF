@@ -30,12 +30,18 @@ propio agente (el revisor de nombres, el padrón y el voto de las lecturas).
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Any
 
-from ..domain.acta_grado import fecha_de_grado_y_como
+from ..domain.acta_grado import (
+    TITULOS_QUE_NO_SON_DE_GRADO,
+    dia_y_mes_sin_anio,
+    fecha_de_grado_y_como,
+    jurado_o_posesion,
+)
 
 #: Desde qué probabilidad del buscador se mira una cédula (las de UPD3859676
 #: iban de 0,07 a 0,99; las buenas, por encima de 0,9).
@@ -149,6 +155,117 @@ def llevar_lo_hallado(lecturas: Sequence[Any], parametros: Mapping[int, Sequence
     return resultado
 
 
+#: Desde cuántas letras un apellido de la vecina se busca en la hoja.
+LETRAS_DEL_APELLIDO = 5
+
+
+def _plano(texto: str) -> str:
+    sin_tildes = unicodedata.normalize("NFD", texto).encode("ascii", "ignore").decode()
+    return re.sub(r"[^A-Z]+", " ", sin_tildes.upper())
+
+
+def el_nombre_de_la_vecina(lecturas: Sequence[Any], resultado: LoHallado | None = None) -> LoHallado:
+    """El acta sin persona que repite a la de al lado: su borrador, o la misma diligencia copiada.
+
+    UPD3859676 hoja 24 (2026-12-10): «el señor W. H. A. Navarrete», una
+    diligencia empezada y dejada sin firmar; la 25, del mismo día, es la de
+    Wilfrido Navarrete. Dos fuentes iguales: la misma fecha y el apellido de la
+    vecina escrito en esta hoja. Nunca sin fecha, ni con dos vecinas que
+    casen: eso es duda, no un nombre.
+    """
+    resultado = resultado if resultado is not None else LoHallado()
+    for sesion, lectura in enumerate(lecturas, start=1):
+        acta = lectura.acta
+        if getattr(lectura.tramo, "ceremonia", False) or acta.nombre or acta.fecha is None:
+            continue
+        textos = " ".join(_plano(texto) for texto, _peso in getattr(lectura, "textos", ()) or ())
+        palabras = set(textos.split())
+        casan = []
+        for vecina in (lecturas[i] for i in (sesion - 2, sesion) if 0 <= i < len(lecturas)):
+            nombre = getattr(vecina.acta, "nombre", None)
+            if getattr(vecina.tramo, "ceremonia", False) or not nombre or vecina.acta.fecha != acta.fecha:
+                continue
+            apellidos = [p for p in _plano(nombre).split()[1:] if len(p) >= LETRAS_DEL_APELLIDO]
+            # El apellido entero, también partido por el lector: «Nava rrete».
+            if apellidos and any(p in palabras or p in textos.replace(" ", "") for p in apellidos):
+                casan.append(nombre)
+        if len(set(casan)) != 1:
+            continue
+        nombre = casan[0]
+        lectura.acta = replace(acta, nombre=nombre)
+        resultado.llevados.append(Llevado(sesion, "nombre", nombre, lectura.tramo.desde, "el acta vecina del mismo día"))
+        lectura.razonado.append(
+            f"el nombre {nombre} es el del acta vecina del mismo día, cuyo apellido trae esta hoja: "
+            "es su borrador o su copia; revíselo en el papel"
+        )
+    return resultado
+
+
+def _vecina_con_fecha(lecturas: Sequence[Any], sesion: int, paso: int) -> date | None:
+    """La fecha de la acta más cercana hacia ``paso`` (-1 antes, +1 después) que la tiene; ``None`` si ninguna."""
+    i = sesion - 1 + paso
+    while 0 <= i < len(lecturas):
+        vecina = lecturas[i]
+        if not getattr(vecina.tramo, "ceremonia", False) and vecina.acta.fecha is not None:
+            return vecina.acta.fecha
+        i += paso
+    return None
+
+
+def el_anio_de_las_vecinas(lecturas: Sequence[Any], resultado: LoHallado | None = None) -> LoHallado:
+    """El año que la hoja no dice, del de sus vecinas: «a los veinte y ocho días del mes de Noviembre» (2026-12-10).
+
+    UPD3859676 hojas 50 y 52: la diligencia dice el día y el mes y calla el
+    año, y la fila salía en N/A. Dos fuentes: el día y el mes del papel -- y
+    todas sus lecturas que lo dicen, iguales --, y el año de las actas de
+    antes y de después. Si las dos son del mismo año, ése; si el libro cambia
+    de año entre ellas, el único en que la fecha cae entre las dos. Si no,
+    nada: se dice lo leído, para revisarlo en el papel.
+    """
+    resultado = resultado if resultado is not None else LoHallado()
+    for sesion, lectura in enumerate(lecturas, start=1):
+        acta = lectura.acta
+        if getattr(lectura.tramo, "ceremonia", False) or acta.fecha is not None:
+            continue
+        leidos = {
+            hallado
+            for texto, _peso in getattr(lectura, "textos", ()) or ()
+            if texto and (hallado := dia_y_mes_sin_anio(texto)) is not None
+        }
+        if len(leidos) != 1:
+            continue
+        dia, mes = next(iter(leidos))
+        antes, despues = _vecina_con_fecha(lecturas, sesion, -1), _vecina_con_fecha(lecturas, sesion, 1)
+        if antes is None or despues is None:
+            continue
+        posibles = []
+        for anio in sorted({antes.year, despues.year}):
+            try:
+                fecha = date(anio, mes, dia)
+            except ValueError:
+                continue
+            if antes.year == despues.year or antes <= fecha <= despues:
+                posibles.append(fecha)
+        texto_leido = f"{dia:02d}-{mes:02d}"
+        if len(posibles) != 1:
+            resultado.en_duda.append(Llevado(sesion, "fecha", texto_leido, lectura.tramo.desde, "el día y el mes, sin el año"))
+            lectura.razonado.append(
+                f"la fecha: el papel dice el día y el mes ({texto_leido}) sin el año, y las actas vecinas "
+                f"({antes.strftime('%d-%m-%Y')} y {despues.strftime('%d-%m-%Y')}) no dicen cuál: revíselo en el papel"
+            )
+            continue
+        fecha = posibles[0]
+        lectura.acta = replace(acta, fecha=fecha)
+        resultado.llevados.append(
+            Llevado(sesion, "fecha", fecha.strftime("%d-%m-%Y"), lectura.tramo.desde, "el día y el mes del papel, el año de las vecinas")
+        )
+        lectura.razonado.append(
+            f"la fecha {fecha.strftime('%d-%m-%Y')}: el papel dice el día y el mes sin el año, y el año "
+            f"{fecha.year} es el de las actas vecinas ({antes.strftime('%d-%m-%Y')} y {despues.strftime('%d-%m-%Y')})"
+        )
+    return resultado
+
+
 def _llevar_la_fecha(lectura: Any, sesion: int, hallados: list, anios: tuple[int, int] | None, resultado: LoHallado) -> None:
     if not hallados:
         return
@@ -193,3 +310,89 @@ def _llevar_la_cedula(lectura: Any, sesion: int, hallados: list, resultado: LoHa
     lectura.razonado.append(
         f"la cédula {cedula} la halló el buscador en la hoja {pagina} («{_cita(hallado)}») tras «C.C.»"
     )
+
+
+#: Desde cuántas lecturas iguales de la hoja se lleva un dato a la fila: dos
+#: fuentes iguales, el margen mínimo del bot (2026-12-03).
+LECTURAS_QUE_CONFIRMAN = 2
+
+
+def _lo_que_dice_cada_lectura(texto: str, de_posesion: bool) -> dict[str, str]:
+    """Lo que una lectura de la hoja dice de cada dato, buscado en la hoja entera."""
+    dice: dict[str, str] = {}
+    fecha, _como = fecha_de_grado_y_como(texto)
+    if fecha is not None:
+        dice["fecha"] = fecha.strftime("%d-%m-%Y")
+    if de_posesion and (propia := jurado_o_posesion(texto)) is not None:
+        for campo in ("nombre", "numero", "cedula"):
+            if valor := getattr(propia, campo):
+                dice[campo] = str(valor)
+    return dice
+
+
+def que_no_falte_nada(lecturas: Sequence[Any], resultado: LoHallado | None = None) -> LoHallado:
+    """Ningún dato vacío sin buscarlo antes en toda la hoja, en cada una de sus lecturas (el operador, 2026-12-10).
+
+    «Que no pueda faltar esos parámetros, y que esté 100 % seguro, anclado a
+    la hoja y al papel, de que no existen de verdad antes de no llevarlos.»
+    Para cada dato vacío -- la fecha; y en la diligencia de posesión y el
+    Jurado de Tesis, también la persona, su número y su cédula -- se lee la
+    hoja entera en cada una de sus lecturas (la capa, el OCR, la IA):
+
+    * si dos o más dicen lo mismo, eso va a la fila, y se dice de dónde salió;
+    * si sólo una lo dice, o dicen cosas distintas, no se inventa: la fila
+      dice lo que se leyó, para revisarlo en el papel;
+    * si ninguna lo trae, la fila lo dice: «no está en el papel», con cuántas
+      lecturas de la hoja entera se miraron.
+
+    Así una celda vacía siempre dice por qué lo está.
+    """
+    resultado = resultado if resultado is not None else LoHallado()
+    for sesion, lectura in enumerate(lecturas, start=1):
+        if getattr(lectura.tramo, "ceremonia", False):
+            continue
+        acta = lectura.acta
+        de_posesion = str(getattr(acta, "titulo", None) or "").startswith(TITULOS_QUE_NO_SON_DE_GRADO)
+        campos = ["fecha"] if acta.fecha is None and not getattr(lectura, "fecha_parcial", None) else []
+        if de_posesion:
+            campos += [campo for campo in ("nombre", "numero", "cedula") if not getattr(acta, campo, None)]
+        textos = [texto for texto, _peso in getattr(lectura, "textos", ()) or () if texto and texto.strip()]
+        if not campos or not textos:
+            continue
+        dichos = [_lo_que_dice_cada_lectura(texto, de_posesion) for texto in textos]
+        for campo in campos:
+            valores = [dicho[campo] for dicho in dichos if campo in dicho]
+            if not valores and len(textos) < LECTURAS_QUE_CONFIRMAN:
+                # Una sola lectura no basta para decir que el papel no lo trae.
+                resultado.en_duda.append(Llevado(sesion, campo, "", lectura.tramo.desde, "la hoja entera"))
+                lectura.razonado.append(
+                    f"{_COMO_SE_DICE[campo]}: no se halló en la única lectura de la hoja entera; revíselo en el papel"
+                )
+                continue
+            if not valores:
+                lectura.razonado.append(
+                    f"{_COMO_SE_DICE[campo]}: no está en el papel; se buscó en la hoja entera, en sus {len(textos)} lecturas"
+                )
+                continue
+            cuenta: dict[str, int] = {}
+            for valor in valores:
+                cuenta[valor] = cuenta.get(valor, 0) + 1
+            valor, veces = max(cuenta.items(), key=lambda par: par[1])
+            unico = list(cuenta.values()).count(veces) == 1
+            if veces >= LECTURAS_QUE_CONFIRMAN and unico:
+                nuevo = datetime.strptime(valor, "%d-%m-%Y").date() if campo == "fecha" else valor
+                lectura.acta = replace(lectura.acta, **{campo: nuevo})
+                resultado.llevados.append(Llevado(sesion, campo, valor, lectura.tramo.desde, "la hoja entera"))
+                lectura.razonado.append(
+                    f"{_COMO_SE_DICE[campo]} {valor}: la dicen {veces} de las {len(textos)} lecturas de la hoja entera"
+                )
+            else:
+                leidos = " / ".join(f"«{v}»" for v in cuenta)
+                resultado.en_duda.append(Llevado(sesion, campo, ", ".join(cuenta), lectura.tramo.desde, "la hoja entera"))
+                lectura.razonado.append(
+                    f"{_COMO_SE_DICE[campo]}: en el papel se leyó {leidos} y ninguna lectura lo confirma: revíselo en el papel"
+                )
+    return resultado
+
+
+_COMO_SE_DICE = {"fecha": "la fecha", "nombre": "la persona", "numero": "el número", "cedula": "la cédula"}

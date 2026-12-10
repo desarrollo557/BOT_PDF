@@ -544,6 +544,12 @@ class FolderRun:
     #: espejo: {nombre en minúsculas: el origen que lo tiene}. Dos sueltas que
     #: se llamaran igual se pisaban al copiar (la revisión, 2026-11-13).
     nombres_de_sueltas: dict[str, dict[str, str]] = field(default_factory=dict, repr=False)
+    #: Los PDF de cada carpeta del origen, por su nombre, tal como los lista el
+    #: recorrido: con ellos cada acta suelta toma su puesto en la carpeta, el
+    #: «NN_» que la deja en el orden de su FUID (2026-12-10).
+    pdfs_de_la_carpeta: dict[str, set[str]] = field(default_factory=dict, repr=False)
+    #: Las carpetas cuyo desorden entre el FUID y sus PDF ya se avisó.
+    orden_avisado: set[str] = field(default_factory=set, repr=False)
     #: Qué orígenes reclaman cada nombre en las constancias de cada carpeta
     #: espejo, con la versión de su carpeta de constancias: se leían todas
     #: por cada acta suelta, bajo el cerrojo de la corrida (H5, 2026-12-09).
@@ -2622,6 +2628,9 @@ class FolderRunner:
                         yield cortar()
                     raise elemento.error
                 path, huella = elemento
+                # Todos, también lo ya tomado: el puesto de cada acta suelta se
+                # cuenta entre todos los PDF de su carpeta.
+                run.pdfs_de_la_carpeta.setdefault(str(path.parent), set()).add(path.name)
                 # Lo ya tomado y lo que ya está en la cola o en la segunda pasada:
                 # al recorrer otra vez tras una caída del origen, se encolaba de
                 # nuevo y se leía (y pagaba) dos veces (2026-11-25).
@@ -5962,6 +5971,7 @@ class FolderRunner:
         if filas:
             # El nombre del acta suelta, antes de anotar sus filas: si ya es el
             # de otro PDF de su carpeta, se entrega con el del cliente.
+            filas = self._con_su_puesto_en_la_carpeta(run, job, origin, filas)
             filas = self._sin_pisar_otra_suelta(run, job, origin, filas)
             # La carpeta de cada fila es su ruta desde la raíz elegida: con
             # subcarpetas, «00C003284\UPD3859772» y no sólo «UPD3859772». Es lo
@@ -6451,6 +6461,36 @@ class FolderRunner:
         """
         return self._en_destino(run, self._carpeta_de(run, origin))
 
+    def _con_su_puesto_en_la_carpeta(
+        self, run: FolderRun, job: Job, origin: Path, filas: list[dict]
+    ) -> list[dict]:
+        """El acta suelta con su puesto entre los PDF de su carpeta delante, y su fila con el mismo nombre.
+
+        UPD3859771 (el operador, 2026-12-10): diez PDF que ya eran un acta cada
+        uno salían todos «01_ACTA DE CONSEJO…», porque cada PDF de origen se
+        numeraba solo, y la carpeta -- ordenada por el nombre -- quedaba en
+        otro orden que su FUID. Con su puesto (``puesto_en_su_carpeta``), el
+        «1N°…» del cliente es «01_», el «10N°…» es «10_», y la carpeta va en
+        el orden de las filas del FUID.
+        """
+        from ..application.acta_consejo import puesto_en_su_carpeta
+
+        report = job.report or {}
+        viejo = Path(str(report.get("nombre_del_pdf") or "")).name.strip()
+        if not viejo or not re.match(r"^\d+_", viejo):
+            return filas
+        hermanos = run.pdfs_de_la_carpeta.get(str(origin.parent), set())
+        nuevo = re.sub(r"^\d+_", f"{puesto_en_su_carpeta(origin.name, hermanos):02d}_", viejo, count=1)
+        if nuevo == viejo:
+            return filas
+        report["nombre_del_pdf"] = nuevo
+        renombradas = [
+            {clave: valor.replace(viejo, nuevo) if isinstance(valor, str) else valor for clave, valor in fila.items()}
+            for fila in filas
+        ]
+        report["inventario_actas"] = renombradas
+        return renombradas
+
     def _sin_pisar_otra_suelta(
         self, run: FolderRun, job: Job, origin: Path, filas: list[dict]
     ) -> list[dict]:
@@ -6699,6 +6739,17 @@ class FolderRunner:
                 with run.cerrojo:
                     run.inventario_error = explicar_fallo(error)
 
+    def _validar_el_orden(self, run: FolderRun, carpeta: str, ordenadas: list[dict]) -> None:
+        """Avisa, una vez por carpeta, si el orden del FUID no es el de sus PDF en la carpeta (2026-12-10)."""
+        from ..application.acta_consejo import orden_que_no_casa
+
+        fallas = orden_que_no_casa(ordenadas)
+        if not fallas or carpeta in run.orden_avisado:
+            return
+        run.orden_avisado.add(carpeta)
+        mas = f" (y {len(fallas) - 1} más)" if len(fallas) > 1 else ""
+        self._avisar(run, f"«{carpeta}»: el FUID y la carpeta no van en el mismo orden: {fallas[0]}{mas}.")
+
     def _plan_de_inventarios(self, run: FolderRun, solo_carpeta: str | None) -> dict | None:
         """Qué hay que escribir, con las filas ya copiadas. Bajo ``run.cerrojo``."""
         if not run.inventario_filas:
@@ -6737,6 +6788,7 @@ class FolderRunner:
         for carpeta in carpetas:
             suyas = [dict(fila) for fila in de_todas.get(carpeta, [])]
             ordenadas = inventario_de_la_carpeta(suyas)
+            self._validar_el_orden(run, carpeta, ordenadas)
             filas = filas_del_fuid(ordenadas)
             version = (run.version_de_carpeta.get(carpeta, 0), len(suyas))
             if carpeta and filas:

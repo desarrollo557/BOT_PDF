@@ -84,7 +84,7 @@ _FECHA = re.compile(
 #: 129 iban sin fecha; 200 lecturas de la caché así, 2026-12-07).
 _A_LOS_SIN_DIAS = re.compile(
     r"\bA\W{1,3}LOS\W{1,3}(?P<dia>\d{1,2})\W{1,3}(?:DEL?\W{1,3}MES\W{1,3})?DE\W{1,3}(?P<mes>[A-Z]{4,11})\W{1,3}"
-    r"(?:DEL?\W{1,3})?(?:A\S?O\W{1,3})?(?P<anio>(?:19|20)\d\d|1\s*[.,]\s*9\s*\d\s*\d)\b"
+    r"(?:DEL?\W{1,3})?(?:A\S?O\W{1,3})?(?P<anio>(?:19|20)\d\d|1\s*[.,]\s*9\s*[.,]?\s*\d\s*\d)\b"
 )
 #: Para cuando el OCR desordenó la frase: el día entre paréntesis, un mes en
 #: algún sitio y un año.
@@ -455,16 +455,54 @@ def fecha_de_grado_y_como(texto: str) -> tuple[date | None, str]:
 #: «25 Abril 1946», «a 25 de Abril del año 1946». El día no va pegado a una «/»
 #: ni a otra cifra: «c.c #1086419» no es un día.
 _DIA_MES_ANIO = re.compile(
-    r"(?<![/\d])(?P<dia>\d{1,2})\W{1,3}(?:DE\W{1,3})?(?P<mes>[A-Z]{4,11})\W{1,3}"
-    r"(?:DEL?\W{1,3})?(?:A\S?O\W{1,3})?(?P<anio>(?:19|20)\d\d|1\s*[.,]\s*9\s*\d\s*\d)\b"
+    # «a los 16- días del mes de Enero 1948», el formulario de 1948 (UPD3859677).
+    r"(?<![/\d])(?P<dia>\d{1,2})\W{1,3}(?:DIAS?\W{1,3}DEL?\W{1,3}MES\W{1,3})?(?:DE\W{1,3})?(?P<mes>[A-Z]{4,11})\W{1,3}"
+    r"(?:DEL?\W{1,3})?(?:A\S?O\W{1,3})?(?P<anio>(?:19|20)\d\d|1\s*[.,]\s*9\s*[.,]?\s*\d\s*\d)\b"
 )
+#: El año también como «1.946» y «1.9.46» (UPD3859676 hoja 9, 2026-12-10).
 #: Y con el mes delante: «Abril 25 de 1946».
 _MES_DIA_ANIO = re.compile(
     r"\b(?P<mes>[A-Z]{4,11})\W{1,3}(?P<dia>\d{1,2})\W{1,3}(?:DEL?\W{1,3})?(?:A\S?O\W{1,3})?"
-    r"(?P<anio>(?:19|20)\d\d|1\s*[.,]\s*9\s*\d\s*\d)\b"
+    r"(?P<anio>(?:19|20)\d\d|1\s*[.,]\s*9\s*[.,]?\s*\d\s*\d)\b"
 )
 #: Lo que se mira antes del nombre de un mes para leer la fecha en letras.
 _ANTES_DEL_MES = 60
+
+
+#: «a los veinte y ocho días del mes de Noviembre,» y «a 28 de Noviembre.»: el
+#: día y el mes, sin año (UPD3859676 hojas 50 y 52, 2026-12-10).
+_DIA_Y_MES_SIN_ANIO = re.compile(
+    r"\bA\W{1,3}(?:LOS?\W{1,3})?(?P<dia>\d{1,2}|[A-Z]+(?:\W{1,3}Y\W{1,3}[A-Z]+)?)\W{1,3}(?:\(\d{1,2}\)\W{0,3})?"
+    r"(?:DIAS?\W{1,3}DEL?\W{1,3}MES\W{1,3})?DE\W{1,3}(?P<mes>[A-Z]{4,11})\b(?!\W{1,3}(?:DEL?\W{1,3})?(?:A\S?O\W{1,3})?(?:\d|MIL\b))"
+)
+
+
+def _dia_de_las_palabras(dia: str) -> int | None:
+    """«28», «VEINTIOCHO», «VEINTE Y OCHO» o «VEINTI Y OCHO»: el día, de 1 a 31; ``None`` si no lo es."""
+    if dia.isdigit():
+        valor = int(dia)
+        return valor if 1 <= valor <= 31 else None
+    palabras = re.findall(r"[A-Z]+", dia)
+    if len(palabras) == 1:
+        return _UNIDADES.get(palabras[0]) or _DEL_DIEZ_AL_TREINTA.get(palabras[0])
+    if len(palabras) == 3 and palabras[1] == "Y" and palabras[2] in _UNIDADES:
+        decena = next((valor for raiz, valor in (("DIE", 10), ("VEINT", 20), ("TREINT", 30)) if palabras[0].startswith(raiz)), None)
+        if decena is not None and 1 <= decena + _UNIDADES[palabras[2]] <= 31:
+            return decena + _UNIDADES[palabras[2]]
+    return None
+
+
+def dia_y_mes_sin_anio(texto: str) -> tuple[int, int] | None:
+    """El día y el mes de la frase de la fecha que no dice el año; ``None`` si no la hay o si la hoja trae una fecha entera."""
+    plano = _sin_cortes(_plano(texto))
+    if fecha_en_toda_la_hoja(plano) is not None:
+        return None
+    for hallada in _DIA_Y_MES_SIN_ANIO.finditer(plano):
+        mes = MESES.get(hallada.group("mes").lower())
+        dia = _dia_de_las_palabras(hallada.group("dia"))
+        if mes is not None and dia is not None:
+            return dia, mes
+    return None
 
 
 def fecha_en_toda_la_hoja(plano: str) -> tuple[date, str] | None:
@@ -894,8 +932,13 @@ _JURADO_DE_TESIS = re.compile(
 #: Lo que dice la diligencia de posesión: «Diligencia de Posesión No.», «con el
 #: objeto de tomar posesión del cargo de», «se posesionó del cargo».
 _DILIGENCIA_DE_POSESION = re.compile(
-    r"DILIGENCIA\W{1,3}DE\W{1,3}\w?OSESI\w*|\bTOMAR\W{1,3}(?:LA\W{1,3})?POSESI\w*"
+    # «tomar poso- / sión» (UPD3859676 hoja 9, 2026-12-10): la IA partió y
+    # deformó la palabra, y la diligencia salía por hoja de ceremonia.
+    r"DILIGENCIA\W{1,3}DE\W{1,3}\w?OSESI\w*|\bTOMAR\W{1,3}(?:LA\W{1,3})?PO(?:SE|SO)S?I\w*"
     r"|\bPOSESION\W{1,3}DEL?\W{1,3}(?:CARGO|EMPLEO|PUESTO)\b|\bSE\W{1,3}POSESION\w*"
+    # «Se presentó al Despacho … con el fin de tomar el cargo de Externo» (UPD3859676
+    # hoja 25, 2026-12-10): la misma diligencia sin la palabra «posesión».
+    r"|\bSE\W{1,3}PRESENT\w*\W{1,3}AL\W{1,3}DESPACHO\b.{0,300}?\bTOMAR\W{1,3}(?:EL|LA)\W{1,3}CARGO\b"
 )
 #: El título de cada uno, como va al FUID y al nombre del PDF: «NOMBRE - ACTA DE
 #: JURADO DE TESIS», «NOMBRE - POSESION DEL CARGO DE PROFESOR DE ANATOMIA».
@@ -934,7 +977,8 @@ _LA_TESIS_DEL = re.compile(
 _TRATAMIENTO_DE_QUIEN = (
     r"(?:SENOR(?:ITA|A)?|SENIOR|SRTA|SRITA|STA|SRA|SR|D[OAU]C?TO?RA?|DRA|DR|DON|DONA|PROFESORA?|BR|BACHILLER"
     r"|ALUMN[OA]|CAPITAN|TENIENTE|CORONEL|SARGENTO|PADRE|HERMAN[OA]|ARQUITECT[OA]|INGENIER[OA]|LICENCIAD[OA]"
-    r"|DIACONO|PRESBITERO|MONSENOR)"
+    # «el ciudadano Antonio de J. Prado» (UPD3859676 hoja 76, 2026-12-10).
+    r"|DIACONO|PRESBITERO|MONSENOR|CIUDADAN[OA])"
 )
 _QUIEN_TOMA_POSESION = re.compile(
     r"\b(?:COMPAREC\w*|SE\W{1,3}PRESENT\w*|PRESENTE\W{1,3}EL)\b.{0,160}?"
@@ -944,6 +988,15 @@ _QUIEN_TOMA_POSESION = re.compile(
     # Paulina»: el segundo tratamiento tampoco es del nombre.
     rf"(?:{_TRATAMIENTO_DE_QUIEN}\b\W{{0,3}})?"
 )
+#: Quiénes toman posesión, cuando son varios: «se presentaron … los señores:
+#: José Pérez y Diego R. Lara, con el fin de tomar posesión» (UPD3859676
+#: hojas 9, 14, 27 y 61, 2026-12-10: las cuatro salían sin persona).
+_QUIENES_TOMAN_POSESION = re.compile(
+    r"\b(?:COMPAREC\w*|SE\W{1,3}PRESENT\w*)\b.{0,160}?\b(?:LOS\W{1,3})?"
+    r"(?:SENORES|SRES|SRS|DOCTORES|DRES|DRS|DS|BACHILLERES|CIUDADANOS)\b\W{0,3}"
+)
+#: Lo que separa a uno de otro en la lista de quienes toman posesión.
+_ENTRE_LOS_POSESIONADOS = re.compile(r"\s*[,;]\s*|\s+Y\s+")
 #: Quién toma posesión cuando el lector deformó el verbo -- «COMPARACIO»,
 #: «COMPROCIO», «SE PUSENTO», «SE HIZO al despacho» --: el «Señor» que va justo
 #: delante de «con el objeto de tomar posesión». 221 de las 1.401 lecturas de
@@ -1025,6 +1078,8 @@ class JuradoOPosesion:
     nombre: str | None
     numero: str | None
     cedula: str | None
+    #: Los demás que toman posesión en la misma diligencia, en el orden del papel.
+    otros: tuple[str, ...] = ()
 
 
 #: Las frases impresas del formulario del Jurado de Tesis, por si la capa
@@ -1056,7 +1111,7 @@ def es_acta_del_jurado_de_tesis(texto: str) -> bool:
 #: La fecha del Jurado de Tesis: «siendo las 5 p.m. del día 12 del mes de Marzo de 1958».
 _DEL_DIA_DEL_MES = re.compile(
     r"\bDEL\s+DIA\s+(?P<dia>\d{1,2})\s+DEL\s+MES\s+DE\s+(?P<mes>[A-Z]{4,11})\s+(?:DE\s+|DEL\s+)?"
-    r"(?P<anio>(?:19|20)\d\d|1\s*[.,]\s*9\s*\d\s*\d)\b"
+    r"(?P<anio>(?:19|20)\d\d|1\s*[.,]\s*9\s*[.,]?\s*\d\s*\d)\b"
 )
 
 
@@ -1105,6 +1160,23 @@ def _nombre_hasta(plano: str, desde: int) -> str | None:
     return nombre if del_hueco == palabras else None
 
 
+def _los_posesionados(plano: str) -> list[str]:
+    """Quienes toman posesión en la misma diligencia, en el orden del papel; vacío si no son varios."""
+    quienes = _QUIENES_TOMAN_POSESION.search(plano)
+    if quienes is None:
+        return []
+    trozo = plano[quienes.end() : quienes.end() + 400]
+    corte = _DETRAS_DEL_NOMBRE.search(trozo)
+    if corte is None:
+        return []
+    nombres = []
+    for parte in _ENTRE_LOS_POSESIONADOS.split(trozo[: corte.start()]):
+        nombre = _nombre_tras(f"{parte.strip(' .')} ")
+        if nombre and es_nombre_de_persona(nombre) and not any(es_palabra_del_papel(p) for p in nombre.split()):
+            nombres.append(nombre)
+    return list(dict.fromkeys(nombres))
+
+
 def jurado_o_posesion(texto: str) -> JuradoOPosesion | None:
     """El acta del Jurado de Tesis o la diligencia de posesión que es la hoja; ``None`` si no es ninguna.
 
@@ -1132,11 +1204,14 @@ def jurado_o_posesion(texto: str) -> JuradoOPosesion | None:
             palabras = []
         titulo = f"{POSESION_DEL_CARGO} DE {' '.join(palabras)}" if palabras else DILIGENCIA_DE_POSESION
         en_blanco = quien is not None and _DETRAS_DEL_NOMBRE.match(plano[quien.end() :].lstrip(" .,;:-_")) is not None
+        nombre = None if en_blanco else _nombre_hasta(plano, quien.end()) if quien else None
+        varios = [] if nombre or en_blanco else _los_posesionados(plano)
         return JuradoOPosesion(
             titulo=f"{titulo} {SIN_DILIGENCIAR}" if en_blanco else titulo,
-            nombre=None if en_blanco else _nombre_hasta(plano, quien.end()) if quien else None,
+            nombre=nombre or (varios[0] if varios else None) or (None if en_blanco else _nombre_de_la_firma(texto)),
             numero=de_numero,
-            cedula=_cifras_de_la_cedula(plano),
+            cedula=_cifras_de_la_cedula(plano) or _cedula_del_posesionado(plano),
+            otros=tuple(varios[1:]),
         )
     if es_acta_del_jurado_de_tesis(texto):
         quien = _PRESENTADA_POR.search(plano) or _LA_TESIS_DEL.search(plano)
@@ -1507,6 +1582,64 @@ def _sin_cola(nombre: str | None) -> str | None:
     while palabras and palabras[-1] in _COLA_QUE_NO_ES_NOMBRE:
         palabras.pop()
     return " ".join(palabras) if len(palabras) >= 2 else None
+
+
+#: La cédula de quien toma posesión, como la escriben los libros de 1921-1951:
+#: «presentó su cédula de identidad N° 2586559 de Cúcuta», la firma «C#209188
+#: Bogotá». Con cinco cifras o más: las cédulas de entonces eran cortas
+#: (UPD3859676 hojas 25, 50 y 52, 2026-12-10).
+_CEDULA_DEL_POSESIONADO = re.compile(
+    r"(?:\bCEDULA\W{1,3}DE\W{1,3}(?:CIUDADANIA|IDENTIDAD|IDENTIFICACION)(?:\W{1,3}PERSONAL)?\W{0,3}(?:N\w{0,6}\W{0,3})?"
+    r"|\bC\W{0,2}C?\W{0,2}#\W{0,2})(\d(?:[\d.,' ]{3,12})\d)\b"
+)
+CIFRAS_DE_LA_CEDULA_ANTIGUA = (5, 10)
+
+
+def _cedula_del_posesionado(plano: str) -> str | None:
+    """La cédula de la diligencia de posesión, también la corta de los libros viejos; ``None`` si no la dice."""
+    for hallada in _CEDULA_DEL_POSESIONADO.finditer(plano):
+        cifras = re.sub(r"\D", "", hallada.group(1))
+        if CIFRAS_DE_LA_CEDULA_ANTIGUA[0] <= len(cifras) <= CIFRAS_DE_LA_CEDULA_ANTIGUA[1]:
+            return cifras
+    return None
+
+
+#: El rótulo de la firma de quien toma posesión, solo en su renglón: «El Posesionado».
+_ROTULO_DEL_POSESIONADO = re.compile(r"^\W*EL\W{1,3}POSESIONAD[OA]\W*$")
+
+
+def _nombre_de_la_firma(texto: str) -> str | None:
+    """El nombre de la firma del posesionado, cuando el cuerpo no lo dice: «A. Pardo Ruiz» es «A PARDO RUIZ».
+
+    Sólo el renglón que sigue al rótulo «El Posesionado», solo en el suyo --
+    «el Posesionado susodicho suscribió» es el cuerpo, no la firma --, y con
+    dos palabras enteras de nombre; las iniciales van como letras sueltas, en
+    el orden de la firma (UPD3859676, 2026-12-10).
+    """
+    renglones = [_plano(renglon) for renglon in texto.splitlines()]
+    firma = next(
+        (
+            siguiente
+            for i, renglon in enumerate(renglones)
+            if _ROTULO_DEL_POSESIONADO.match(renglon)
+            for siguiente in [next((r for r in renglones[i + 1 : i + 3] if r.strip()), "")]
+        ),
+        None,
+    )
+    if not firma:
+        return None
+    palabras = []
+    for token in re.sub(r"[^A-Z. ]", " ", firma).split():
+        limpio = token.strip(".")
+        if not limpio or limpio in {"EL", "LA"} or _CARGO_EN_PALABRA.search(limpio):
+            break
+        palabras.append(limpio)
+    enteras = [p for p in palabras if len(p) >= 3]
+    if len(enteras) < 2 or len(palabras) > 6 or not es_nombre_de_persona(" ".join(enteras)):
+        return None
+    if any(es_palabra_del_papel(p) for p in enteras):
+        return None
+    return " ".join(palabras)
 
 
 def _cifras_de_la_cedula(plano: str, desde: int = 0) -> str | None:
@@ -4679,9 +4812,24 @@ def _nombre_confirmado(arriba: str | None, del_texto: str | None) -> str | None:
     return votado or arriba
 
 
+_PARTIDA_AL_FINAL_DEL_RENGLON = re.compile(r"(\w)-\s+(?!(?:CON|EN)\W{1,3}EL\W{1,3}(?:OBJETO|FIN|PROPOSITO)\b)(\w)")
+
+
+def _une_la_partida(hallada: re.Match[str]) -> str:
+    """Letra con letra o cifra con cifra: «Posesión No. 3- / En Cartagena» no es «3EN» (UPD3859677, 2026-12-10)."""
+    antes, despues = hallada.group(1), hallada.group(2)
+    return antes + despues if antes.isdigit() == despues.isdigit() else hallada.group(0)
+
+
 def _sin_cortes(plano: str) -> str:
-    """El texto sin las palabras partidas al final del renglón: «EX- AMEN» es EXAMEN."""
-    return re.sub(r"(\w)-\s+(\w)", r"\1\2", plano)
+    """El texto sin las palabras partidas al final del renglón: «EX- AMEN» es EXAMEN.
+
+    El guion que cierra el nombre antes de «con el objeto» no parte nada: «el
+    Señor Rafael Lara Pinedo- con el objeto de tomar posesión»
+    (UPD3859677 hoja 91, 2026-12-10) daba «PINEDOCON» y el PDF salía
+    «RAFAEL LARA PINEDOCON PINEDO». «Baena Fal- con» sí se une.
+    """
+    return _PARTIDA_AL_FINAL_DEL_RENGLON.sub(_une_la_partida, plano)
 
 
 #: Los renglones de arriba del acta de examen de Odontología que no son el alumno.
@@ -4813,7 +4961,10 @@ def completar_acta(acta: ActaDeConsejo, texto: str) -> ActaDeConsejo:
             cedula=acta.cedula or propia.cedula,
             examen=None,
         )
-        return replace(nuevo, dudas=dudas_de(nuevo.nombre, nuevo.titulo))
+        # La diligencia de varios: el primero nombra el PDF, como en el examen de
+        # varios estudiantes, y la nota dice quiénes más (2026-12-10).
+        tambien = (f"la diligencia es también de {', '.join(propia.otros)}",) if propia.otros and nuevo.nombre == propia.nombre else ()
+        return replace(nuevo, dudas=(*dudas_de(nuevo.nombre, nuevo.titulo), *tambien))
     hecha = constancia(texto)
     if hecha is not None:
         acta = _con_la_constancia(acta, hecha)

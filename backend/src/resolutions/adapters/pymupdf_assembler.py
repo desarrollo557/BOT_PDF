@@ -246,6 +246,39 @@ def _sin_chocar_al_recortar(
     return nombre
 
 
+def _raiz_del_archivo(nombre: str) -> str:
+    """El nombre sin su «NN_» ni su extensión, en mayúsculas y con los espacios de uno en uno."""
+    sin_orden = re.sub(r"^\d+" + re.escape(PREFIX_SEPARATOR), "", nombre)
+    return " ".join(sin_orden.rsplit(".", 1)[0].upper().split())
+
+
+def _sin_chocar_el_literal(
+    nombre: str,
+    kind: str,
+    paginas: list[int],
+    recortados: set[str],
+    nombrar: Callable[[str], str],
+    documento: str | None = None,
+) -> str:
+    """El nombre literal, o con sus páginas si el recorte lo dejó igual al de otro PDF del libro."""
+    raiz = _raiz_del_archivo(nombre)
+    if raiz in recortados and paginas:
+        from ..domain.nombre_con_identificador import paginas_del_pdf
+
+        de_paginas = paginas_del_pdf(min(paginas), max(paginas))
+        if de_paginas and de_paginas not in kind:
+            nuevo = nombrar(f"{kind} - {de_paginas}")
+            logger.warning(
+                "%s: recortado para caber en la ruta, «%s» se llamaría como otro PDF de la entrega; se escribe «%s»",
+                documento or "documento",
+                nombre,
+                nuevo,
+            )
+            nombre, raiz = nuevo, _raiz_del_archivo(nuevo)
+    recortados.add(raiz)
+    return nombre
+
+
 def _sin_pisar(nombre: str, pagina: int, usados: set[str]) -> str:
     """El nombre, o uno con su página delante de la extensión si ya se usó.
 
@@ -589,6 +622,31 @@ class PyMuPDFAssembler:
                 if asunto:
                     name = _sin_chocar_al_recortar(
                         name, index, asunto, group.page_numbers, budget, recortados, self._nombre
+                    )
+                elif group.nombre_literal and kind:
+                    # El acta nombrada tal cual tampoco puede chocar al recortarla:
+                    # «… JEFE DE TRABAJOS PRACTICOS DE LABORATORIO …» y «… DEL
+                    # LABORATORIO …» quedaron los dos «… JEFE DE TRABAJOS
+                    # PRACTICOS» (UPD3859676, PDF 26 y 28; 2026-12-10).
+                    name = _sin_chocar_el_literal(
+                        name,
+                        kind,
+                        group.page_numbers,
+                        recortados,
+                        lambda otro, group=group: output_filename(
+                            group.code,
+                            group.title,
+                            budget=budget,
+                            prefix=self._prefix,
+                            con_titulo=self._con_titulo,
+                            mayusculas=self._mayusculas,
+                            kind=otro,
+                            sin_radicado=self._sin_radicado,
+                            radicado_en=self._radicado_en,
+                            literal=True,
+                            con_su_re=group.re_en_el_nombre,
+                        ),
+                        self._nombre,
                     )
                 # Dos unidades distintas nunca comparten archivo. El nombre se
                 # recorta para caber en la ruta, y dos graduados leídos con el

@@ -9,12 +9,15 @@ llegar a la fila.
 from dataclasses import dataclass, field
 from datetime import date
 
-from src.resolutions.application.lo_hallado_al_fuid import (
+from resolutions.application.lo_hallado_al_fuid import (
     cedula_confirmada,
+    el_anio_de_las_vecinas,
+    el_nombre_de_la_vecina,
     fecha_confirmada,
     llevar_lo_hallado,
+    que_no_falte_nada,
 )
-from src.resolutions.domain.acta_consejo import ActaDeConsejo, TramoDeActa
+from resolutions.domain.acta_consejo import ActaDeConsejo, TramoDeActa
 
 
 @dataclass
@@ -24,6 +27,7 @@ class _Lectura:
     razonado: list[str] = field(default_factory=list)
     fecha_parcial: str | None = None
     fecha_descartada: str | None = None
+    textos: list = field(default_factory=list)
 
 
 def _lectura(desde: int, hasta: int | None = None, *, fecha: date | None = None, cedula: str | None = None, ceremonia=False):
@@ -176,3 +180,147 @@ class TestLasDosLecturas:
             "cita": "",
             "estado": "llevado",
         }
+
+
+def _con_nombre(desde: int, nombre: str | None, fecha: date | None, texto: str = "") -> _Lectura:
+    lectura = _Lectura(TramoDeActa(desde, desde), ActaDeConsejo(fecha=fecha, nombre=nombre))
+    lectura.textos = [(texto, 1.0)] if texto else []
+    return lectura
+
+
+class TestElNombreDeLaVecina:
+    """El borrador de la diligencia lleva el nombre de la vecina del mismo día (UPD3859676 hoja 24)."""
+
+    def test_el_borrador_con_el_apellido_de_la_vecina(self):
+        borrador = _con_nombre(24, None, date(1946, 5, 13), "Se presentó el señor W. H. A. Nava rrete = con el fin")
+        vecina = _con_nombre(25, "CARLOS NAVARRETE", date(1946, 5, 13))
+        hallado = el_nombre_de_la_vecina([borrador, vecina])
+        assert borrador.acta.nombre == "CARLOS NAVARRETE"
+        assert hallado.llevados[0].campo == "nombre" and "vecina" in borrador.razonado[0]
+
+    def test_otro_dia_no(self):
+        borrador = _con_nombre(24, None, date(1946, 5, 14), "el señor W. Navarrete con el fin")
+        el_nombre_de_la_vecina([borrador, _con_nombre(25, "CARLOS NAVARRETE", date(1946, 5, 13))])
+        assert borrador.acta.nombre is None
+
+    def test_sin_el_apellido_en_la_hoja_no(self):
+        borrador = _con_nombre(24, None, date(1946, 5, 13), "el señor W. H. A. con el fin")
+        el_nombre_de_la_vecina([borrador, _con_nombre(25, "CARLOS NAVARRETE", date(1946, 5, 13))])
+        assert borrador.acta.nombre is None
+
+    def test_dos_vecinas_que_casan_son_duda(self):
+        borrador = _con_nombre(24, None, date(1946, 5, 13), "los señores Navarrete y Restrepo")
+        antes = _con_nombre(23, "LUIS RESTREPO", date(1946, 5, 13))
+        despues = _con_nombre(25, "CARLOS NAVARRETE", date(1946, 5, 13))
+        el_nombre_de_la_vecina([antes, borrador, despues])
+        assert borrador.acta.nombre is None
+
+    def test_sin_fecha_no(self):
+        borrador = _con_nombre(24, None, None, "el señor Navarrete")
+        el_nombre_de_la_vecina([borrador, _con_nombre(25, "CARLOS NAVARRETE", None)])
+        assert borrador.acta.nombre is None
+
+
+_DILIGENCIA = (
+    "Diligencia de Posesión No. 12\nEn Cartagena, a 22 de Abril de 1947. Se presentó al Despacho de la "
+    "Secretaría el Señor Ernesto Pardo Ruiz, con el fin de tomar posesión del cargo de Preparador"
+)
+
+
+def _diligencia(*textos: str) -> _Lectura:
+    lectura = _Lectura(TramoDeActa(4, 4), ActaDeConsejo(titulo="DILIGENCIA DE POSESION"))
+    lectura.textos = [(texto, 1.0) for texto in textos]
+    return lectura
+
+
+class TestQueNoFalteNada:
+    """Ningún dato vacío sin buscarlo en la hoja entera, en cada lectura (el operador, 2026-12-10)."""
+
+    def test_dos_lecturas_iguales_llevan_cada_dato_a_la_fila(self):
+        lectura = _diligencia(_DILIGENCIA, _DILIGENCIA.replace("Señor", "Sr."))
+        hallado = que_no_falte_nada([lectura])
+        assert lectura.acta.fecha == date(1947, 4, 22)
+        assert lectura.acta.nombre == "ERNESTO PARDO RUIZ"
+        assert lectura.acta.numero == "12"
+        assert {llevado.campo for llevado in hallado.llevados} == {"fecha", "nombre", "numero"}
+        assert any("la dicen 2 de las 2 lecturas" in linea for linea in lectura.razonado)
+
+    def test_una_sola_lectura_no_basta_y_se_dice_lo_leido(self):
+        lectura = _diligencia(_DILIGENCIA, "hoja con manchas sin texto útil")
+        hallado = que_no_falte_nada([lectura])
+        assert lectura.acta.fecha is None
+        assert any(llevado.campo == "fecha" for llevado in hallado.en_duda)
+        assert any("«22-04-1947»" in linea and "revíselo en el papel" in linea for linea in lectura.razonado)
+
+    def test_lo_que_ninguna_lectura_trae_dice_que_no_esta_en_el_papel(self):
+        lectura = _diligencia(_DILIGENCIA, _DILIGENCIA)
+        que_no_falte_nada([lectura])
+        assert any(
+            linea.startswith("la cédula: no está en el papel") and "en sus 2 lecturas" in linea
+            for linea in lectura.razonado
+        )
+
+    def test_con_una_sola_lectura_no_se_afirma_que_no_esta(self):
+        lectura = _diligencia(_DILIGENCIA)
+        hallado = que_no_falte_nada([lectura])
+        assert not any("no está en el papel" in linea for linea in lectura.razonado)
+        assert any(llevado.campo == "cedula" for llevado in hallado.en_duda)
+        assert any("revíselo en el papel" in linea for linea in lectura.razonado)
+
+    def test_no_toca_lo_que_ya_tiene_ni_la_ceremonia(self):
+        lectura = _diligencia(_DILIGENCIA, _DILIGENCIA)
+        lectura.acta = ActaDeConsejo(titulo="DILIGENCIA DE POSESION", fecha=date(1947, 4, 23), nombre="OTRO", numero="7", cedula="1")
+        ceremonia = _Lectura(TramoDeActa(1, 1, ceremonia=True), ActaDeConsejo())
+        ceremonia.textos = [(_DILIGENCIA, 1.0), (_DILIGENCIA, 1.0)]
+        hallado = que_no_falte_nada([lectura, ceremonia])
+        assert lectura.acta.fecha == date(1947, 4, 23) and lectura.acta.nombre == "OTRO"
+        assert ceremonia.acta.fecha is None
+        assert not hallado.llevados and not hallado.en_duda
+
+    def test_en_un_acta_de_grado_sólo_busca_la_fecha(self):
+        lectura = _Lectura(TramoDeActa(4, 4), ActaDeConsejo(titulo="MEDICO Y CIRUJANO"))
+        lectura.textos = [(_DILIGENCIA, 1.0), (_DILIGENCIA, 1.0)]
+        que_no_falte_nada([lectura])
+        assert lectura.acta.fecha == date(1947, 4, 22)
+        assert lectura.acta.nombre is None
+
+
+class TestElAnioDeLasVecinas:
+    """«a los veinte y ocho días del mes de Noviembre»: el año, de las actas de al lado (2026-12-10)."""
+
+    _SIN_ANIO = "En Cartagena, a los veinte y ocho días del mes de Noviembre, se presentó al Despacho"
+
+    def _libro(self, antes: date, despues: date) -> list[_Lectura]:
+        hoja = _Lectura(TramoDeActa(50, 50), ActaDeConsejo(titulo="DILIGENCIA DE POSESION"))
+        hoja.textos = [(self._SIN_ANIO, 1.0), (self._SIN_ANIO, 1.0)]
+        return [_lectura(49, fecha=antes), hoja, _lectura(51, fecha=despues)]
+
+    def test_las_dos_vecinas_del_mismo_anio_lo_dan(self):
+        libro = self._libro(date(1946, 11, 23), date(1946, 11, 25))
+        hallado = el_anio_de_las_vecinas(libro)
+        assert libro[1].acta.fecha == date(1946, 11, 28)
+        assert hallado.llevados[0].campo == "fecha"
+        assert "el año 1946 es el de las actas vecinas" in libro[1].razonado[-1]
+
+    def test_con_el_cambio_de_anio_vale_el_unico_que_cae_entre_las_dos(self):
+        libro = self._libro(date(1946, 11, 20), date(1947, 1, 10))
+        el_anio_de_las_vecinas(libro)
+        assert libro[1].acta.fecha == date(1946, 11, 28)
+
+    def test_si_no_cae_entre_las_dos_queda_en_duda(self):
+        libro = self._libro(date(1946, 12, 20), date(1947, 1, 10))
+        hallado = el_anio_de_las_vecinas(libro)
+        assert libro[1].acta.fecha is None
+        assert hallado.en_duda and "revíselo en el papel" in libro[1].razonado[-1]
+
+    def test_sin_vecina_fechada_a_un_lado_no_se_inventa(self):
+        libro = self._libro(date(1946, 11, 23), date(1946, 11, 25))
+        libro[2].acta = ActaDeConsejo()
+        el_anio_de_las_vecinas(libro)
+        assert libro[1].acta.fecha is None
+
+    def test_dos_lecturas_que_no_casan_no_dan_fecha(self):
+        libro = self._libro(date(1946, 11, 23), date(1946, 11, 25))
+        libro[1].textos = [(self._SIN_ANIO, 1.0), ("a los veinte y siete días del mes de Noviembre, se", 1.0)]
+        el_anio_de_las_vecinas(libro)
+        assert libro[1].acta.fecha is None
