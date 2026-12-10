@@ -216,7 +216,7 @@ class TestLaResolucionSinNumero:
                 "pagina_inicial": 81, "pagina_final": 82, "archivo": "UPD0000001-ACTAS DE GRADO 2005.pdf"}
         assert nombre_de_lo_que_no_es_un_graduado(fila).endswith("01-04-2005 - PAGINAS 81-82")
         convertida = fila_de_la_ceremonia(fila)
-        assert convertida is not None and convertida.consecutivo_inicial == "N/A"
+        assert convertida is not None and convertida.consecutivo_inicial == ""
 
     def test_la_de_numero_lleva_su_numero_con_el_anio(self):
         fila = {"acta": "RESOLUCION 0590 - AUTORIZAR LA CEREMONIA … 22 DE JULIO DE 2005", "fecha": "05-04-2005",

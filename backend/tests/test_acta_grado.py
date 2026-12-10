@@ -588,7 +588,7 @@ class TestElFuidDeGrado:
         hoja = load_workbook(escribir_fuid_de_actas_de_grado(self._filas(), tmp_path / "f.xlsx")).active
         segunda = [hoja.cell(15, columna).value for columna in range(1, 17)]
         assert segunda[0] == 2
-        assert segunda[4] == "N/A"  # la cédula, que no se leyó, va en «hasta»
+        assert segunda[4] in (None, "")  # la cédula, que no se leyó: «hasta» vacío (2026-12-10)
         assert segunda[15] is None  # NOTAS va vacía en el FUID que se entrega (2026-10-30)
         assert hoja.cell(16, 3).value in (None, "")
 
@@ -599,13 +599,13 @@ class TestElFuidDeGrado:
         assert ubicacion("00C003284\\UPD3859771", "1N°22.pdf") == ("00C003284", "UPD3859771")
         assert ubicacion("", "libro.pdf") == ("", "")
 
-    def test_sin_numero_el_asunto_no_cambia_y_desde_dice_n_a(self, tmp_path):
+    def test_sin_numero_el_asunto_no_cambia_y_desde_queda_vacio(self, tmp_path):
         from resolutions.adapters.fuid_actas_de_grado import filas_del_fuid
 
         fila = {**{k: "" for k in ("carpeta", "archivo")}, "acta": "N/A", "nombre": "ANA RUIZ", "titulo": "ENFERMERA", "tipo": "ACTA DE GRADO"}
         hecha = filas_del_fuid([fila])[0]
         assert hecha.asunto == "ANA RUIZ - ENFERMERA"
-        assert (hecha.consecutivo_inicial, hecha.consecutivo_final) == ("N/A", "N/A")
+        assert (hecha.consecutivo_inicial, hecha.consecutivo_final) == ("", "")
 
     def test_el_numero_va_como_esta_impreso_y_el_de_las_filas_de_antes_tambien(self):
         """«01/05», «082-2005», con su BIS; las filas viejas sólo traían el número suelto."""
@@ -1349,8 +1349,9 @@ class TestElFuidDeLosExamenes:
 
         fila = fila_del_fuid(self.fila())
         assert fila.asunto == "JESUS MA BARRIOS - QUINTO PREPARATORIO"
-        # Sin número en el papel (la 3362), el folio del libro; sin cédula, N/A.
-        assert (fila.consecutivo_inicial, fila.consecutivo_final) == ("1", "N/A")
+        # Sin número en el papel (la 3362) ni cédula, vacíos: el folio del libro
+        # no es el número del acta (el operador, 2026-12-10).
+        assert (fila.consecutivo_inicial, fila.consecutivo_final) == ("", "")
         assert (fila.fecha_inicial, fila.fecha_final, fila.carpeta) == ("24/02/1926", "24/02/1926", "UPD3859999")
 
     def test_el_final_y_un_acta_de_dos_folios(self):
@@ -1363,7 +1364,7 @@ class TestElFuidDeLosExamenes:
             )
         )
         assert fila.asunto == "RAMON BENITO PEROLFO VIANA - DOCTOR EN MEDICINA Y CIRUGIA"
-        assert (fila.consecutivo_inicial, fila.consecutivo_final, fila.folios) == ("44", "N/A", 2)
+        assert (fila.consecutivo_inicial, fila.consecutivo_final, fila.folios) == ("", "", 2)
 
     def test_sin_cual_preparatorio_ni_folio(self):
         from resolutions.adapters.fuid_actas_de_grado import fila_del_fuid
@@ -1372,7 +1373,7 @@ class TestElFuidDeLosExamenes:
         # Sin cuál preparatorio, el examen que dice el nombre del libro: «NOMBRE -
         # EXAMEN», el estándar (el operador, 2026-11-30).
         assert fila.asunto == "JESUS MA BARRIOS - EXAMEN PREPARATORIO"
-        assert (fila.consecutivo_inicial, fila.consecutivo_final) == ("N/A", "N/A")
+        assert (fila.consecutivo_inicial, fila.consecutivo_final) == ("", "")
 
     def test_el_examen_de_odontologia_con_su_numero(self):
         """«Acta No 132» (Odontología 1952-1971): el número del acta en desde, no el folio."""
@@ -1385,7 +1386,7 @@ class TestElFuidDeLosExamenes:
             )
         )
         assert fila.asunto == "RODRIGO ANDRES PALACIO RUIZ - DOCTOR EN ODONTOLOGIA"
-        assert (fila.consecutivo_inicial, fila.consecutivo_final) == ("132", "N/A")
+        assert (fila.consecutivo_inicial, fila.consecutivo_final) == ("132", "")
         assert (fila.fecha_inicial, fila.fecha_final) == ("20/11/1962", "20/11/1962")
 
     def test_el_pdf_del_examen_se_llama_como_su_asunto(self):

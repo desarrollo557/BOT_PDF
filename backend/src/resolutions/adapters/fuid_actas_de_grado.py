@@ -10,6 +10,9 @@ rellenado así:
 * **Consecutivo inicial**: el número del acta tal como va impreso, «01/05»;
   **final**: la cédula del graduado, sin puntos. Lo pidió el operador el
   2026-11-05 para todas las actas de grado; antes la cédula iba en la D.
+  Lo que el papel no trae -- el formulario de 1958 no imprime número de acta;
+  el acta antigua no trae cédula -- queda **vacío**, nunca N/A ni un número
+  deducido de la serie (el operador, 2026-12-10).
 * **Fechas extremas**: la fecha del acta, la misma en las dos, «03/03/2005».
 * **Caja** y **carpeta**: «00C003292» y «UPD3859821», de dónde está el PDF.
 * **No. de folios**: cuántos folios -- hojas -- tiene el acta, «1»; **No. de
@@ -31,8 +34,9 @@ están.
 Las actas manuscritas de examen -- las de 1924-1946 de la caja 00C003362 y las
 de Odontología de 1952-1971 -- van como cualquier persona desde el 2026-11-27
 (el estándar único de la Universidad): «NOMBRE - DOCTOR EN ODONTOLOGIA»,
-«NOMBRE - QUINTO PREPARATORIO»; desde, el número del acta si el papel lo trae y
-si no el folio del libro; hasta, la cédula o N/A. Antes (2026-11-04) eran «ACTA
+«NOMBRE - QUINTO PREPARATORIO»; desde, el número del acta si el papel lo trae
+(vacío si no: el folio no es un número de acta, 2026-12-10); hasta, la cédula.
+Antes (2026-11-04) eran «ACTA
 DE EXAMEN PREPARATORIO DE GRADO - QUINTO PREPARATORIO - NOMBRE» con el folio en
 desde y hasta.
 
@@ -69,6 +73,10 @@ from .fuid_inventory import FuidInventory
 
 #: Lo que se escribe donde no se pudo leer un dato que el FUID pide.
 NO_LEIDO = "N/A"
+#: El consecutivo -- inicial y final, D y E -- que el papel no trae: vacío, nunca N/A ni un
+#: número deducido. «El inventario debe estar muy limpio… si no están se dejan vacíos» (el
+#: operador, 2026-12-10, con UPD3859688: el formulario de 1958 no imprime número de acta).
+VACIO = ""
 #: Las filas que no van al FUID: las hojas de la ceremonia.
 CEREMONIA = "CEREMONIA DE GRADO"
 ACTA_DE_GRADO = "ACTA DE GRADO"
@@ -170,7 +178,7 @@ _NUMERO_DEL_ENCABEZADO = re.compile(r"\bNo\.\s*(\S.*)$")
 
 
 def _numero_del_acta(fila: Mapping[str, object]) -> str:
-    """El número del acta tal como va impreso -- «01/05», «082-2005», «054231116» --, o N/A.
+    """El número del acta tal como va impreso -- «01/05», «082-2005», «054231116» --, o vacío.
 
     Del encabezado, que lo trae con su «BIS» si lo lleva; si no, del número
     suelto que guardan las filas de antes.
@@ -178,7 +186,7 @@ def _numero_del_acta(fila: Mapping[str, object]) -> str:
     encabezado = _NUMERO_DEL_ENCABEZADO.search(str(fila.get("acta") or ""))
     if encabezado:
         return encabezado.group(1).strip()
-    return _leido(fila.get("numero")) or NO_LEIDO
+    return _leido(fila.get("numero")) or VACIO
 
 
 #: El tipo del acta de grado de varios, el mismo que abre el nombre de su PDF.
@@ -241,7 +249,7 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
     caja, upd = ubicacion(str(fila.get("carpeta") or ""), str(fila.get("archivo") or ""))
     acta = str(fila.get("acta") or NO_LEIDO)
     examen = es_acta_de_examen(acta)
-    cedula = _leido(fila.get("cedula")) or NO_LEIDO
+    cedula = _leido(fila.get("cedula")) or VACIO
     fecha = _fecha_del_fuid(fila.get("fecha"))
     # Cuántos folios tiene el acta y cuántas páginas se escanearon: no el
     # folio manuscrito de la esquina, que es su lugar en el libro.
@@ -271,23 +279,27 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
     if fila.get("del_acta_entera"):
         # El libro que lleva una fila por acta (el operador, 2026-12-07,
         # UPD3859682): el asunto es el nombre de su PDF, el mismo texto que el
-        # operador ve en la carpeta; desde, el número del acta o su folio; hasta,
-        # N/A, porque el acta examina a todo un curso y no hay una cédula suya.
+        # operador ve en la carpeta; desde, el número del acta si el papel lo
+        # imprime; hasta, vacío, porque el acta examina a todo un curso y no hay
+        # una cédula suya.
         numero = _leido(fila.get("numero"))
         asunto = nombre_del_pdf(fila) or _nombre_que_tendria_su_pdf(fila) or asunto_del_acta_de_grado(fila)
-        desde_hasta = (numero or (str(inicial) if _es_numero(inicial) else NO_LEIDO), NO_LEIDO)
+        desde_hasta = (numero or VACIO, VACIO)
     elif examen:
         # El examen, como cualquier persona (el estándar único, 2026-11-27):
         # «NOMBRE - DOCTOR EN ODONTOLOGIA», «NOMBRE - QUINTO PREPARATORIO», el
         # mismo texto que su PDF. Desde, el número del acta si el papel lo trae
-        # -- Odontología, «Acta No 132» -- y si no el folio del libro (la 3362
-        # no lo trae); hasta, la cédula o N/A.
+        # -- Odontología, «Acta No 132» --; hasta, la cédula. Lo que el papel no
+        # trae queda vacío: el folio del libro no es el número del acta. Lo era
+        # hasta el 2026-12-10, y el formulario de 1958 de UPD3859688, sin número,
+        # salía con el folio deducido de la esquina -- 0, 1, 2, 3, 3, 4 -- en «desde»:
+        # «¿ves aquí algún número de acta? el inventario debe estar muy limpio».
         # Sin nombre leído a la perfección, lo que identifica el acta: «ACTA No.
         # 38 - DOCTOR EN ODONTOLOGIA - 20-05-1953» (2026-11-28); el anulado lo
         # dice al final, «… - ANULADA».
         numero = _leido(fila.get("numero"))
         asunto = _como_su_pdf(fila)
-        desde_hasta = (numero or (str(inicial) if _es_numero(inicial) else NO_LEIDO), cedula)
+        desde_hasta = (numero or VACIO, cedula)
     elif acta.endswith(ANULADA) and not fila.get("acta_colectiva"):
         # El acta individual anulada, a máquina, con su graduado: el mismo texto
         # que su PDF, «PEDRO PEREZ GOMEZ - ODONTOLOGO - ANULADA». Antes iba por
@@ -306,7 +318,7 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
             # VARIOS ESTUDIANTES - <primero> - ENFERMERA - ANULADA» (2026-12-03).
             titulo = None
         asunto = " - ".join(parte for parte in (rotulo, titulo) if parte)
-        desde_hasta = (_numero_del_acta(fila).removesuffix(f" {ANULADA}"), NO_LEIDO)
+        desde_hasta = (_numero_del_acta(fila).removesuffix(f" {ANULADA}"), VACIO)
     else:
         # El graduado (2026-11-05): el asunto es el nombre y la especialidad,
         # el mismo texto con que se llama su PDF; desde, el número del acta; y
@@ -380,11 +392,11 @@ def _fila_de_lo_cosido(fila: Mapping[str, object], acta: str) -> FuidRow:
         leida = fecha_de_la_lista(texto) if re.fullmatch(r"\d{2}-\d{2}-\d{4}", texto) else None
         inicial, final = fechas_extremas_de_la_lista(acta, leida)
         fechas = (_fecha_del_fuid_de(inicial), _fecha_del_fuid_de(final))
-        consecutivos = (NO_LEIDO, NO_LEIDO)
+        consecutivos = (VACIO, VACIO)
     else:
         fecha = _fecha_del_fuid(fila.get("fecha"))
         fechas = (fecha, fecha)
-        consecutivos = (NO_LEIDO, _leido(fila.get("cedula")) or NO_LEIDO)
+        consecutivos = (VACIO, _leido(fila.get("cedula")) or VACIO)
     return FuidRow(
         orden=0,
         # Sin su PDF, el mismo nombre que le daría la división: el título, y si
@@ -431,7 +443,7 @@ def fila_de_la_ceremonia(fila: Mapping[str, object]) -> FuidRow | None:
     # El número completo, con su año, como en las resoluciones de la caja 3303:
     # «01633-2021» (el operador, 2026-11-12).
     anio = re.search(r"(19|20)\d{2}$", str(fila.get("fecha") or ""))
-    completo = f"{numero.group(1)}-{anio.group(0)}" if numero and anio else (numero.group(1) if numero else NO_LEIDO)
+    completo = f"{numero.group(1)}-{anio.group(0)}" if numero and anio else (numero.group(1) if numero else VACIO)
     caja, upd = ubicacion(str(fila.get("carpeta") or ""), str(fila.get("archivo") or ""))
     desde, hasta = fila.get("pagina_inicial"), fila.get("pagina_final")
     paginas = hasta - desde + 1 if isinstance(desde, int) and isinstance(hasta, int) and hasta >= desde else 1

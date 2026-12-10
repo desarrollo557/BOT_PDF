@@ -151,7 +151,7 @@ class TestUnaFilaPorActa:
             asuntos = [fila_del_fuid(asdict(fila)).asunto for fila in filas]
             assert asuntos == [sesion.nombre for sesion in outcome.sesiones], dividida
             # Sin cédula: el acta examina a todo un curso.
-            assert all(fila_del_fuid(asdict(fila)).consecutivo_final == "N/A" for fila in filas)
+            assert all(fila_del_fuid(asdict(fila)).consecutivo_final == "" for fila in filas)
 
     def test_los_demas_libros_siguen_con_una_fila_por_alumno(self):
         """La decisión es de este libro: el de preparatorios colectivos (UPD3859683) sigue por alumno."""

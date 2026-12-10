@@ -140,7 +140,7 @@ class TestLaLista:
         lista = fila_de_la_ceremonia({**base, "acta": "LISTA DE ALUMNOS IX SEMESTRE DE ODONTOLOGIA - 1 PERIODO 1984",
                                       "fecha": "01-01-1984"})
         assert lista.asunto == "LISTA DE ALUMNOS IX SEMESTRE DE ODONTOLOGIA - 1 PERIODO 1984"
-        assert (lista.consecutivo_inicial, lista.consecutivo_final) == ("N/A", "N/A")
+        assert (lista.consecutivo_inicial, lista.consecutivo_final) == ("", "")
         assert (lista.fecha_inicial, lista.fecha_final) == ("01/01/1984", "31/12/1984")
         promocion = fila_de_la_ceremonia({**base, "acta": "PROMOCION 17-12-1999", "fecha": "17-12-1999"})
         assert (promocion.fecha_inicial, promocion.fecha_final) == ("17/12/1999", "17/12/1999")
@@ -204,7 +204,7 @@ class TestLoCosidoEntreLasActas:
              "resultado": f"Dividido en 01_{carta.sesion}.pdf"}
         )
         assert fila.asunto == "AUTORIZACION PARA RECIBIR EL DIPLOMA - JULIO ANDRES DE LA HOZ SALCEDO"
-        assert (fila.consecutivo_inicial, fila.consecutivo_final, fila.fecha_inicial) == ("N/A", "92111222", "15/04/1999")
+        assert (fila.consecutivo_inicial, fila.consecutivo_final, fila.fecha_inicial) == ("", "92111222", "15/04/1999")
 
     def test_la_carta_del_graduado_va_con_su_acta_delante_o_detras(self):
         suya = acta("JULIO ANDRES DE LA HOZ SALCEDO", "92.111.222")

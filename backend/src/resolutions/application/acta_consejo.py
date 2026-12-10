@@ -5980,19 +5980,25 @@ def _los_examenes(lecturas: list[_Lectura]) -> None:
                     f"{conferido}: revíselo en el papel"
                 )
     # El número del examen de Odontología que la IA leyó mal -- «Acta No.
-    # 1520» por la 152, «Acta 49» por la 9 -- o no leyó, por la serie del
-    # libro: van de uno en uno (2026-11-28). Se dice.
+    # 1520» por la 152, «Acta 49» por la 9 --, por la serie del libro: van de
+    # uno en uno (2026-11-28). Se dice. El que no se leyó no se rellena: el
+    # inventario lleva sólo lo que el papel imprime (el operador, 2026-12-10);
+    # el de la serie va a la nota, para quien revise.
     leidos = [lecturas[indice].acta.numero for indice in posiciones]
     for orden, corregido in enumerate(numeros_de_la_serie(leidos)):
         if corregido is None:
             continue
         lectura = lecturas[posiciones[orden]]
         leido = lectura.acta.numero
+        if not leido:
+            lectura.razonado.append(
+                f"el número del acta no se leyó; por la serie del libro sería el {corregido}: "
+                "no va al inventario, revíselo en el papel"
+            )
+            continue
         lectura.acta = replace(lectura.acta, numero=corregido)
         lectura.razonado.append(
             f"el número del acta se leyó «{leido}» y es el {corregido} de la serie del libro: revíselo en el papel"
-            if leido
-            else f"el número del acta no se leyó: es el {corregido} de la serie del libro; revíselo en el papel"
         )
     fechas = [lecturas[indice].acta.fecha for indice in posiciones]
     sueltas = {orden for orden in range(len(fechas)) if _fecha_suelta(fechas, orden)}
