@@ -292,8 +292,11 @@ class TestElAgenteDelInventario:
     def test_la_cedula_tenue_se_lee_con_zoom(self):
         ia = IaConZoom(LIBRO_TENUE)
         outcome = _inventariar(ia)
-        ariza = next(f for f in outcome.filas if "ARIZA" in f.nombre)
-        assert ariza.cedula == "45541702"
+        # Una fila por PDF (2026-12-10): el acta de varios es una sola fila y sin
+        # cédulas; el zoom sigue leyendo la de la lista, y lo dice.
+        acta = next(f for f in outcome.filas if "ARIZA" in (f.observaciones or ""))
+        assert acta.del_acta_entera
+        assert "con zoom en los renglones de la lista: 1 cédula(s) leída(s)" in acta.observaciones
 
     def test_solo_se_releen_las_hojas_del_acta_que_lo_necesita(self):
         ia = IaConZoom(LIBRO_TENUE)

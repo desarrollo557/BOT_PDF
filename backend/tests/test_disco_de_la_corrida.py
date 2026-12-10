@@ -161,7 +161,9 @@ class TestPorLoLargoYConstantes:
         error = PermissionError("acceso denegado")
         assert disco._por_lo_largo(error, tmp_path / "a.pdf") is None
 
-    def test_por_lo_largo_winerror_206_devuelve_mensaje(self, tmp_path):
+    def test_por_lo_largo_winerror_206_devuelve_mensaje(self, tmp_path, monkeypatch):
+        # El mensaje es de Windows: también en la CI de Linux.
+        monkeypatch.setattr(os, "name", "nt", raising=False)
         error = OSError("nombre demasiado largo")
         error.winerror = 206
         error.filename = str(tmp_path / "a.pdf")
@@ -170,21 +172,27 @@ class TestPorLoLargoYConstantes:
         assert "259" in msg
         assert "rutas largas activadas" in msg
 
-    def test_por_lo_largo_enametoolong_devuelve_mensaje(self, tmp_path):
+    def test_por_lo_largo_enametoolong_devuelve_mensaje(self, tmp_path, monkeypatch):
+        # El mensaje es de Windows: también en la CI de Linux.
+        monkeypatch.setattr(os, "name", "nt", raising=False)
         error = OSError("nombre demasiado largo")
         error.errno = errno.ENAMETOOLONG
         error.filename = str(tmp_path / "a.pdf")
         msg = disco._por_lo_largo(error, tmp_path / "a.pdf")
         assert msg is not None
 
-    def test_por_lo_largo_filenotfound_si_ruta_cabe_devuelve_none(self, tmp_path):
+    def test_por_lo_largo_filenotfound_si_ruta_cabe_devuelve_none(self, tmp_path, monkeypatch):
+        # El mensaje es de Windows: también en la CI de Linux.
+        monkeypatch.setattr(os, "name", "nt", raising=False)
         error = FileNotFoundError("no existe")
         error.filename = str(tmp_path / "a.pdf")
         # La ruta cabe en el límite
         msg = disco._por_lo_largo(error, tmp_path / "a.pdf")
         assert msg is None
 
-    def test_por_lo_largo_filenotfound_si_ruta_no_cabe_devuelve_mensaje(self, tmp_path):
+    def test_por_lo_largo_filenotfound_si_ruta_no_cabe_devuelve_mensaje(self, tmp_path, monkeypatch):
+        # El mensaje es de Windows: también en la CI de Linux.
+        monkeypatch.setattr(os, "name", "nt", raising=False)
         error = FileNotFoundError("no existe")
         ruta_larga = tmp_path / ("a" * 260)
         error.filename = str(ruta_larga)

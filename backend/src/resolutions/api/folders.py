@@ -623,7 +623,10 @@ class FolderRun:
     indices_version: dict[str, int] = field(default_factory=dict, repr=False)
     indices_vistos: dict[str, int] = field(default_factory=dict, repr=False)
     #: Cuándo se miraron en el disco todos los índices por última vez.
-    indices_revisados_en: float = 0.0
+    #: «Nunca»: el reloj monótono cuenta desde que arrancó la máquina, y en un
+    #: contenedor o un runner recién encendidos (menos de 10 minutos) un 0.0
+    #: dejaba sin revisar los índices la primera vez (CI de Linux, 2026-12-10).
+    indices_revisados_en: float = float("-inf")
     #: Lo que duró la última escritura de los generales (segundos).
     generales_duran: float = 0.0
     #: Lo que cada PDF entregado sumó a la corrida -- sus filas de actas, sus
