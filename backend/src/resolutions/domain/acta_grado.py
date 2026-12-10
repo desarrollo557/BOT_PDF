@@ -196,6 +196,7 @@ def fecha_en_letras(trozo: str) -> date | None:
     hasta = len(palabras)
 
     anio = None
+    anio_en_letras = False
     for indice, palabra in enumerate(palabras):
         if palabra == "NOVECIENTOS":
             base, desde = 1900, indice + 1
@@ -208,6 +209,7 @@ def fecha_en_letras(trozo: str) -> date | None:
         cola = _cola_del_anio(palabras, desde, base, usados, trozo)
         if cola is not None:
             anio = base + cola
+            anio_en_letras = True
         break
     if anio is None:
         # El día en letras y el año en cifras: «A LOS DIEZ (LO) DIAS DEL MES DE
@@ -224,6 +226,13 @@ def fecha_en_letras(trozo: str) -> date | None:
         # los tres Dres» -- no es el día (la revisión del 2026-12-02).
         hasta = sum(1 for sitio in sitios if sitio.start() < en_cifras.start())
 
+    # El día en cifras pegado al mes y el año en letras: «a 15 de julio de mil
+    # novecientos cuarenta y seis» (UPD3859676 hoja 38, 2026-12-10). Sin esto
+    # se tomaba como día el «dos» de «Resolución del día dos de mayo» y salía
+    # el 02-07-1946. La cifra junto a su mes no tiene duda.
+    for junto in _DIA_EN_CIFRAS_DEL_MES.finditer(trozo) if anio_en_letras else ():
+        if (mes_junto := _mes(junto.group("mes"))) is not None:
+            return _fecha(int(junto.group("dia")), mes_junto, str(anio))
     dia = None
     for indice, palabra in enumerate(palabras[:hasta]):
         if indice in usados or palabra is None:
@@ -242,6 +251,9 @@ def fecha_en_letras(trozo: str) -> date | None:
         return None
     return _fecha(dia, mes, str(anio))
 
+
+#: «15 de julio», «15 julio»: el día en cifras junto a su mes.
+_DIA_EN_CIFRAS_DEL_MES = re.compile(r"(?<![\d/#])(?P<dia>\d{1,2})\W{1,3}(?:DE\W{1,3})?(?P<mes>[A-Z]{4,11})\b")
 
 _DOS_MIL_EXACTO = re.compile(r"DOS\s+MIL\W*\(\s*2\s*[.,]?\s*0\s*0\s*0\s*\)")
 
@@ -425,6 +437,8 @@ def fecha_de_grado_y_como(texto: str) -> tuple[date | None, str]:
             return fecha, POR_LA_FORMA
     if (del_dia := fecha_de_el_dia(plano)) is not None:
         return del_dia, POR_LA_FORMA
+    if (en_la_hoja := fecha_en_toda_la_hoja(plano)) is not None:
+        return en_la_hoja
     # El OCR de los libros viejos mezcla la frase: se busca cada pieza por su lado.
     inicio = plano.find("EN LA CIUDAD")
     trozo = plano[inicio : inicio + 400] if inicio >= 0 else plano[:600]
@@ -435,6 +449,60 @@ def fecha_de_grado_y_como(texto: str) -> tuple[date | None, str]:
         fecha = _fecha(int(dia.group(1)), mes, anio.group(1) or anio.group(2))
         return (fecha, POR_PIEZAS) if fecha is not None else (None, "")
     return None, ""
+
+
+#: Una fecha completa en cifras esté donde esté la hoja: «25 de Abril de 1946»,
+#: «25 Abril 1946», «a 25 de Abril del año 1946». El día no va pegado a una «/»
+#: ni a otra cifra: «c.c #1086419» no es un día.
+_DIA_MES_ANIO = re.compile(
+    r"(?<![/\d])(?P<dia>\d{1,2})\W{1,3}(?:DE\W{1,3})?(?P<mes>[A-Z]{4,11})\W{1,3}"
+    r"(?:DEL?\W{1,3})?(?:A\S?O\W{1,3})?(?P<anio>(?:19|20)\d\d|1\s*[.,]\s*9\s*\d\s*\d)\b"
+)
+#: Y con el mes delante: «Abril 25 de 1946».
+_MES_DIA_ANIO = re.compile(
+    r"\b(?P<mes>[A-Z]{4,11})\W{1,3}(?P<dia>\d{1,2})\W{1,3}(?:DEL?\W{1,3})?(?:A\S?O\W{1,3})?"
+    r"(?P<anio>(?:19|20)\d\d|1\s*[.,]\s*9\s*\d\s*\d)\b"
+)
+#: Lo que se mira antes del nombre de un mes para leer la fecha en letras.
+_ANTES_DEL_MES = 60
+
+
+def fecha_en_toda_la_hoja(plano: str) -> tuple[date, str] | None:
+    """La primera fecha completa de la hoja, esté donde esté, y cómo se leyó; ``None`` si no hay.
+
+    El último recurso de ``fecha_de_grado_y_como``, cuando ninguna fórmula del
+    acta casó. El operador, 2026-12-10, con la diligencia de posesión «En
+    Cartagena, a 25 de Abril de 1946. Se presentó al Despacho…» (Medicina,
+    Interno del Hospital Santa Clara): salía sin fecha porque ninguna fórmula
+    esperaba «a 25 de» -- sin «los», sin «días», en cifras --, y la búsqueda
+    general de la correspondencia no acepta años anteriores a 1990. «Que no la
+    busque en un solo lugar, sino en toda la página.»
+
+    Primero en cifras, en el orden de la hoja; después en letras, alrededor de
+    cada nombre de mes. La primera fecha de la hoja es la del acta: lo que se
+    cita después -- el decreto del nombramiento -- viene detrás.
+    """
+    halladas: list[tuple[int, date, str]] = []
+    for patron in (_DIA_MES_ANIO, _MES_DIA_ANIO):
+        for match in patron.finditer(plano):
+            if (mes := MESES.get(match.group("mes").lower())) is None:
+                continue
+            if (fecha := _fecha(int(match.group("dia")), mes, match.group("anio"))) is not None:
+                halladas.append((match.start(), fecha, POR_LA_FORMA))
+    for match in _PALABRA.finditer(plano):
+        if match.group(0).lower() not in MESES:
+            continue
+        # La que ya se halló en cifras en este mismo sitio no se cuenta dos veces.
+        if any(abs(sitio - match.start()) <= _ANTES_DEL_MES for sitio, _, _ in halladas):
+            continue
+        desde = max(0, match.start() - _ANTES_DEL_MES)
+        if (fecha := fecha_en_letras(plano[desde : match.end() + LARGO_DE_LA_FRASE])) is not None:
+            halladas.append((match.start(), fecha, POR_LAS_LETRAS))
+            break
+    if not halladas:
+        return None
+    _, fecha, como = min(halladas, key=lambda hallada: hallada[0])
+    return fecha, como
 
 
 @dataclass(frozen=True, slots=True)

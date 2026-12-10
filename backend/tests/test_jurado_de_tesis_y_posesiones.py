@@ -24,6 +24,7 @@ from resolutions.domain.acta_grado import (
     asunto_del_graduado,
     clase_de_hoja,
     es_nombre_de_persona,
+    fecha_de_grado_y_como,
     identificador_del_acta,
     jurado_o_posesion,
     leer_acta_de_grado,
@@ -322,3 +323,36 @@ class TestElNombreDelPdf:
             )
             == []
         )
+
+
+class TestLaFechaEnTodaLaHoja:
+    """La fecha se busca en toda la hoja, no en una sola fórmula (el operador, 2026-12-10).
+
+    La diligencia «En Cartagena, a 25 de Abril de 1946. Se presentó…» salía
+    con la fecha en N/A: ninguna fórmula esperaba «a 25 de», en cifras y sin
+    «los … días».
+    """
+
+    POSESION = (
+        "211\nEn Cartagena, a 25 de Abril de 1946. Se presentó al Despacho de la Secretaría el señor "
+        "Julio N. del Prado con el fin de tomar posesión del cargo de Interno del Hospital Santa Clara. "
+        "El Decano le tomó el juramento legal, presentó c.c #1086419 y se le adhirió estampillas al 2% del sueldo."
+    )
+
+    def test_la_posesion_con_la_fecha_en_cifras(self):
+        assert fecha_de_grado_y_como(self.POSESION)[0] == date(1946, 4, 25)
+
+    def test_con_el_mes_delante(self):
+        assert fecha_de_grado_y_como("En Cartagena, Abril 25 de 1946. Se presentó")[0] == date(1946, 4, 25)
+
+    def test_en_letras_sin_la_formula_de_siempre(self):
+        texto = "Se hizo presente en Cartagena el quince de Mayo de mil novecientos cuarenta y uno el señor"
+        assert fecha_de_grado_y_como(texto)[0] == date(1941, 5, 15)
+
+    def test_la_primera_de_la_hoja_es_la_del_acta(self):
+        texto = "En Cartagena, a 3 de Marzo de 1947, nombrado por Decreto de 20 de Febrero de 1947, se presentó"
+        assert fecha_de_grado_y_como(texto)[0] == date(1947, 3, 3)
+
+    def test_la_cedula_y_el_folio_no_son_fechas(self):
+        assert fecha_de_grado_y_como("211 se presentó el señor X, c.c. 1086419, al 2% del sueldo")[0] is None
+
