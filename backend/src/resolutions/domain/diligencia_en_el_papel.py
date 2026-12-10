@@ -1,0 +1,453 @@
+"""Cada parámetro de la diligencia de posesión, comprobado contra el papel.
+
+El operador, 2026-12-10, con el libro de formularios de 1947-1951 (UPD3859677)
+delante: «necesito que cada parámetro, absolutamente cada parámetro extraído
+del papel, sea comprobado y el bot se asegure de que está correcto comparando
+siempre con el papel como fuente principal». 174 de sus 431 PDF salían «CARGO
+ILEGIBLE», otros «PRACTICARTO INTERNA», «PREPARADOR POR CANCUSO» o «PRACTICANTE
+DENTISTA» donde el papel dice «Practicante Interno», y uno lleno «SIN
+DILIGENCIAR».
+
+Por qué: en el formulario los datos van a mano y Tesseract no ve la tinta; la
+IA del acta lee el *texto* del OCR, no la imagen, y de lo deformado saca un
+cargo que no está en la hoja. Nadie miraba el papel.
+
+Aquí, la regla:
+
+* la IA con visión **transcribe a ciegas** cada renglón de la hoja -- sin ver
+  lo que se extrajo, para que no lo confirme por complacencia --
+  (``INSTRUCCIONES_PARA_LEER_LA_DILIGENCIA``);
+* ``comprobar_la_diligencia`` compara campo por campo: lo que dicen igual queda
+  **confirmado**; lo que difiere se cambia por lo del papel si otra lectura de
+  la hoja lo respalda, y si no, el agente deja lo más probable entre lo leído
+  -- el papel, salvo que sea otra cosa del todo -- y lo dice para la Revisión.
+
+Nunca se inventa: sólo se elige entre valores leídos ([[no-inventar-evidencia]]).
+"""
+
+from __future__ import annotations
+
+import difflib
+import json
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import date
+
+from .acta_grado import (
+    DILIGENCIA_DE_POSESION,
+    POSESION_DEL_CARGO,
+    SIN_DILIGENCIAR,
+    _plano,
+    es_nombre_de_persona,
+    fecha_en_toda_la_hoja,
+)
+from .esqueleto_de_nombres import es_cargo_con_sentido, quitar_como_fue_nombrado
+
+#: Lo que se le pide junto a la imagen: siempre lo mismo, para que la caché sirva.
+PEDIDO_DE_LA_DILIGENCIA = "Transcribe los renglones de la diligencia de posesión de esta hoja."
+
+INSTRUCCIONES_PARA_LEER_LA_DILIGENCIA = """Eres paleógrafo del archivo de la Universidad de Cartagena. Ves UNA hoja: una diligencia de posesión de un cargo. Puede ser un formulario impreso con los datos escritos a mano o a máquina en los renglones, o un acta escrita toda a mano.
+
+Tu trabajo es COPIAR lo que está escrito en ESTA hoja, renglón por renglón, letra por letra. No interpretes, no completes, no corrijas la ortografía del papel y no adivines por el contexto: un dato que no está escrito en esta hoja no existe.
+
+- Renglón en blanco (formulario sin llenar): "".
+- Hay tinta pero no se entiende: "?". Si sólo se entiende una parte, copia esa parte y pon "?" en lugar de cada palabra que no se entiende.
+
+Los datos:
+- "numero": el número tras «Diligencia de Posesión No.» (o el del acta). Sólo las cifras.
+- "dia", "mes", "anio": la fecha de la diligencia como está escrita («dos», «Diciembre», «1947»). En el formulario el año impreso «194_» se completa con la cifra escrita a mano.
+- "nombre": quien toma posesión, el escrito tras «el Señor», «la Señorita» o «compareció», completo, con sus iniciales. NUNCA el Decano, el Rector ni el Secretario.
+- "cargo": lo escrito tras «tomar posesión del cargo de» y antes de «con sueldo» o de «para que fue nombrado». Es un oficio: copia cada palabra como está escrita. Si lleva la asignatura entre comillas o tras un guion («Preparador "Cirugía Experimental"»), cópiala también.
+- "nombrado_en": CÓMO fue nombrado, lo escrito tras «que fue nombrado en» («propiedad por concurso», «interinidad por 90 días», «ad honorem»). Esto NUNCA va en el cargo.
+- "cedula": el número tras «Cédula de Ciudadanía No.», sólo las cifras.
+- "en_blanco": true SOLO si el formulario está sin llenar: ningún renglón tiene nada escrito.
+
+Responde SOLO con JSON, sin comentarios:
+{"numero":"","dia":"","mes":"","anio":"","nombre":"","cargo":"","nombrado_en":"","cedula":"","en_blanco":false}"""
+
+#: Lo que la IA dice cuando hay tinta pero no se entiende.
+ILEGIBLE = "?"
+#: Desde qué parecido lo del papel es otra lectura de lo mismo y no otra cosa.
+PARECIDO_DE_LO_MISMO = 0.6
+#: Desde qué parecido un trozo de otra lectura respalda lo del papel.
+PARECIDO_QUE_RESPALDA = 0.85
+
+def _norma(texto: str | None) -> str:
+    """Mayúsculas sin tildes, sólo letras, cifras y espacios: para comparar."""
+    return re.sub(r"\s+", " ", re.sub(r"[^A-Z0-9 ]", " ", _plano(texto or ""))).strip()
+
+
+def parecido(uno: str | None, otro: str | None) -> float:
+    """Cuánto se parecen dos lecturas de lo mismo, de 0 a 1, sin tildes ni signos."""
+    a, b = _norma(uno), _norma(otro)
+    if not a or not b:
+        return 0.0
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
+
+def respaldado(visto: str, textos: Sequence[str], umbral: float = PARECIDO_QUE_RESPALDA) -> bool:
+    """Si alguna otra lectura de la hoja trae lo visto en el papel, palabra por palabra o casi."""
+    buscado = _norma(visto)
+    if not buscado:
+        return False
+    largo = len(buscado.split())
+    for texto in textos:
+        palabras = _norma(texto).split()
+        for tamano in {max(1, largo - 1), largo, largo + 1}:
+            for inicio in range(0, max(1, len(palabras) - tamano + 1)):
+                trozo = " ".join(palabras[inicio : inicio + tamano])
+                if trozo and difflib.SequenceMatcher(None, buscado, trozo).ratio() >= umbral:
+                    return True
+    return False
+
+
+def cargo_del_papel(cargo: str | None) -> str | None:
+    """El cargo como lo escribe el nombre del PDF: sin cómo fue nombrado, con la asignatura.
+
+    «Preparador "Cirugía Experimental"» es «PREPARADOR DE CIRUGIA EXPERIMENTAL»;
+    «Preparador por concurso», «PREPARADOR».
+    """
+    if not cargo or not cargo.strip():
+        return None
+    plano = _plano(cargo)
+    # La asignatura entre comillas o tras un guion, pegada al oficio: lleva su «de».
+    plano = re.sub(r"^(\w+(?:\s+\w+)?)\s*(?:[\"'“”«»]|-\s)\s*(?!DE\b)", r"\1 DE ", plano)
+    return quitar_como_fue_nombrado(_norma(plano)) or None
+
+
+def _sin_lo_ilegible(valor: str | None) -> tuple[str | None, bool]:
+    """Lo que se entendió de un dato y si algo no se entendió (los «?» de la IA)."""
+    if valor is None:
+        return None, False
+    if ILEGIBLE not in valor:
+        return valor.strip(), False
+    entendido = re.sub(r"\s+", " ", valor.replace(ILEGIBLE, " ")).strip(" .,-")
+    return entendido or None, True
+
+
+@dataclass(frozen=True, slots=True)
+class LoVistoEnElPapel:
+    """Lo que la IA copió de la hoja. ``None``: no lo dijo; ``""``: renglón en blanco; ``"?"``: no se entiende."""
+
+    numero: str | None = None
+    fecha: date | None = None
+    #: La fecha como la copió, para decirla en la nota: «dos de Diciembre de 1947».
+    fecha_escrita: str | None = None
+    nombre: str | None = None
+    cargo: str | None = None
+    nombrado_en: str | None = None
+    cedula: str | None = None
+    en_blanco: bool = False
+
+    @property
+    def tiene_tinta(self) -> bool:
+        """Si algún renglón trae algo escrito, aunque no se entienda."""
+        return any(v for v in (self.numero, self.fecha_escrita, self.nombre, self.cargo, self.nombrado_en, self.cedula))
+
+
+def leer_lo_visto(respuesta: str | None) -> LoVistoEnElPapel | None:
+    """La respuesta de la IA como ``LoVistoEnElPapel``; ``None`` si no trae el JSON pedido."""
+    if not respuesta:
+        return None
+    hallado = re.search(r"\{.*\}", respuesta, re.DOTALL)
+    if hallado is None:
+        return None
+    try:
+        datos = json.loads(hallado.group(0))
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(datos, dict):
+        return None
+
+    def texto(clave: str) -> str | None:
+        valor = datos.get(clave)
+        if valor is None:
+            return None
+        return str(valor).strip()
+
+    dia, mes, anio = texto("dia") or "", texto("mes") or "", texto("anio") or ""
+    escrita = " de ".join(p for p in (dia, mes, anio) if p) or None
+    fecha = None
+    if dia and mes and anio and ILEGIBLE not in f"{dia}{mes}{anio}":
+        hallada = fecha_en_toda_la_hoja(_plano(f"a los {dia} dias del mes de {mes} de {anio}"))
+        fecha = hallada[0] if hallada else None
+    cifras = {clave: re.sub(r"[^0-9?]", "", texto(clave) or "") or texto(clave) for clave in ("numero", "cedula")}
+    return LoVistoEnElPapel(
+        numero=cifras["numero"],
+        fecha=fecha,
+        fecha_escrita=escrita,
+        nombre=texto("nombre"),
+        cargo=texto("cargo"),
+        nombrado_en=texto("nombrado_en"),
+        cedula=cifras["cedula"],
+        en_blanco=bool(datos.get("en_blanco")) and not any(texto(c) for c in ("nombre", "cargo", "cedula")),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Decision:
+    """Qué valor queda en un campo, si el papel lo confirma, y lo que hay que decir de él."""
+
+    valor: str | None
+    confirmado: bool
+    nota: str | None = None
+    #: Si la nota pide mirarlo en el papel: va a Revisión.
+    en_duda: bool = False
+
+
+def decidir(
+    campo: str,
+    extraido: str | None,
+    visto: str | None,
+    textos: Sequence[str] = (),
+    *,
+    otra: str | None = None,
+    con_sentido=lambda valor: True,
+    mismo=None,
+) -> Decision:
+    """El valor de un ``campo`` entre lo ``extraido``, lo ``visto`` en el papel y ``otra`` mirada al papel.
+
+    1. Lo extraído y el papel dicen igual (sin tildes ni signos): confirmado.
+    2. El papel en blanco o ilegible: queda lo extraído, a Revisión si lo hay.
+    3. Lo del papel lo dicen dos fuentes -- las dos miradas, u otra lectura de
+       la hoja --: lo del papel, confirmado.
+    4. Lo extraído falta o no tiene sentido -- «PRACTICARTO INTERNA», «CARGO
+       ILEGIBLE» --: lo del papel, a Revisión.
+    5. Lo extraído tiene sentido y el papel, mirado una sola vez, dice otra
+       cosa: queda lo extraído, a Revisión. Una mirada sola de la IA lee
+       «PARDA» por «PARDO» (UPD3859677 hoja 210, 2026-12-10): no basta para
+       cambiar lo que ya tiene sentido ([[margen-de-error-minimo]]).
+    """
+    mismo = mismo or (lambda a, b: _norma(a) == _norma(b))
+    entendido, con_huecos = _sin_lo_ilegible(visto)
+    otra_entendida, _ = _sin_lo_ilegible(otra)
+    if visto is None:
+        return Decision(extraido, False)
+    if not entendido:
+        if visto.strip() == "":
+            if extraido:
+                return Decision(
+                    extraido, False, f"{campo}: el papel trae el renglón en blanco y se leyó «{extraido}»: revíselo en el papel", True
+                )
+            return Decision(None, True)
+        return Decision(
+            extraido, False, f"{campo}: en el papel no se entiende; queda «{extraido or 'sin dato'}»: revíselo en el papel", True
+        )
+    if extraido and mismo(extraido, entendido):
+        return Decision(extraido, True)
+    if con_huecos:
+        # Lo del papel con palabras que no se entienden no reemplaza nada entero.
+        if extraido and con_sentido(extraido):
+            return Decision(
+                extraido, False, f"{campo}: el papel dice «{visto}» y se leyó «{extraido}»: revíselo en el papel", True
+            )
+        return Decision(
+            entendido if con_sentido(entendido) else extraido,
+            False,
+            f"{campo}: el papel dice «{visto}», en parte ilegible: revíselo en el papel",
+            True,
+        )
+    ampliada = otra_entendida if otra_entendida and con_sentido(otra_entendida) else None
+    if not con_sentido(entendido):
+        if ampliada is None:
+            return Decision(
+                extraido, False, f"{campo}: el papel parece decir «{entendido}», que no es un {campo}: revíselo en el papel", True
+            )
+        # La primera mirada no leyó un cargo y la ampliada sí: vale la ampliada, sola.
+        entendido, otra_entendida, ampliada = ampliada, None, None
+    antes = f"se leyó «{extraido}» y " if extraido else ""
+    if (not extraido or not con_sentido(extraido)) and ampliada and not mismo(entendido, ampliada):
+        # Lo leído no sirve y las dos miradas no coinciden: la ampliada ve mejor
+        # la letra a mano -- «Cirugía Experimental» donde la hoja entera leyó
+        # «Química» (UPD3859677 hoja 123, 2026-12-10) --.
+        return Decision(
+            ampliada,
+            False,
+            f"{campo}: {antes}el papel dice «{ampliada}» de cerca y «{entendido}» de lejos; se dejó lo de cerca: revíselo en el papel",
+            True,
+        )
+    if (otra_entendida and mismo(entendido, otra_entendida)) or respaldado(entendido, textos):
+        return Decision(entendido, True, f"{campo}: {antes}el papel dice «{entendido}», dos veces" if extraido else None)
+    if extraido and otra_entendida and mismo(extraido, otra_entendida):
+        # La otra mirada dice lo extraído: dos fuentes contra una.
+        return Decision(extraido, True)
+    if not extraido or not con_sentido(extraido):
+        return Decision(
+            entendido, False, f"{campo}: {antes}el papel dice «{entendido}»; se dejó lo del papel: revíselo en el papel", True
+        )
+    distinto = "muy distinto" if parecido(extraido, entendido) < PARECIDO_DE_LO_MISMO else "una sola vez"
+    return Decision(
+        extraido,
+        False,
+        f"{campo}: se leyó «{extraido}» y el papel parece decir «{entendido}» ({distinto}): queda lo leído, revíselo en el papel",
+        True,
+    )
+
+
+def _nombre_del_papel(nombre: str | None) -> str | None:
+    """El nombre como lo lleva el acta: sin las iniciales sueltas si quedan dos palabras."""
+    if nombre is None:
+        return None
+    if ILEGIBLE in nombre or not nombre.strip():
+        return nombre
+    palabras = _norma(nombre).split()
+    largas = [p for p in palabras if len(p) > 1]
+    return " ".join(largas if len(largas) >= 2 else palabras) or None
+
+
+def _cifras(valor: str | None) -> str:
+    return re.sub(r"\D", "", valor or "")
+
+
+@dataclass(frozen=True, slots=True)
+class DatosDeLaDiligencia:
+    """Los parámetros de una diligencia, como los dejó la lectura o como quedan comprobados."""
+
+    titulo: str | None
+    nombre: str | None
+    numero: str | None
+    fecha: date | None
+    cedula: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class Comprobacion:
+    """Lo que queda de cada parámetro tras mirarlo en el papel."""
+
+    datos: DatosDeLaDiligencia
+    #: Los campos que el papel confirma.
+    confirmados: frozenset[str]
+    #: Lo que se dice de cada decisión, para observaciones.
+    notas: tuple[str, ...] = ()
+    #: Lo que hay que mirar en el papel: va a Revisión.
+    dudas: tuple[str, ...] = field(default_factory=tuple)
+
+
+def es_diligencia(titulo: str | None) -> bool:
+    """Si el título es el de una diligencia de posesión, con cargo o sin él."""
+    return bool(titulo) and titulo.startswith((POSESION_DEL_CARGO, DILIGENCIA_DE_POSESION))
+
+
+def cargo_del_titulo(titulo: str | None) -> str | None:
+    """«POSESION DEL CARGO DE PRACTICANTE INTERNO» → «PRACTICANTE INTERNO»; ``None`` sin cargo."""
+    if not titulo or not titulo.startswith(f"{POSESION_DEL_CARGO} DE "):
+        return None
+    return titulo.removeprefix(f"{POSESION_DEL_CARGO} DE ").removesuffix(f" {SIN_DILIGENCIAR}").strip() or None
+
+
+def _cargo_visto(cargo: str | None) -> str | None:
+    """El cargo que copió la IA, limpio; el blanco y el «?» tal cual, que dicen algo."""
+    if cargo is None or cargo.strip() in ("", ILEGIBLE):
+        return cargo
+    return cargo_del_papel(cargo)
+
+
+def hace_falta_otra_mirada(comprobacion: Comprobacion) -> bool:
+    """Si algún campo quedó sin una segunda fuente: entonces se mira el papel otra vez, ampliado."""
+    return any("no se entiende" not in duda and "en blanco" not in duda for duda in comprobacion.dudas)
+
+
+def comprobar_la_diligencia(
+    leido: DatosDeLaDiligencia,
+    visto: LoVistoEnElPapel,
+    textos: Sequence[str] = (),
+    segunda: LoVistoEnElPapel | None = None,
+) -> Comprobacion:
+    """Cada parámetro de la diligencia contra lo que la IA copió del papel, y contra la ``segunda`` mirada si la hubo."""
+    otra = segunda or LoVistoEnElPapel()
+    notas: list[str] = []
+    dudas: list[str] = []
+    confirmados: set[str] = set()
+
+    def anotar(campo: str, decision: Decision) -> str | None:
+        if decision.confirmado:
+            confirmados.add(campo)
+        if decision.nota:
+            (dudas if decision.en_duda else notas).append(decision.nota)
+        return decision.valor
+
+    estaba_en_blanco = bool(leido.titulo) and leido.titulo.endswith(SIN_DILIGENCIAR)
+    if visto.en_blanco and not visto.tiene_tinta:
+        if not estaba_en_blanco and (leido.nombre or cargo_del_titulo(leido.titulo)):
+            dudas.append("la diligencia: el papel parece sin llenar y se leyeron datos: revíselo en el papel")
+            return Comprobacion(leido, frozenset(), tuple(notas), tuple(dudas))
+        titulo = f"{DILIGENCIA_DE_POSESION} {SIN_DILIGENCIAR}"
+        return Comprobacion(
+            DatosDeLaDiligencia(titulo, None, leido.numero, leido.fecha, None), frozenset({"en_blanco"}), tuple(notas)
+        )
+
+    nombre = anotar(
+        "el nombre",
+        decidir(
+            "el nombre",
+            leido.nombre,
+            _nombre_del_papel(visto.nombre),
+            textos,
+            otra=_nombre_del_papel(otra.nombre),
+            con_sentido=es_nombre_de_persona,
+        ),
+    )
+    cargo_leido = cargo_del_titulo(leido.titulo)
+    cargo = anotar(
+        "el cargo",
+        decidir(
+            "el cargo",
+            cargo_del_papel(cargo_leido) if cargo_leido else None,
+            _cargo_visto(visto.cargo),
+            textos,
+            otra=_cargo_visto(otra.cargo),
+            con_sentido=es_cargo_con_sentido,
+        ),
+    )
+    numero = anotar(
+        "el número",
+        decidir(
+            "el número",
+            leido.numero,
+            visto.numero,
+            textos,
+            otra=otra.numero,
+            mismo=lambda a, b: _cifras(a).lstrip("0") == _cifras(b).lstrip("0"),
+        ),
+    )
+    cedula = anotar(
+        "la cédula",
+        decidir("la cédula", leido.cedula, visto.cedula, textos, otra=otra.cedula, mismo=lambda a, b: _cifras(a) == _cifras(b)),
+    )
+    fecha = leido.fecha
+    if visto.fecha is not None:
+        antes = f"se leyó {leido.fecha:%d-%m-%Y} y " if leido.fecha else ""
+        if leido.fecha == visto.fecha or (leido.fecha and otra.fecha == leido.fecha):
+            confirmados.add("la fecha")
+        elif otra.fecha == visto.fecha:
+            confirmados.add("la fecha")
+            notas.append(f"la fecha: {antes}el papel dice «{visto.fecha_escrita}», dos veces")
+            fecha = visto.fecha
+        elif leido.fecha is None:
+            dudas.append(f"la fecha: el papel dice «{visto.fecha_escrita}»; se dejó lo del papel: revíselo en el papel")
+            fecha = visto.fecha
+        else:
+            dudas.append(
+                f"la fecha: {antes}el papel parece decir «{visto.fecha_escrita}» (una sola vez): queda lo leído, revíselo en el papel"
+            )
+    elif visto.fecha_escrita and ILEGIBLE in visto.fecha_escrita:
+        dudas.append(f"la fecha: en el papel no se entiende entera («{visto.fecha_escrita}»): revíselo en el papel")
+
+    # Un formulario con tinta nunca está «sin diligenciar» (UPD3859677, el 189:
+    # tres lecturas del OCR ganaron a la IA porque ninguna ve la letra a mano).
+    if cargo:
+        titulo = f"{POSESION_DEL_CARGO} DE {cargo}"
+    elif estaba_en_blanco and visto.tiene_tinta:
+        titulo = DILIGENCIA_DE_POSESION
+        notas.append("la diligencia: el OCR la leyó sin llenar y el papel trae los datos escritos a mano")
+    else:
+        titulo = leido.titulo if not estaba_en_blanco or not visto.tiene_tinta else DILIGENCIA_DE_POSESION
+        if titulo and titulo.startswith(f"{POSESION_DEL_CARGO} DE ") and cargo is None:
+            titulo = DILIGENCIA_DE_POSESION
+    return Comprobacion(
+        DatosDeLaDiligencia(titulo, nombre, numero, fecha, cedula),
+        frozenset(confirmados),
+        tuple(notas),
+        tuple(dudas),
+    )

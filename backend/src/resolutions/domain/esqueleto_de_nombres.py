@@ -19,7 +19,9 @@ ILEGIBLE», «SIN FECHA») y el PDF va a Revisión; nada se inventa.
 
 from __future__ import annotations
 
+import difflib
 import re
+import unicodedata
 
 #: El bloque de quien, cuando el papel no deja leer la persona.
 NOMBRE_ILEGIBLE = "NOMBRE ILEGIBLE"
@@ -57,6 +59,166 @@ _NO_CIERRA = frozenset({"DE", "DEL", "LA", "LAS", "LOS", "EL", "Y", "E", "EN", "
 _PREFIJOS_DEL_CARGO = ("POSESION DEL CARGO DE ", "DILIGENCIA DE POSESION")
 _ESPACIOS = re.compile(r"\s+")
 
+#: Los oficios con que empieza un cargo de verdad, en masculino singular: el
+#: femenino y el plural los admite ``_OFICIO``. «PRACTICARTO» no es un cargo
+#: aunque empiece como «Practicante» (el operador, 2026-12-10: «que sean
+#: razonablemente reales»; 74 de 1.151 cargos entregados no lo eran).
+OFICIOS = (
+    "PRACTICANTE", "PREPARADOR", "PROFESOR", "CATEDRATICO", "JEFE", "MONITOR", "AYUDANTE", "AUXILIAR",
+    "ASISTENTE", "INTERNO", "EXTERNO", "BIBLIOTECARIO", "SECRETARIO", "SUBSECRETARIO", "PORTERO", "ESCRIBIENTE",
+    "DECANO", "VICEDECANO", "DIRECTOR", "SUBDIRECTOR", "RECTOR", "VICERRECTOR", "SINDICO", "TESORERO", "CONSERJE",
+    "MAYORDOMO", "JURADO", "SUPLENTE", "ALUMNO", "SUSTITUTO", "REGISTRADOR", "DEPOSITARIO", "BACHILLER",
+    "ENCARGADO", "PROSECTOR", "DISECTOR", "INSTRUCTOR", "INSPECTOR", "ADMINISTRADOR", "ALMACENISTA", "MEDICO",
+    "ENFERMERO", "CELADOR", "MENSAJERO", "VIGILANTE", "CUIDADOR", "ANESTESISTA", "PASANTE", "EXAMINADOR",
+    "PRESIDENTE", "VICEPRESIDENTE", "VOCAL", "DELEGADO", "REPRESENTANTE", "CONTADOR", "OFICIAL", "CONSERVADOR",
+    "MIEMBRO", "JUEZ", "SIRVIENTE", "SERVIENTE", "FACULTATIVO", "TITULAR", "INTERINO", "VICE", "CURSO",
+    "CATEDRA", "CLINICA", "ASIGNATURA", "DISECCION", "FINANCIERO", "LABORATORISTA", "FARMACEUTICO", "ECONOMO",
+    "PAGADOR", "HABILITADO", "AGREGADO", "ODONTOLOGO", "CIRUJANO", "OPERADOR",
+)
+#: Lo que califica al oficio y el lector también deforma: «PRACTICANTE ELTERNO».
+CALIFICATIVOS = (
+    "INTERNO", "EXTERNO", "INTERINO", "TITULAR", "AUXILIAR", "AGREGADO", "HONORARIO", "SUPLENTE", "JURIDICO",
+    "EXTRAORDINARIO", "ADJUNTO", "PRINCIPAL", "GENERAL", "DENTISTA", "PRIMERO", "SEGUNDO", "TERCERO",
+)
+
+
+def _con_su_genero(palabra: str) -> str:
+    """La palabra con su femenino y su plural: «BIBLIOTECARI[OA]S?», «PROFESOR(?:A|ES|AS)?»."""
+    if palabra.endswith("O"):
+        return palabra[:-1] + "[OA]S?"
+    if palabra.endswith(("OR", "AR", "AL", "ER")):
+        return palabra + "(?:A|ES|AS)?"
+    if palabra.endswith(("E", "A")):
+        return palabra + "S?"
+    return palabra + "(?:ES)?"
+
+
+_OFICIO = re.compile("|".join(_con_su_genero(p) for p in sorted(OFICIOS, key=len, reverse=True)))
+_CALIFICATIVO = re.compile("|".join(_con_su_genero(p) for p in sorted(CALIFICATIVOS, key=len, reverse=True)))
+#: El ordinal delante del oficio o de la materia: «PRIMER VICE», «ANATOMIA 1A».
+_ORDINAL = re.compile(r"PRIMER[OA]?|SEGUND[OA]|TERCER[OA]?|\d{1,2}(?:[OA]|ER)?")
+_ENLACES_DEL_CARGO = frozenset({"DE", "DEL", "LA", "LAS", "LOS", "EL", "Y", "E", "EN", "A", "AL", "O"})
+#: Cómo fue nombrado, que el lector pega al cargo y no es él: «PREPARADOR POR
+#: CONCURSO», deformado «POR CANCUSO», «EN PROPIEDAD», «AD HONOREM» (UPD3859677).
+_COMO_FUE_NOMBRADO = re.compile(
+    r"\b(?:EN\s+PROPIEDAD|EN\s+INTERINIDAD|(?:POR|FOR|EN)\s+C[AO]N[CK]\w*|AD\W{0,2}HONOREM|POR\s+NOMBRAMIENTO"
+    r"|POR\s+(?:\w+\s+)?\(?\d+\)?\s+DIAS)\b"
+)
+#: Lo que acaba el cargo y todo lo de detrás: «… CON SUELDO MENSUAL DE $ 40».
+_CON_SUELDO = re.compile(r"\s*\bCON\s+SUELDO\b.*$")
+#: La materia o el lugar que sigue al oficio sin «de»: «PREPARADOR ANATOMIA
+#: PATOLOGICA», «PRACTICANTE SALA RADIOGRAFIA». También abreviada: «ANAT».
+MATERIAS = (
+    "ANATOMIA", "HISTOLOGIA", "FISIOLOGIA", "QUIMICA", "BIOLOGIA", "BACTERIOLOGIA", "PARASITOLOGIA", "PATOLOGIA",
+    "PATOLOGICA", "CIRUGIA", "CLINICA", "GINECOLOGIA", "OBSTETRICIA", "PEDIATRIA", "FARMACOLOGIA", "FARMACIA",
+    "TERAPEUTICA", "HIGIENE", "MEDICINA", "RADIOLOGIA", "RADIOGRAFIA", "DERMATOLOGIA", "OFTALMOLOGIA",
+    "PSIQUIATRIA", "NEUROLOGIA", "UROLOGIA", "TOPOGRAFICA", "EXPERIMENTAL", "FISICA", "BOTANICA", "ZOOLOGIA",
+    "EMBRIOLOGIA", "SEMIOLOGIA", "TISIOLOGIA", "ODONTOLOGIA", "MICROBIOLOGIA", "BIOQUIMICA", "DISECCION",
+    "LABORATORIO", "ANFITEATRO", "HOSPITAL", "SERVICIO", "CONSULTORIO", "SALA", "PENSIONADOS", "EMERGENCIA",
+    "ENFERMERIA", "ESCRITURA", "ORTOGRAFIA", "MORAL", "INSTITUTO", "BIBLIOTECA", "FACULTAD", "ESCUELA",
+)
+#: Lo que nunca sigue al oficio: «PRACTICANTE EL TENO», «PRACTICANTE Y PATINO».
+_ARTICULOS = frozenset({"EL", "LA", "LOS", "LAS", "Y", "E", "O"})
+#: Desde qué parecido una palabra deformada es el oficio: «PRACTICARTE» con
+#: «PRACTICANTE» da 0,91; «PRACTICAR», 0,90. Y cuánto le debe sacar a la segunda.
+PARECIDO_DEL_OFICIO = 0.8
+_VENTAJA_DEL_OFICIO = 0.05
+
+
+def _sin_tildes(texto: str) -> str:
+    return unicodedata.normalize("NFD", texto).encode("ascii", "ignore").decode().upper()
+
+
+def quitar_como_fue_nombrado(cargo: str) -> str:
+    """El cargo sin «por concurso», «en propiedad», «ad honorem», y sin el sueldo ni lo que le sigue.
+
+    «PREPARADOR POR CONCURSO DE HISTOLOGIA» es «PREPARADOR DE HISTOLOGIA»: se quita
+    la frase, no la materia que va detrás.
+    """
+    return _ESPACIOS.sub(" ", _COMO_FUE_NOMBRADO.sub(" ", _CON_SUELDO.sub("", cargo))).strip()
+
+
+def es_cargo_con_sentido(cargo: str | None) -> bool:
+    """Si lo leído es un cargo tal cual: empieza por un oficio entero y no lleva palabras rotas.
+
+    «PRACTICANTE INTERNO» sí; «PRACTICARTO INTERNA», «PREPARADO», «JEFE DE FR» no.
+    """
+    palabras = re.sub(r"[^A-Z0-9 ]", " ", _sin_tildes(cargo or "")).split()
+    if palabras and _ORDINAL.fullmatch(palabras[0]):
+        palabras = palabras[1:]
+    if not palabras or not _OFICIO.fullmatch(palabras[0]):
+        return False
+    return all(len(p) >= 3 or p in _ENLACES_DEL_CARGO or _ORDINAL.fullmatch(p) for p in palabras)
+
+
+def _reparada(palabra: str, vocabulario: tuple[str, ...]) -> str | None:
+    """La palabra del ``vocabulario`` que el lector deformó, si es una sola y muy parecida; ``None`` si no.
+
+    Muy parecida: 0,8 de parecido con 0,05 de ventaja sobre la segunda, o las
+    siete primeras letras que sólo comparte con ella -- «PRACTICARLO» es
+    «PRACTICANTE», «PREPARADOS» es «PREPARADOR» --.
+    """
+    if len(palabra) < 5:
+        return None
+    del_principio = [buena for buena in vocabulario if len(palabra) >= 7 and buena[:7] == palabra[:7]]
+    if len(del_principio) == 1:
+        return del_principio[0]
+    parecidos = sorted(
+        ((difflib.SequenceMatcher(None, palabra, buena).ratio(), buena) for buena in vocabulario), reverse=True
+    )
+    mejor, buena = parecidos[0]
+    segundo = parecidos[1][0] if len(parecidos) > 1 else 0.0
+    return buena if mejor >= PARECIDO_DEL_OFICIO and mejor - segundo >= _VENTAJA_DEL_OFICIO else None
+
+
+def cargo_con_sentido(cargo: str | None) -> str | None:
+    """El cargo hecho real, o ``None`` si no lo es: la puerta final del cargo del nombre.
+
+    * Lo que sigue a una palabra rota no es del cargo: «PRACTICANTE INTERNO EN UN»
+      es «PRACTICANTE INTERNO».
+    * El oficio y su calificativo deformados se reparan sólo si una única
+      palabra real está muy cerca: «PRACTICARTE ELTERNO» → «PRACTICANTE EXTERNO».
+    * Si aun así no empieza por un oficio, no es un cargo: ``None`` («CARGO ILEGIBLE»).
+    """
+    palabras = re.sub(r"[^A-Z0-9 ]", " ", _sin_tildes(cargo or "")).split()
+    for i, palabra in enumerate(palabras):
+        if len(palabra) < 3 and palabra not in _ENLACES_DEL_CARGO and not _ORDINAL.fullmatch(palabra):
+            palabras = palabras[:i]
+            break
+    while palabras and palabras[-1] in _NO_CIERRA:
+        palabras.pop()
+    inicio = 1 if palabras and _ORDINAL.fullmatch(palabras[0]) else 0
+    if len(palabras) <= inicio:
+        return None
+    if not _OFICIO.fullmatch(palabras[inicio]):
+        reparada = _reparada(palabras[inicio], OFICIOS)
+        if reparada is None:
+            return None
+        palabras[inicio] = reparada
+    siguiente = inicio + 1
+    if siguiente < len(palabras):
+        detras = palabras[siguiente]
+        if detras in _ARTICULOS:
+            # Tras el oficio va «de» o su calificativo, nunca un artículo.
+            palabras = palabras[:siguiente]
+        elif detras not in _ENLACES_DEL_CARGO and not (
+            _CALIFICATIVO.fullmatch(detras) or _OFICIO.fullmatch(detras) or _es_materia(detras)
+        ):
+            reparado = _reparada(detras, CALIFICATIVOS)
+            # Lo que sigue al oficio sin ser enlace, calificativo, oficio ni
+            # materia es lo que el lector deformó: «PRACTICANTE SOTURNO» queda
+            # «PRACTICANTE»; «PRACTICANTE INTENUO DEL HOSPITAL», «… INTERNO DEL HOSPITAL».
+            if reparado:
+                palabras[siguiente] = reparado
+            else:
+                palabras = palabras[:siguiente]
+    return " ".join(palabras)
+
+
+def _es_materia(palabra: str) -> bool:
+    """Si la palabra es una materia o un lugar, o su abreviatura de cuatro letras o más («ANAT»)."""
+    return any(materia == palabra or (len(palabra) >= 4 and materia.startswith(palabra)) for materia in MATERIAS)
+
 
 def cargo_corto(cargo: str | None) -> str | None:
     """El cargo como va en el nombre: sin el relleno, sin la institución del libro y en palabras enteras.
@@ -71,6 +233,7 @@ def cargo_corto(cargo: str | None) -> str | None:
     for prefijo in _PREFIJOS_DEL_CARGO:
         texto = texto.removeprefix(prefijo).strip()
     texto = texto.removesuffix(SIN_DILIGENCIAR).strip()
+    texto = quitar_como_fue_nombrado(texto)
     texto = _PARTIDA.sub(lambda m: m.group(0).replace(" ", ""), texto)
     texto = _LO_QUE_SIGUE.sub("", texto)
     texto = _PARA_QUE.sub("", texto)
@@ -83,7 +246,7 @@ def cargo_corto(cargo: str | None) -> str | None:
         palabras.pop()
     while palabras and palabras[-1] in _NO_CIERRA:
         palabras.pop()
-    return " ".join(palabras) or None
+    return cargo_con_sentido(" ".join(palabras))
 
 
 def nombre_de_la_posesion(

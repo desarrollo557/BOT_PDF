@@ -747,6 +747,36 @@ class Taller:
             proveedor="mistral-acta-de-grado",
         )
 
+    def lector_del_papel(self):
+        """Quien copia con visión cada renglón de la diligencia de posesión, para comprobarla contra el papel, si se pidió la IA.
+
+        El operador, 2026-12-10: «cada parámetro extraído … comprobado … con el
+        papel como fuente principal». La IA del acta lee el texto del OCR y de lo
+        deformado sacaba «PRACTICANTE DENTISTA» donde la hoja dice «Practicante
+        Interno» (UPD3859677). Éste mira la imagen, a ciegas -- sin lo extraído
+        --, y ``domain/diligencia_en_el_papel`` decide campo por campo. El
+        mediano: el pequeño lee peor la letra a mano (Enfermería, 2026-11-17).
+        """
+        if not self._con_ia():
+            return None
+        llave = self.settings.get("mistral_api_key")
+        if not llave:
+            return None
+
+        from ...adapters.mistral_resumen import MistralResumenConfig, MistralResumidor
+        from ...domain.diligencia_en_el_papel import INSTRUCCIONES_PARA_LEER_LA_DILIGENCIA
+
+        return MistralResumidor(
+            api_key=llave,
+            config=MistralResumenConfig(model="mistral-medium-latest", max_tokens=300, temperatura=0.0),
+            consumo=self.consumo,
+            turnos=self.turnos_de_ia,
+            instrucciones=INSTRUCCIONES_PARA_LEER_LA_DILIGENCIA,
+            encabezado="Pedido",
+            antes_de_pedir=self.control.check,
+            proveedor="mistral-verificador-del-papel",
+        )
+
     def lector_de_actas_colectivas(self):
         """Quien saca con la IA, del texto de un acta colectiva, su número, su fecha y la lista de sus graduados.
 

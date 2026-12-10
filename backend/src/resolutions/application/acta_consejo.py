@@ -170,6 +170,15 @@ from ..domain.acta_grado import (
 from ..domain.aprendizaje import libro_de
 from ..domain.certeza_de_campos import Campo
 from ..domain.certeza_de_campos import mismo_valor as mismo_valor_del_dato
+from ..domain.diligencia_en_el_papel import (
+    PEDIDO_DE_LA_DILIGENCIA,
+    DatosDeLaDiligencia,
+    LoVistoEnElPapel,
+    comprobar_la_diligencia,
+    es_diligencia,
+    hace_falta_otra_mirada,
+    leer_lo_visto,
+)
 from ..domain.doble_lectura import decidir_con_la_ia
 from ..domain.estandar_de_nombres import titulo_canonico
 from ..domain.fechas import fechas_de
@@ -248,6 +257,7 @@ from .certeza import (
 from .certeza import como_dict as certeza_como_dict
 from .control import (
     ESPERA_ENTRE_CONSULTAS,
+    Cancelled,
     NullRunControl,
     RunControl,
     aguardar,
@@ -255,6 +265,7 @@ from .control import (
     completados,
     hilos,
     hilos_que_esperan_turno,
+    mapear,
 )
 from .inventory_file import MIN_CHARS
 from .lo_hallado_al_fuid import (
@@ -344,6 +355,13 @@ RENGLONES_DE_LA_FECHA = ((Band(0.0, 0.05, 1.0, 0.25), False), (Band(0.0, 0.75, 1
 FECHA_FUERA_DEL_ORDEN = "la fecha no casa con el orden del libro"
 #: Y la hoja entera del acta colectiva, donde la IA busca al graduado en su lista.
 DPI_DE_LA_HOJA_PARA_MIRAR = 150
+#: La hoja de la diligencia que la IA copia renglón por renglón: la letra a mano
+#: del formulario necesita más que la hoja que se mira para buscar un nombre.
+DPI_DE_LA_HOJA_DEL_PAPEL = 180
+#: La segunda mirada: el cuerpo de la diligencia -- del número a la cédula --,
+#: ampliado, donde la primera no dejó dos fuentes.
+FRANJA_DEL_CUERPO_DE_LA_DILIGENCIA = Band(0.0, 0.18, 1.0, 0.75)
+DPI_DEL_CUERPO_DEL_PAPEL = 300
 #: Las franjas de la lista de un acta colectiva, releídas con zoom para sus
 #: cédulas (``_cedulas_de_las_colectivas_con_zoom``, 2026-11-13).
 DPI_DE_LA_FRANJA_DE_LA_LISTA = 400
@@ -1785,7 +1803,12 @@ class InventariarActa:
         #: de cada hoja, antes de cortar (2026-12-03). Sólo con «OCR + IA».
         lector_de_marcas: LectorDeMarcas | None = None,
         lector_de_anuladas: LectorDeAnuladas | None = None,
+        #: La IA con visión que copia cada renglón de la diligencia de posesión
+        #: para comprobar cada parámetro contra el papel (2026-12-10). Sólo con
+        #: «OCR + IA»; sin ella, lo leído queda sin comprobar.
+        lector_del_papel: Resumidor | None = None,
     ) -> None:
+        self._lector_del_papel = lector_del_papel
         self._lector_de_marcas = lector_de_marcas
         self._lector_de_anuladas = lector_de_anuladas
         self._motor_de_lectura = motor_de_lectura
@@ -2011,6 +2034,9 @@ class InventariarActa:
             # Lo último antes de las filas: ningún dato vacío sin buscarlo en la
             # hoja entera, en cada una de sus lecturas (el operador, 2026-12-10).
             self._que_no_falte_nada(lecturas)
+            # Y cada parámetro de la diligencia, contra el papel (el operador,
+            # 2026-12-10): «el papel como fuente principal».
+            self._comprobar_con_el_papel(source, lecturas)
             self._report(
                 ProgressEvent(
                     stage=Stage.IDENTIFYING,
@@ -2631,6 +2657,109 @@ class InventariarActa:
             "en_duda": int(previo["en_duda"]) + nuevo["en_duda"],
             "detalle": [*previo["detalle"], *nuevo["detalle"]],
         }
+
+    def _comprobar_con_el_papel(self, source: PageSource, lecturas: list[_Lectura]) -> None:
+        """Cada parámetro de cada diligencia de posesión, comparado con lo que la IA copia de la hoja.
+
+        La IA mira la hoja a ciegas -- sin lo extraído -- y copia cada renglón;
+        ``comprobar_la_diligencia`` decide campo por campo. En paralelo, con el
+        turno común de la IA y «Detener».
+        """
+        if self._lector_del_papel is None:
+            return
+        por_mirar = [lectura for lectura in lecturas if es_diligencia(lectura.acta.titulo)]
+        if not por_mirar:
+            return
+        self._report(
+            ProgressEvent(stage=Stage.VERIFYING, detail=f"comprobando con el papel {len(por_mirar)} diligencia(s)")
+        )
+
+        def mirar(lectura: _Lectura, franja: Band | None = None, dpi: int = DPI_DE_LA_HOJA_DEL_PAPEL) -> LoVistoEnElPapel | None:
+            self._control.check()
+            pagina = lectura.tramo.desde + (lectura.acta.pagina or 1) - 1
+            try:
+                imagen = source.render(pagina, franja, dpi, formato="jpeg")
+            except TypeError:
+                imagen = source.render(pagina, franja, dpi)
+            except Cancelled:
+                raise
+            except Exception:  # noqa: BLE001 - sin imagen, queda sin comprobar y se dice
+                logger.debug("no se pudo renderizar la hoja %s para comprobarla", pagina, exc_info=True)
+                return None
+            try:
+                return leer_lo_visto(self._lector_del_papel.resumir(PEDIDO_DE_LA_DILIGENCIA, imagen=imagen))
+            except Cancelled:
+                raise
+            except ResumenNoDisponible:
+                return None
+            except Exception:  # noqa: BLE001 - una consulta que falla no tumba el libro
+                logger.warning("no se pudo comprobar con el papel la hoja %s", pagina, exc_info=True)
+                return None
+
+        def leido_de(lectura: _Lectura) -> DatosDeLaDiligencia:
+            acta = lectura.acta
+            return DatosDeLaDiligencia(acta.titulo, acta.nombre, acta.numero, acta.fecha, acta.cedula)
+
+        def textos_de(lectura: _Lectura) -> list[str]:
+            return [texto for texto, _peso in lectura.textos] + list(lectura.lecturas_del_manuscrito)
+
+        with hilos(hilos_que_esperan_turno(self._workers)) as pool:
+            vistos = mapear(pool, mirar, por_mirar, self._control)
+            # Lo que el papel, mirado una vez, no deja con dos fuentes se mira
+            # otra vez: el cuerpo de la hoja ampliado. Una sola mirada de la IA
+            # leía «PARDA» por «PARDO» (UPD3859677, 2026-12-10).
+            otra_vez = [
+                indice
+                for indice, (lectura, visto) in enumerate(zip(por_mirar, vistos, strict=True))
+                if visto is not None
+                and hace_falta_otra_mirada(comprobar_la_diligencia(leido_de(lectura), visto, textos_de(lectura)))
+            ]
+            segundas = dict(
+                zip(
+                    otra_vez,
+                    mapear(
+                        pool,
+                        lambda indice: mirar(por_mirar[indice], FRANJA_DEL_CUERPO_DE_LA_DILIGENCIA, DPI_DEL_CUERPO_DEL_PAPEL),
+                        otra_vez,
+                        self._control,
+                    ),
+                    strict=True,
+                )
+            )
+        confirmados = corregidos = en_duda = sin_mirar = 0
+        for indice, (lectura, visto) in enumerate(zip(por_mirar, vistos, strict=True)):
+            if visto is None:
+                sin_mirar += 1
+                lectura.razonado.append("no se pudo comprobar con el papel: revíselo en el papel")
+                continue
+            acta = lectura.acta
+            leido = leido_de(lectura)
+            hecho = comprobar_la_diligencia(leido, visto, textos_de(lectura), segundas.get(indice))
+            nuevo = hecho.datos
+            lectura.acta = replace(
+                acta,
+                titulo=nuevo.titulo,
+                nombre=nuevo.nombre,
+                numero=nuevo.numero,
+                fecha=nuevo.fecha,
+                cedula=nuevo.cedula,
+                dudas=(*acta.dudas, *(d for d in hecho.dudas if d not in acta.dudas)),
+            )
+            if "el nombre" not in hecho.confirmados and visto.nombre:
+                lectura.nombre_confirmado = False
+            lectura.razonado.extend(nota for nota in (*hecho.notas, *hecho.dudas) if nota not in lectura.razonado)
+            confirmados += len(hecho.confirmados)
+            corregidos += int(nuevo != leido)
+            en_duda += int(bool(hecho.dudas))
+        self._report(
+            ProgressEvent(
+                stage=Stage.VERIFYING,
+                detail=(
+                    f"comprobadas con el papel {len(por_mirar) - sin_mirar} de {len(por_mirar)} diligencia(s): "
+                    f"{confirmados} dato(s) confirmados, {corregidos} con algo corregido, {en_duda} para revisar"
+                ),
+            )
+        )
 
     def _releer_con_tinta_clara(self, source: PageSource, lecturas: list[_Lectura]) -> None:
         """La hoja de cada acta a la que le falta algo, leída otra vez con la tinta oscurecida.
