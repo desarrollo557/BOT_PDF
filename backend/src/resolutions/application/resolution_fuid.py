@@ -28,7 +28,7 @@ from ..domain.hoja_compartida import texto_de_su_tramo
 from ..domain.serie_del_legajo import es_de_las_previas
 from ..domain.title import lo_que_resuelve
 from ..domain.titulo_impreso import nombre_por_su_origen
-from .fuid import NO_APLICA, FuidRow, Ubicacion
+from .fuid import NO_APLICA, VACIO, FuidRow, Ubicacion
 
 logger = logging.getLogger(__name__)
 
@@ -173,12 +173,12 @@ def _textos(group: PageGroup, texto_de: Callable[[int], str]) -> Iterator[str]:
 
 
 def fecha_de_la_fila(group: PageGroup) -> str:
-    """La fecha de la unidad en DD-MM-AAAA, o N/A si no se leyó."""
+    """La fecha de la unidad en DD/MM/AAAA, o N/A si no se leyó."""
     partes = (group.fecha or "").split("-")
     if len(partes) != 3 or not all(p.isdigit() for p in partes):
         return NO_APLICA
     anio, mes, dia = partes
-    return f"{dia}-{mes}-{anio}"
+    return f"{dia}/{mes}/{anio}"
 
 
 #: «Dada» y lo que el OCR hizo del «en Cartagena» hasta «a los»: «Dada^jBRDartagena
@@ -201,7 +201,7 @@ def _con_la_formula_de_su_papel(group: PageGroup, texto_de: Callable[[int], str]
         return None
     reparados = [_DADA_DANADA.sub(lambda m: f"{m.group(1)} en Cartagena, ", texto) for texto in textos]
     fecha = fecha_de_expedicion(reparados, numero=numero)
-    return fecha.strftime("%d-%m-%Y") if fecha else None
+    return fecha.strftime("%d/%m/%Y") if fecha else None
 
 
 def filas_de_resoluciones(
@@ -224,8 +224,8 @@ def filas_de_resoluciones(
     upd = donde.carpeta_de(nombre_del_archivo)
 
     def numero(group: PageGroup) -> str:
-        # Las hojas previas no tienen número: no se inventa uno.
-        return NO_APLICA if es_de_las_previas(group.code.value) else group.code.value
+        # Las hojas previas no tienen número: no se inventa uno. D/E vacíos (lo pide el operador para FUID limpio).
+        return VACIO if es_de_las_previas(group.code.value) else group.code.value
 
     def fecha(group: PageGroup) -> str:
         # La de su fórmula aunque el OCR la haya dañado, antes que la de la serie.

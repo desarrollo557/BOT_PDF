@@ -337,7 +337,7 @@ class TestLaFilaDelFuid:
             "RESOLUCION 00002 - Por medio de la cual se fija cronograma de ceremonia de grado para Cartagena"
         )
         assert (fila.consecutivo_inicial, fila.consecutivo_final) == ("00002", "00002")
-        assert (fila.fecha_inicial, fila.fecha_final) == ("16-01-2025", "16-01-2025")
+        assert (fila.fecha_inicial, fila.fecha_final) == ("16/01/2025", "16/01/2025")
         assert (fila.caja, fila.carpeta, fila.folios) == ("3220", "3859348", 4)
 
 
