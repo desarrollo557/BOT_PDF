@@ -257,6 +257,7 @@ from .control import (
     hilos_que_esperan_turno,
 )
 from .inventory_file import MIN_CHARS
+from .lo_hallado_al_fuid import llevar_lo_hallado
 from .ports import (
     Band,
     DocumentAssembler,
@@ -821,6 +822,9 @@ class ActaOutcome:
     #: Lo que el bot anotó de cada hoja antes de cortar -- sus rasgos -- y lo que
     #: decidió con ellos, con sus razones (``ficha_de_la_hoja``, 2026-12-03).
     razonamiento_de_las_hojas: list[dict] = field(default_factory=list)
+    #: Lo que el agente de lo hallado llevó a las filas desde los parámetros de
+    #: las hojas, y lo que dejó en duda (``lo_hallado_al_fuid``, 2026-12-10).
+    lo_hallado_al_fuid: dict[str, object] = field(default_factory=dict)
     #: Lo que midió el agente del estándar sobre los nombres de los PDF: cuántos
     #: cumplen, por qué no los demás y lo que arregló (2026-12-07).
     estandar_de_nombres: dict[str, object] = field(default_factory=dict)
@@ -899,6 +903,7 @@ class ActaOutcome:
                 else {}
             ),
             **({"razonamiento_de_las_hojas": self.razonamiento_de_las_hojas} if self.razonamiento_de_las_hojas else {}),
+            **({"lo_hallado_al_fuid": self.lo_hallado_al_fuid} if self.lo_hallado_al_fuid else {}),
             **({"estandar_de_nombres": self.estandar_de_nombres} if self.estandar_de_nombres else {}),
         }
 
@@ -1782,6 +1787,7 @@ class InventariarActa:
         self._indices: dict = {}
         self._lecturas_por_familia: dict = {}
         self._parametros: dict = {}
+        self._lo_hallado: dict = {}
         #: Lo razonado de cada hoja antes de cortar (``_razonado_hoja_por_hoja``).
         self._razonamiento: list[dict] = []
         self._juez_del_nombre = juez_del_nombre
@@ -1821,6 +1827,7 @@ class InventariarActa:
         self._indices = {}
         self._lecturas_por_familia = {}
         self._parametros = {}
+        self._lo_hallado = {}
         self._razonamiento = []
         if self._relector_de_pago is not None and self._es_manuscrito(source):
             # Un libro escrito a mano -- los exámenes de grado de 1924-1946 (20.
@@ -2154,6 +2161,7 @@ class InventariarActa:
             nombres_revisados=dict(self._nombres_revisados),
             parametros_de_las_hojas=dict(self._parametros),
             razonamiento_de_las_hojas=list(self._razonamiento),
+            lo_hallado_al_fuid=dict(self._lo_hallado),
             estandar_de_nombres=estandar,
         )
 
@@ -2593,6 +2601,11 @@ class InventariarActa:
         _por_la_ceremonia(lecturas)
         _por_la_resolucion_de_la_ceremonia(lecturas, paginas)
         _fechas_del_cuerpo(paginas, lecturas)
+        # Lo que el buscador de parámetros ya halló en las hojas y otra lectura
+        # confirma llega a la fila: no se queda en el informe (2026-12-10).
+        hallado = llevar_lo_hallado(lecturas, self._parametros)
+        if hallado.llevados or hallado.en_duda:
+            self._lo_hallado = hallado.como_dict()
 
     def _releer_con_tinta_clara(self, source: PageSource, lecturas: list[_Lectura]) -> None:
         """La hoja de cada acta a la que le falta algo, leída otra vez con la tinta oscurecida.
