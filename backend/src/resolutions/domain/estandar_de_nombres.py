@@ -62,6 +62,12 @@ from .acta_grado import (
     es_nombre_de_persona,
     es_un_titulo,
 )
+from .esqueleto_de_nombres import (
+    CARGO_ILEGIBLE,
+    NOMBRE_ILEGIBLE,
+    SIN_FECHA,
+    es_nombre_de_posesion,
+)
 from .nombre_con_identificador import es_nombre_simple, raiz_del_nombre
 from .nombres import mas_de_una_persona, una_vez
 
@@ -80,6 +86,8 @@ PERSONA_SOLA = "persona sola"
 CONECTOR_AL_FINAL = "conector al final"
 PAGINAS_DE_RELLENO = "paginas de relleno"
 MAS_DE_UNA_PERSONA = "mas de una persona"
+#: El esqueleto con su bloque de la fecha vacío: «… - SIN FECHA» (2026-12-10).
+SIN_FECHA_EN_EL_NOMBRE = "sin fecha"
 #: Cuántos años antes o después de los que dice el nombre del libro todavía
 #: caben: el libro de 1913-1928 puede cerrar con un acta de enero de 1929.
 HOLGURA_DE_LOS_ANIOS = 1
@@ -307,6 +315,9 @@ def fuera_del_estandar(nombre: str, *, tipo: str | None, conocidas: Collection[s
     partes = _partes(nombre)
     if not partes:
         return None
+    if es_nombre_de_posesion(nombre):
+        # El esqueleto único de la posesión (2026-12-10): su forma es la del estándar.
+        return None
     cabeza, resto = partes[0], partes[1:]
     if (tratamiento := _TRATAMIENTO_DELANTE.match(cabeza)) and _es_alumno(cabeza[tratamiento.end() :], conocidas):
         return f"«{tratamiento.group(0).strip()}» delante de la persona: el nombre va sin tratamiento"
@@ -356,7 +367,30 @@ def lo_distingue_su_papel(nombre: str | None) -> bool:
     relleno; si se repite en la entrega, el repetido sí las lleva, el último
     recurso (UPD3859678, 2026-12-07: cuarenta «… - fecha - PAGINAS n-n»).
     """
-    return _propio_con_lo_del_papel(_partes(nombre or ""))
+    partes = _partes(nombre or "")
+    if es_nombre_de_posesion(nombre):
+        # «NOMBRE ILEGIBLE - POSESION - PROFESOR - 21-09-1925»: el día en que
+        # alguien tomó su cargo la distingue; sin persona ni día, no.
+        return partes[-1] != SIN_FECHA or partes[0] != NOMBRE_ILEGIBLE
+    return _propio_con_lo_del_papel(partes)
+
+
+def _posesion_que_se_distingue(nombre: str) -> bool:
+    """El esqueleto de la posesión que su persona o su día ya distinguen, aunque la persona sea ilegible."""
+    return es_nombre_de_posesion(nombre) and lo_distingue_su_papel(nombre)
+
+
+def _faltas_de_la_posesion(partes: Sequence[str]) -> list[FaltaAlEstandar]:
+    """Lo que el papel no dejó leer en el esqueleto de la posesión: cada bloque vacío, su falta, a Revisión."""
+    faltas: list[FaltaAlEstandar] = []
+    if partes[0] == NOMBRE_ILEGIBLE:
+        faltas.append(FaltaAlEstandar(SIN_ALUMNO, "la persona no se leyó en el papel: «NOMBRE ILEGIBLE»"))
+    if len(partes) > 2 and partes[2] == CARGO_ILEGIBLE:
+        faltas.append(FaltaAlEstandar(SIN_TITULO, "el cargo no se leyó en el papel: «CARGO ILEGIBLE»"))
+    if partes[-1] == SIN_FECHA and partes[0] != SIN_DILIGENCIAR:
+        # El formulario en blanco no tiene día: no le falta.
+        faltas.append(FaltaAlEstandar(SIN_FECHA_EN_EL_NOMBRE, "ni el papel ni las vecinas dieron la fecha: «SIN FECHA»"))
+    return faltas
 
 
 def _paginas(paginas: tuple[int, int] | None) -> list[str]:
@@ -413,6 +447,14 @@ def al_estandar_del_libro(
     dice_grado = cabeza.startswith(("ACTA DE GRADO", _CEREMONIA)) or es_un_titulo(cabeza)
     alumnos = [p for p, plano in zip(resto, resto_plano, strict=True) if _es_alumno(plano, conocidas) and not es_un_titulo(plano)]
     candidatos: list[str] = []
+    if tipo and tipo.startswith("DILIGENCIA DE POSESION") and _es_alumno(cabeza, conocidas):
+        # La persona de un libro de posesiones, con el esqueleto único (2026-12-10):
+        # «VICTOR SANCHEZ» → «VICTOR SANCHEZ - POSESION - CARGO ILEGIBLE - fecha».
+        from .esqueleto_de_nombres import nombre_de_la_posesion
+
+        cargo = next((p for p in resto_plano if p.startswith(TITULOS_QUE_NO_SON_DE_GRADO)), None)
+        fecha = next((p for p in [*resto_plano, *map(_plano, (d for d in del_papel if d))] if _FECHA_COMPLETA.match(p)), None)
+        candidatos.append(nombre_de_la_posesion(partes[0], cargo, fecha))
     if _es_alumno(cabeza, conocidas) and not cabeza.startswith(COLECTIVA):
         candidatos.append(" - ".join([partes[0], *(resto if titulos else [*([tipo] if tipo else []), *resto])]))
     if examen and alumnos and not no_de_grado and (not dice_grado or cabeza.startswith(COLECTIVA)):
@@ -504,6 +546,11 @@ def faltas_del_nombre(
         return [FaltaAlEstandar(GENERICO, "el PDF no tiene nombre")]
     faltas: list[FaltaAlEstandar] = _faltas_de_forma(partes, conocidas, de_la_persona=False)
     cabeza = partes[0]
+    if es_nombre_de_posesion(nombre):
+        if not lo_distingue_su_papel(nombre):
+            faltas.append(FaltaAlEstandar(GENERICO, "ni la persona ni la fecha distinguen a este PDF de otro"))
+        faltas.extend(_fechas_fuera_del_libro(partes, anios))
+        return [*faltas, *_faltas_de_la_posesion(partes)]
     if _prohibida(cabeza, nombre, conocidas):
         faltas.append(FaltaAlEstandar(PROHIBIDO, f"«{cabeza}» no es un nombre: nunca va al frente"))
     elif es_nombre_simple(nombre) and not _propio_con_lo_del_papel(partes):
@@ -678,11 +725,14 @@ def faltas_del_archivo(
         cabeza = _plano(_RE_DETRAS.sub("", raiz).replace("-", " "))
     if _prohibida(cabeza, archivo, conocidas):
         faltas.append(FaltaAlEstandar(PROHIBIDO, f"«{cabeza}» no es el nombre de un documento"))
-    elif de_la_universidad and es_nombre_simple(archivo, conocidas):
+    elif de_la_universidad and es_nombre_simple(archivo, conocidas) and not _posesion_que_se_distingue(raiz):
         faltas.append(FaltaAlEstandar(GENERICO, "nada en el nombre distingue a este PDF de otro"))
     if not de_la_universidad:
         return faltas
     partes = _partes(archivo)
+    if es_nombre_de_posesion(raiz):
+        # El esqueleto de la posesión: cada bloque que el papel no dejó leer, su falta.
+        faltas.extend(_faltas_de_la_posesion(partes))
     faltas.extend(_faltas_de_forma(partes, conocidas, de_la_persona=True))
     faltas.extend(_fechas_fuera_del_libro(partes, anios))
     for titulo in (p for p in partes if es_un_titulo(p)):
@@ -893,4 +943,11 @@ REGLAMENTO: tuple[ReglaDelEstandar, ...] = (
     ReglaDelEstandar(TITULO_CON_RESTOS, "el título sin la frase pegada", "libro de actas"),
     ReglaDelEstandar(SIN_ALUMNO, "el acta con su alumno; si no se ancló, por su identificador y a Revisión", "libro de actas"),
     ReglaDelEstandar(FUERA_DEL_ESTANDAR, "una forma del estándar del tipo del libro", "libro de actas"),
+    ReglaDelEstandar(
+        SIN_FECHA_EN_EL_NOMBRE,
+        "el esqueleto «QUIÉN - QUÉ ES - DETALLE - DD-MM-AAAA» lleva siempre su fecha",
+        "libro de actas",
+        "TOMAS LARA PINO - POSESION - PROFESOR TITULAR DE FISIOLOGIA - 04-08-1921",
+        "TOMAS LARA PINO - POSESION - PROFESOR TITULAR DE FISIOLOGIA - SIN FECHA",
+    ),
 )
