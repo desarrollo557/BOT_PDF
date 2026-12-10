@@ -26,6 +26,7 @@ from resolutions.domain.acta_grado import (
     dia_y_mes_sin_anio,
     es_nombre_de_persona,
     fecha_de_grado_y_como,
+    fecha_en_toda_la_hoja,
     identificador_del_acta,
     jurado_o_posesion,
     leer_acta_de_grado,
@@ -469,6 +470,72 @@ class TestLosParametrosDeLaDiligencia:
             "El Posesionado\nAmañuezapara\n"
         )
         assert jurado_o_posesion(texto).nombre is None
+
+    def test_un_apellido_que_tambien_es_palabra_del_formulario(self):
+        # «Jurado» en medio del nombre es un apellido, no el «Miembro del Jurado» del papel.
+        texto = (
+            "En la ciudad de Cartagena a los 5 días\ndel mes de Mayo de 1952, compareció ante el\n"
+            "Despacho de la Secretaría de la Facultad\nde Medicina el Señor Hugo Jurado Pardo\n"
+            "con el objeto de tomar posesión del cargo\nde Interno por Concurso"
+        )
+        assert jurado_o_posesion(texto).nombre == "HUGO JURADO PARDO"
+
+    def test_la_inicial_y_el_apellido_son_lo_que_dice_el_papel(self):
+        texto = (
+            "En la ciudad de Cartagena, a los 30 días\ndel mes de Abril de 1.952, compareció ante\n"
+            "el Despacho de la Secretaría de la Facul-\ntad de Medicina el señor... H. Pardillo\n"
+            "con el objeto de tomar posesión del cargo\nde... Interno por Nombramiento"
+        )
+        assert jurado_o_posesion(texto).nombre == "H PARDILLO"
+
+    def test_sin_el_senor_tras_la_facultad(self):
+        texto = (
+            "En la ciudad de Cartagena, a los 30 del mes de\njunio de 1957, compareció ante el Despacho de\n"
+            "la Secretaría de la Facultad de Medicina y Odont.\nHugo Pardo Ruiz con el objeto de\n"
+            "tomar posesión del cargo de Practicante\npor concurso"
+        )
+        assert jurado_o_posesion(texto).nombre == "HUGO PARDO RUIZ"
+
+    def test_la_firma_bajo_el_profesor_nombrado(self):
+        texto = (
+            "En la ciudad de Cartagena, a los 5 días\ndel mes de Mayo de 1957, compareció ante\n"
+            "el despacho de la Secretaría de la Facultad\nde Medicina el person...\n\n"
+            "con el objeto de tomar posesión del cargo\nde Externo por Concurso\n\nEl Decano. -\n\n"
+            "El Profesor nombrado.\nPardo Hugo\n\nEl Secretario -"
+        )
+        assert jurado_o_posesion(texto).nombre == "PARDO HUGO"
+
+    def test_posesionarse_es_tomar_posesion(self):
+        # Los años 20: «con el fin de posesionarse del cargo», «a tomar debida posesión».
+        texto = (
+            "En la ciudad de Cartagena, a primero (1º) de enero de mil novecientos veintinueve (1929) se presentó\n"
+            "al Despacho Rectoral de la Facultad de Medicina el alumno\nHugo P. Pardo con el fin de posesionarse del\n"
+            "cargo de Portero-Escribiente de la Facultad, para el que fue nombrado"
+        )
+        hallada = jurado_o_posesion(texto)
+        assert hallada.nombre == "HUGO PARDO"
+        assert hallada.titulo == "POSESION DEL CARGO DE PORTERO ESCRIBIENTE DE LA FACULTAD"
+        debida = "se presentó al Rectorado, el Sr. Hugo Pardo Ruiz, alumno de esta Facultad, a tomar debida posesión del cargo"
+        assert jurado_o_posesion(debida).nombre == "HUGO PARDO RUIZ"
+
+    def test_la_diligencia_por_su_estructura_si_el_verbo_se_deformo(self):
+        texto = (
+            "se presentó al despacho de la Presidencia de la Fac. de Medicina el Sr. Dr.\nHugo A. Pardo R., "
+            "con el fin propósito\nproximarse del cargo de Director\nad-honorem del Anfiteatro, para el cual fue nombrado.\n"
+            "El Sr. Presidente le exigió el juramento legal al Dr.\nPardo R."
+        )
+        hallada = jurado_o_posesion(texto)
+        assert hallada.nombre == "HUGO PARDO"
+        assert hallada.titulo == "POSESION DEL CARGO DE DIRECTOR AD HONOREM DEL ANFITEATRO"
+
+    def test_el_cargo_abreviado_y_con_comillas(self):
+        prof = "el Sr Dr Hugo Pardo Ruiz con el fin de tomar posesión del cargo de Prof. interino del curso de Fisiología para q fue nombrado"
+        assert jurado_o_posesion(prof).titulo == "POSESION DEL CARGO DE PROFESOR INTERINO DEL CURSO DE FISIOLOGIA"
+        comillas = 'el señor Hugo Pardo, con el fin de tomar posesión del cargo de Practicante Externo del Hospital "Santa Clara", para'
+        assert jurado_o_posesion(comillas).titulo == "POSESION DEL CARGO DE PRACTICANTE EXTERNO DEL HOSPITAL"
+
+    def test_el_mes_abreviado_a_mano(self):
+        assert fecha_en_toda_la_hoja("EN CARTAGENA A LOS 11 DIAS DEL MES DE SEPTBRE DE 1936 SE PRESENTO")[0] == date(1936, 9, 11)
 
     def test_el_dia_y_el_mes_sin_el_anio(self):
         assert dia_y_mes_sin_anio("En Cartagena, a los veinte y ocho días del mes de Noviembre, se presentó") == (28, 11)
