@@ -151,7 +151,8 @@ class TestElSeparadorDeLaFacultad:
         fila = {"acta": "PORTADA - FACULTAD DE DERECHO Y CIENCIAS POLITICAS", "fecha": "22-07-2005",
                 "pagina_inicial": 15, "pagina_final": 15, "archivo": "UPD0000001-ACTAS DE GRADO 2005.pdf"}
         assert nombre_de_lo_que_no_es_un_graduado(fila) == "PORTADA - FACULTAD DE DERECHO Y CIENCIAS POLITICAS - PAGINAS 15-15"
-        assert fila_de_la_ceremonia(fila) is None
+        # Su PDF, su fila (2026-12-10).
+        assert fila_de_la_ceremonia(fila).asunto == "PORTADA - FACULTAD DE DERECHO Y CIENCIAS POLITICAS - PAGINAS 15-15"
 
     def test_un_acta_que_empieza_por_su_facultad_no_es_un_separador(self):
         texto = "FACULTAD DE DERECHO Y CIENCIAS POLITICAS " + acta("342", "LUIS FELIPE MORA DIAZ", "ABOGADO", "1.234.567")

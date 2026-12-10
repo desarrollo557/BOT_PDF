@@ -3038,16 +3038,36 @@ _ALUMNOS_DE_UN_CURSO = re.compile(
     r"\bALUMNOS\s+DE\s+(?:(?:PRIMER|SEGUNDO|TERCER|CUARTO|QUINTO|SEXTO)O?|[1-6]\W{0,2}(?:ER|O)?)\s+"
     r"(?:Y\s+(?:(?:PRIMER|SEGUNDO|TERCER|CUARTO|QUINTO|SEXTO)O?|[1-6]\W{0,2}(?:ER|O)?)\s+)?AN[OI]\b"
 )
-#: Los libros que el operador pidió con una fila del FUID por acta y no por
-#: alumno: «lleva una fila por acta, por documento» (2026-12-07, UPD3859682,
-#: «EXAMENES ANUALES Y PREPARATORIOS DE GRADOS 1912-1926»). Cada acta examina a
-#: un curso entero, diez o treinta alumnos, asignatura por asignatura.
-_LIBRO_DE_UNA_FILA_POR_ACTA = re.compile(r"\bEXAMENES\s+ANUALES\b")
+#: Lo que imprime el formulario del examen final de grado de 1952-1961 -- «se
+#: constituyó en el Paraninfo… el Consejo Examinador… con el fin de practicar el
+#: examen final de Grado del Alumno… Presidente de Tesis… declarada abierta la
+#: Sesión… los señores Jueces de Tesis» --. Cada una, una señal; el OCR de la
+#: hoja rellena a mano rompe unas -- «Cfirtagenü», «Paríminfo» -- pero no todas.
+_DEL_FORMULARIO_DEL_EXAMEN = tuple(
+    re.compile(patron)
+    for patron in (
+        r"\bEXAMEN\s+FINAL\s+DE\b",
+        r"\bPRESIDENTE\s+DE\s+TESIS\b",
+        r"\bJUECES\s+DE\s+TESIS\b",
+        r"\bDECLARADA\s+ABIERTA\b",
+        r"\bPARANINFO\b",
+        r"\bCONSEJO\s+EXAMINADOR\b",
+    )
+)
+#: Cuántas señales del formulario hacen falta: tres de las seis.
+SENALES_DEL_FORMULARIO = 3
 
 
-def una_fila_por_acta(libro: str | None) -> bool:
-    """Si el libro lleva una fila del FUID por acta, aunque el acta examine a varios: el de los exámenes anuales."""
-    return bool(_LIBRO_DE_UNA_FILA_POR_ACTA.search(" ".join(re.sub(r"[^A-Z ]", " ", _plano(libro or "")).split())))
+def es_el_formulario_del_examen_de_grado(texto: str) -> bool:
+    """Si la hoja es el formulario impreso del acta de examen final de grado, aunque el OCR rompa su apertura.
+
+    UPD3859688 (2026-12-10): las hojas 58, 96 y 116 son actas como las demás,
+    pero «En la ciudad de Cartagena» salió «Cfirtagenü» y se leyeron como hojas
+    de la ceremonia: el alumno quedaba sin su fila y su PDF se llamaba
+    «CEREMONIA DE GRADO - fecha». Lo impreso del formulario las delata.
+    """
+    plano = " ".join(_plano(texto or "").split())
+    return sum(1 for senal in _DEL_FORMULARIO_DEL_EXAMEN if senal.search(plano)) >= SENALES_DEL_FORMULARIO
 
 
 def _el_otro_examen(hallado: re.Match[str]) -> str:

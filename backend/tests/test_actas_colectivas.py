@@ -386,7 +386,7 @@ class TestLoQueLeeLaIa:
 
 
 class TestElInventario:
-    def test_una_fila_por_graduado_y_un_pdf_por_acta(self):
+    def test_un_pdf_y_una_fila_por_acta(self):
         lector = LectorDeColectivas()
         outcome, ia = _inventariar(lector=lector)
         assert outcome.colectivo
@@ -405,23 +405,19 @@ class TestElInventario:
             "ACTA DE GRADO COLECTIVA No. 05408120 A 05408124 - CASTILLO CASTILLA FREDDY - RAMIREZ PARRA DANNY RAFAEL - ENFERMERA",
         ]
         assert all(s.literal for s in outcome.sesiones)
-        del_rango = [f for f in outcome.filas if f.sesion == 3]
-        assert [(f.numero, f.nombre, f.cedula) for f in del_rango] == [
-            ("05408120", "CASTILLO CASTILLA FREDDY", "45761728"),
-            ("05408121", "RAMÍREZ PARRA DANNY RAFAEL", "1047366182"),
-            ("05408122", "RAMOS CABALLERO EDGARDO JAVIER", "1128049264"),
-            ("05408123", "RAMOS CAMARGO KARINA", "1085165668"),
-            ("05408124", "RINCÓN CORREA DAMARIS ADRIANA", "1047389211"),
-        ]
-        assert all(f.fecha == "26-09-2008" and f.titulo.startswith("ENFERMER") for f in del_rango)
-        del_01 = [f for f in outcome.filas if f.sesion == 1]
-        assert len(del_01) == 5 and {f.numero for f in del_01} == {"01"}
-        # Los folios, en la fila del primero; las demás dicen dónde están.
-        assert del_01[0].folios_en == ""
-        assert all(f.folios_en == "KAROLAY ACEVEDO JIMÉNEZ" for f in del_01[1:])
-        assert "folios en la fila de KAROLAY ACEVEDO JIMÉNEZ" in del_01[1].observaciones
+        # Una fila por PDF (el operador, 2026-12-10): la del acta entera, y su
+        # nota dice a quiénes gradúa.
+        (del_rango,) = [f for f in outcome.filas if f.sesion == 3]
+        assert del_rango.del_acta_entera and del_rango.numero == "05408120"
+        assert del_rango.fecha == "26-09-2008" and del_rango.titulo.startswith("ENFERMER")
+        assert (
+            "acta de 5 alumnos: CASTILLO CASTILLA FREDDY, RAMÍREZ PARRA DANNY RAFAEL, RAMOS CABALLERO EDGARDO JAVIER,"
+            " RAMOS CAMARGO KARINA, RINCÓN CORREA DAMARIS ADRIANA"
+        ) in del_rango.observaciones
+        (del_01,) = [f for f in outcome.filas if f.sesion == 1]
+        assert del_01.numero == "01" and del_01.folios_en == ""
         # Y su cierre, en la hoja 2, que va en el PDF del 02.
-        assert "sigue en la hoja 2" in del_01[0].observaciones
+        assert "sigue en la hoja 2" in del_01.observaciones
 
     def test_el_acta_individual_sigue_como_siempre(self):
         outcome, _ia = _inventariar(lector=LectorDeColectivas())
@@ -432,32 +428,21 @@ class TestElInventario:
 
     def test_sin_la_ia_de_texto_la_lista_se_lee_por_regla(self):
         outcome, _ia = _inventariar(lector=None)
-        del_rango = [f for f in outcome.filas if f.sesion == 3]
-        assert [f.numero for f in del_rango] == ["05408120", "05408121", "05408122", "05408123", "05408124"]
-        assert del_rango[0].nombre == "CASTILLO CASTILLA FREDDY"
+        (del_rango,) = [f for f in outcome.filas if f.sesion == 3]
+        assert del_rango.numero == "05408120" and del_rango.nombre == "CASTILLO CASTILLA FREDDY"
+        assert "RINCÓN CORREA DAMARIS ADRIANA" in del_rango.observaciones
 
-    def test_el_fuid_una_fila_por_graduado_con_su_pdf(self):
+    def test_el_fuid_una_fila_por_acta_con_su_pdf(self):
         outcome, _ia = _inventariar(lector=LectorDeColectivas())
         salidas = [f"UPD3859802/{s.orden:02d}_{s.nombre}.pdf" for s in outcome.sesiones]
         filas = resultado_de_cada_acta(outcome.filas, salidas, pidio_dividir=True)
         fuid = filas_del_fuid([asdict(fila) for fila in filas])
-        del_rango = [f for f in fuid if f.consecutivo_inicial.startswith("054081")]
-        assert [(f.consecutivo_inicial, f.consecutivo_final) for f in del_rango] == [
-            ("05408120", "45761728"),
-            ("05408121", "1047366182"),
-            ("05408122", "1128049264"),
-            ("05408123", "1085165668"),
-            ("05408124", "1047389211"),
-        ]
-        # Cada graduado con su nombre y su especialidad, y detrás de qué acta es;
-        # el número del acta va en «desde» y el PDF de su acta en las notas (el
-        # operador, 2026-11-28: el acta delante del nombre «así está muy mal»;
-        # 2026-12-07: «agregar acta de grado colectiva»).
-        assert del_rango[0].asunto == "CASTILLO CASTILLA FREDDY - ENFERMERA - ACTA DE GRADO COLECTIVA"
-        assert not any(f.asunto.startswith("ACTA DE GRADO") for f in del_rango)
-        assert del_rango[0].folios >= 1 and del_rango[0].folios_siar == 2
-        assert all(f.folios == 0 and f.folios_siar == 0 for f in del_rango[1:])
-        assert all("03_ACTA DE GRADO COLECTIVA No. 05408120 A 05408124 - CASTILLO CASTILLA FREDDY - RAMIREZ PARRA DANNY RAFAEL" in f.notas for f in del_rango)
+        # Un PDF, una fila (el operador, 2026-12-10): el asunto es el nombre de
+        # su PDF y el rango del acta va en desde y hasta.
+        (del_rango,) = [f for f in fuid if f.consecutivo_inicial.startswith("054081")]
+        assert (del_rango.consecutivo_inicial, del_rango.consecutivo_final) == ("05408120", "05408124")
+        assert del_rango.asunto == outcome.sesiones[2].nombre
+        assert del_rango.folios >= 1 and del_rango.folios_siar == 2
 
     def test_el_individual_del_libro_ya_se_llama_como_su_asunto(self):
         outcome, _ia = _inventariar(lector=LectorDeColectivas())
@@ -467,24 +452,19 @@ class TestElInventario:
         (nury,) = [f for f in fuid if f.asunto.startswith("NURY VARELA ESCUDERO")]
         assert f"04_{nury.asunto}.pdf" in [s.rsplit("/", 1)[-1] for s in salidas]
 
-    def test_la_fila_del_graduado_es_solo_nombre_y_especialidad(self):
-        """«ACTA DE GRADO 05410249 A 05410253 - 29-10-2010 - PEREZ GOMEZ ANA LUCIA - ENFERMERA, así está muy mal» (nombre cambiado).
+    def test_tantas_filas_como_pdf(self):
+        """«Es una fila por PDF, una fila por archivo» (el operador, 2026-12-10).
 
-        El operador, 2026-11-28: la fila del graduado de un acta colectiva dice
-        sólo «NOMBRE - ESPECIALIDAD»; el número del acta va en «desde». Su PDF
-        sigue siendo el del acta, con toda su promoción. Y el 2026-12-07, detrás
-        y no delante, de qué acta es: «… - ENFERMERA - ACTA DE GRADO COLECTIVA».
+        Hasta entonces el acta colectiva daba una fila por graduado, «NOMBRE -
+        ENFERMERA - ACTA DE GRADO COLECTIVA», y la carpeta no cuadraba con el
+        inventario. Ahora cada fila es un PDF y se llama como él.
         """
         outcome, _ia = _inventariar(lector=LectorDeColectivas())
         salidas = [f"UPD3859802/{s.orden:02d}_{s.nombre}.pdf" for s in outcome.sesiones]
         filas = resultado_de_cada_acta(outcome.filas, salidas, pidio_dividir=True)
-        graduados = [
-            fila for fila in filas_del_fuid([asdict(fila) for fila in filas]) if not fila.asunto.startswith("ACTA DE GRADO NO. 05 ANULADA")
-        ]
-        assert graduados
-        for fila in graduados:
-            assert not fila.asunto.startswith("ACTA DE GRADO"), fila.asunto
-            assert " - " in fila.asunto, fila.asunto
+        fuid = filas_del_fuid([asdict(fila) for fila in filas])
+        assert len(fuid) == len(salidas)
+        assert [fila.asunto for fila in fuid] == [s.nombre for s in outcome.sesiones]
 
     def test_sin_nombre_el_numero_del_acta(self):
         from resolutions.adapters.fuid_actas_de_grado import (

@@ -175,7 +175,9 @@ class TestElDocumentoDeVarios:
         outcome = InventariarActa(perfil=GRADO).execute(
             Fuente([_DE_VARIOS_CON_TABLA]), document_name="UPD0000005 ACTAS DE EXAMENES PREPARATORIOS DE GRADO 1913-1928.pdf"
         )
-        assert [fila.nombre for fila in outcome.filas] == ["TOMAS LARA", "ABEL PINO", "DARIO VEGA", "RAMON SOLIS"]
+        # Una fila por PDF (2026-12-10): la del acta, y la nota dice a quiénes examina.
+        assert [fila.nombre for fila in outcome.filas] == ["TOMAS LARA"]
+        assert "TOMAS LARA, ABEL PINO, DARIO VEGA, RAMON SOLIS" in outcome.filas[0].observaciones
         assert {nombre_de_la_sesion(fila) for fila in outcome.filas} == {"CUARTO PREPARATORIO VARIOS ESTUDIANTES - TOMAS LARA"}
 
     def test_el_tipo_sin_examen_es_el_del_libro(self):
@@ -282,7 +284,9 @@ class TestUnoOVariosEstudiantes:
         )
 
         outcome = InventariarActa(perfil=GRADO).execute(Fuente([_ESPECIAL_1967]), document_name="UPD0000008 ACTAS DE GRADO 1961-1975.pdf")
-        assert [fila.nombre for fila in outcome.filas] == ["TOMAS LARA REY", "ABEL JOSE PINTO VEGA"]
+        # Una fila por PDF (2026-12-10): la del acta, con los dos en su nota.
+        assert [fila.nombre for fila in outcome.filas] == ["TOMAS LARA REY"]
+        assert "ABEL JOSE PINTO VEGA" in outcome.filas[0].observaciones
         # El acta de grado de varios, «ESPECIAL» o «COLECTIVO» en su título, con
         # un solo tipo y el primer estudiante (el operador, 2026-12-03, el
         # «bloque estándar»). Sin la IA no se lee su título, y no lo lleva.

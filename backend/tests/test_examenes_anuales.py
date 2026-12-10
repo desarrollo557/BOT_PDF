@@ -153,16 +153,11 @@ class TestUnaFilaPorActa:
             # Sin cédula: el acta examina a todo un curso.
             assert all(fila_del_fuid(asdict(fila)).consecutivo_final == "" for fila in filas)
 
-    def test_los_demas_libros_siguen_con_una_fila_por_alumno(self):
-        """La decisión es de este libro: el de preparatorios colectivos (UPD3859683) sigue por alumno."""
+    def test_los_demas_libros_tambien_una_fila_por_acta(self):
+        """Una fila por PDF en todos los libros (el operador, 2026-12-10): ya no sólo en el de exámenes anuales."""
         outcome = _el_libro("UPD0000004 ACTAS DE EXAMENES PREPARATORIOS DE GRADO 1913-1928.pdf")
-        assert len(outcome.filas) == 6 and not any(fila.del_acta_entera for fila in outcome.filas)
-
-    def test_que_libro_lleva_una_fila_por_acta(self):
-        from resolutions.domain.acta_grado import una_fila_por_acta
-
-        assert una_fila_por_acta(_LIBRO)
-        assert not una_fila_por_acta("UPD0000004 ACTAS DE EXAMENES PREPARATORIOS DE GRADO 1913-1928.pdf")
+        assert len(outcome.filas) == len(outcome.sesiones) == 2
+        assert all(fila.del_acta_entera for fila in outcome.filas)
 
 
 class TestElAgenteNoDejaPasar:

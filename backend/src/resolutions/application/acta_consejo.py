@@ -111,6 +111,7 @@ from ..domain.acta_grado import (
     es_acta_de_examen,
     es_alumno_de_la_lista,
     es_de_ceremonia_colectiva,
+    es_el_formulario_del_examen_de_grado,
     es_encabezado_con_fila,
     es_encabezado_de_lista,
     es_libro_de_actas_colectivas,
@@ -152,7 +153,6 @@ from ..domain.acta_grado import (
     sin_quien_firma,
     sospechosas_de_anuladas,
     titulo_del_examen,
-    una_fila_por_acta,
     voto_de_tres_lecturas,
 )
 from ..domain.acta_grado import (
@@ -795,9 +795,9 @@ class FilaDeActa:
     #: con su porcentaje, su estado, sus fuentes, sus alternativas y su cita
     #: (``application.certeza``). En sombra sólo se escribe; no va al FUID.
     certeza: dict | None = None
-    #: La fila es la del acta entera aunque examine a varios: el libro de los
-    #: exámenes anuales lleva una fila por acta (el operador, 2026-12-07,
-    #: UPD3859682). Su asunto en el FUID es el nombre de su PDF.
+    #: La fila es la del acta entera aunque examine o gradúe a varios: una fila
+    #: por PDF (el operador, 2026-12-07 con UPD3859682 y 2026-12-10 para todos
+    #: los libros). Su asunto en el FUID es el nombre de su PDF.
     del_acta_entera: bool = False
 
 
@@ -1974,11 +1974,20 @@ class InventariarActa:
                 )
             )
             primera_hoja = tramo.en_el_pdf[0]
-            if not tramo.ceremonia and lecturas[-1].acta.rotulo == ROTULO_DE_CEREMONIA and primera_hoja in abren_un_acta:
+            if (
+                not tramo.ceremonia
+                and lecturas[-1].acta.rotulo == ROTULO_DE_CEREMONIA
+                and (
+                    primera_hoja in abren_un_acta
+                    or es_el_formulario_del_examen_de_grado(paginas[primera_hoja - 1])
+                )
+            ):
                 # La hoja que abre un acta con su «En la ciudad de Cartagena, a
                 # los…» es un acta aunque las reglas de siempre no reconozcan su
                 # título sucio -- «ACTA PE GRADO CORACTIVO» -- y la leyeran como
-                # una hoja de la ceremonia (UPD3859700 hoja 88, 2026-12-03).
+                # una hoja de la ceremonia (UPD3859700 hoja 88, 2026-12-03). Y el
+                # formulario impreso del examen final de grado, aunque el OCR
+                # rompa su apertura (UPD3859688 hojas 58, 96 y 116, 2026-12-10).
                 lecturas[-1].acta = completar_acta(
                     ActaDeConsejo(rotulo=ROTULO_DE_GRADO, pagina=1), paginas[primera_hoja - 1]
                 )
@@ -2068,10 +2077,9 @@ class InventariarActa:
                 detail="anotando las actas en el inventario",
             )
         )
-        # Cada lectura da su fila, y el acta colectiva una por graduado: todas
-        # con el orden de su PDF (``sesion``), que es el de su lectura. Salvo
-        # en el libro que lleva una fila por acta (``una_fila_por_acta``).
-        por_acta = una_fila_por_acta(document_name)
+        # Cada lectura da su fila, con el orden de su PDF (``sesion``), que es
+        # el de su lectura: una fila por PDF, también el acta de varios
+        # (``_por_acta``; el operador, 2026-12-10).
         filas = [
             replace(
                 # La hoja de la ceremonia y las calificaciones de un alumno
@@ -2089,8 +2097,7 @@ class InventariarActa:
                         archivo=document_name,
                         carpeta=carpeta,
                         ilegibles=[p for p in ilegibles if p in lectura.tramo.en_el_pdf],
-                    ),
-                    por_acta,
+                    )
                 )
                 if lectura.colectiva
                 else [
@@ -7270,15 +7277,17 @@ _DEL_ALUMNO_Y_NO_DEL_ACTA = (
 )
 
 
-def _por_acta(filas: list[FilaDeActa], por_acta: bool) -> list[FilaDeActa]:
-    """Las filas de un acta de varios, o una sola si el libro lleva una fila por acta (``una_fila_por_acta``).
+def _por_acta(filas: list[FilaDeActa]) -> list[FilaDeActa]:
+    """La fila única del acta de varios: un PDF, una fila.
 
     El operador, 2026-12-07, del libro de exámenes anuales de 1912-1926
-    (UPD3859682): «lleva una fila por acta, por documento». La fila es la del
+    (UPD3859682): «lleva una fila por acta, por documento»; y el 2026-12-10,
+    para todos los libros, al ver los supletorios de UPD3859689 con 188 PDF y
+    431 filas: «es una fila por PDF, una fila por archivo». La fila es la del
     primero -- con los folios del acta --, marcada del acta entera: su asunto
     es el nombre de su PDF, y la nota dice a cuántos alumnos examina.
     """
-    if not por_acta or not filas:
+    if not filas:
         return filas
     primera = filas[0]
     alumnos = [fila.nombre for fila in filas if fila.nombre]

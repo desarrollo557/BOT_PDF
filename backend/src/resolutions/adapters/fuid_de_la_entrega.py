@@ -128,8 +128,22 @@ def fila_generica(fila: Mapping[str, object]) -> FuidRow:
     )
 
 
-def _sin_fila(_fila: Mapping[str, object]) -> None:
-    return None
+def _sin_estudiante(fila: Mapping[str, object]) -> FuidRow:
+    """La fila de las hojas de antes de la primera ficha de un libro de historias: su PDF, su fila.
+
+    «Es una fila por PDF, una fila por archivo» (el operador, 2026-12-10): lo
+    que no es de ningún estudiante sale en su PDF, «SIN FICHA DE ESTUDIANTE -
+    PAGINAS 1-2», y desde entonces también con su fila, con ese asunto.
+    """
+    return fila_generica(
+        {
+            **fila,
+            "cedula": None,
+            "codigo": None,
+            "fecha_inicial": fila.get("fecha_inicial") or fila.get("anio_inicial"),
+            "fecha_final": fila.get("fecha_final") or fila.get("anio_final"),
+        }
+    )
 
 
 #: El tipo de las filas que llegan ya hechas: las del FUID que escribió su
@@ -337,8 +351,8 @@ def fila_hecha(fila: Mapping[str, object]) -> FuidRow | None:
 CONVERSORES: dict[str, Callable[[Mapping[str, object]], FuidRow | None]] = {
     TIPO_DOCUMENTAL: fuid_actas_de_consejo.fila_del_fuid,
     fuid_actas_de_grado.ACTA_DE_GRADO: fuid_actas_de_grado.fila_del_fuid,
-    # La resolución que autoriza los grados sí lleva fila; la hoja de la
-    # ceremonia, no (2026-11-12).
+    # La resolución que autoriza los grados, la portada y la hoja de la
+    # ceremonia: cada PDF su fila (2026-12-10).
     fuid_actas_de_grado.CEREMONIA: fuid_actas_de_grado.fila_de_la_ceremonia,
     HISTORIA_ACADEMICA: fuid_historias.fila_del_fuid,
     # Los libros de calificaciones (2026-11-27): el alumno y la lista de la
@@ -346,7 +360,8 @@ CONVERSORES: dict[str, Callable[[Mapping[str, object]], FuidRow | None]] = {
     fuid_historias.CALIFICACIONES: fuid_historias.fila_del_fuid,
     fuid_historias.LISTA_DE_ALUMNOS: fuid_historias.fila_del_fuid,
     NOMINA: fuid_nominas.fila_del_fuid,
-    SIN_ESTUDIANTE: _sin_fila,
+    # Lo de antes de la primera ficha, su PDF y su fila (2026-12-10).
+    SIN_ESTUDIANTE: _sin_estudiante,
     FILA_HECHA: fila_hecha,
     PDF_ENTERO: fila_del_pdf_entero,
 }

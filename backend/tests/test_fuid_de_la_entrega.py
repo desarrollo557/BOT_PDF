@@ -307,7 +307,7 @@ def test_el_archivo_de_una_fila_dice_sus_paginas():
     assert archivo_de({"archivo": "libro.pdf", "resultado": "Dividido en 02_ACTA-NO-3.pdf"}) == "02_ACTA-NO-3.pdf"
 
 
-def test_las_filas_se_numeran_desde_uno_sin_contar_las_que_no_llevan_fila():
+def test_las_filas_se_numeran_desde_uno_y_cada_pdf_lleva_la_suya():
     filas = filas_del_fuid(
         [
             {"tipo": "SIN ESTUDIANTE", "archivo": "h.pdf", "pagina_inicial": 1},
@@ -315,9 +315,11 @@ def test_las_filas_se_numeran_desde_uno_sin_contar_las_que_no_llevan_fila():
             {"tipo": FILA_HECHA, "fuid": _resolucion(), "carpeta": "", "archivo": "r.pdf"},
         ]
     )
-    assert [fila.orden for fila in filas] == [1, 2]
+    # También lo de antes de la primera ficha: su PDF, su fila (2026-12-10).
+    assert [fila.orden for fila in filas] == [1, 2, 3]
+    assert (filas[0].consecutivo_inicial, filas[0].consecutivo_final) == ("", "")
     # Sólo el nombre (el operador, 2026-11-06).
-    assert filas[0].asunto == "ANA PEREZ"
+    assert filas[1].asunto == "ANA PEREZ"
 
 
 # -- lo que queda escrito -----------------------------------------------------

@@ -165,7 +165,7 @@ class TestElActaDeVariosAlumnos:
         assert "acta de varios alumnos (TOMAS LARA; COSME R VILLAR; ABEL PINO; DARIO VEGA V)" in primera.observaciones
         assert "no se pudo leer el nombre del alumno" not in primera.observaciones
 
-    def test_un_pdf_del_acta_y_una_fila_por_alumno(self):
+    def test_un_pdf_del_acta_y_una_sola_fila(self):
         """La regla del operador del 2026-11-30: el PDF por el acta y el examen; el FUID, una fila por alumno."""
         from test_acta_consejo import Fuente
 
@@ -178,11 +178,13 @@ class TestElActaDeVariosAlumnos:
         outcome = InventariarActa(perfil=GRADO).execute(
             Fuente([_DE_VARIOS]), document_name="UPD0000002 ACTAS DE EXAMENES PREPARATORIOS DE GRADO 1913-1928.pdf"
         )
-        assert [fila.nombre for fila in outcome.filas] == ["TOMAS LARA", "COSME VILLAR", "ABEL PINO", "DARIO VEGA"]
+        # Un PDF y una fila (2026-12-10): la del acta entera, con los folios, y
+        # la nota dice a quiénes examina.
+        assert [fila.nombre for fila in outcome.filas] == ["TOMAS LARA"]
+        assert "acta de 4 alumnos: TOMAS LARA, COSME VILLAR, ABEL PINO, DARIO VEGA" in outcome.filas[0].observaciones
         assert {fila.titulo for fila in outcome.filas} == {"PRIMER PREPARATORIO"}
         assert {nombre_de_la_sesion(fila) for fila in outcome.filas} == {"PRIMER PREPARATORIO VARIOS ESTUDIANTES - TOMAS LARA"}
-        # Los folios del acta, en la fila del primero.
-        assert [fila.folios_en for fila in outcome.filas] == ["", "TOMAS LARA", "TOMAS LARA", "TOMAS LARA"]
+        assert [fila.folios_en for fila in outcome.filas] == [""]
 
 
 class TestElPdfDeUnSoloAlumnoLlevaSuNombre:
@@ -229,8 +231,8 @@ class TestElPdfDeUnSoloAlumnoLlevaSuNombre:
             Fuente([_DE_VARIOS]), document_name="UPD0000002 ACTAS DE EXAMENES PREPARATORIOS DE GRADO 1913-1928.pdf"
         )
         assert nombre_de_la_sesion(outcome.filas[0]) == "PRIMER PREPARATORIO VARIOS ESTUDIANTES - TOMAS LARA"
-        # Y una fila del FUID por alumno, cada uno con su nombre.
-        assert [fila.nombre for fila in outcome.filas][:2] == ["TOMAS LARA", "COSME VILLAR"]
+        # Y una sola fila, la del acta: una fila por PDF (2026-12-10).
+        assert len(outcome.filas) == 1 and outcome.filas[0].del_acta_entera
 
 
 class TestElNombreArribaYEnLaFrase:

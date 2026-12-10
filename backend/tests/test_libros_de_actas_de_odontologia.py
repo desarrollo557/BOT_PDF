@@ -146,8 +146,10 @@ class TestLaLista:
         assert (promocion.fecha_inicial, promocion.fecha_final) == ("17/12/1999", "17/12/1999")
         del_mes = fila_de_la_ceremonia({**base, "acta": "LISTA DE EGRESADOS - PROMOCION 12-1994", "fecha": "01-12-1994"})
         assert (del_mes.fecha_inicial, del_mes.fecha_final) == ("01/12/1994", "31/12/1994")
-        # La portada y la hoja de la ceremonia siguen sin fila.
-        assert fila_de_la_ceremonia({**base, "acta": "CEREMONIA DE GRADO", "fecha": "N/A"}) is None
+        # La hoja de la ceremonia también, con el nombre de su PDF: una fila por PDF (2026-12-10).
+        hoja = fila_de_la_ceremonia({**base, "acta": "CEREMONIA DE GRADO", "fecha": "N/A"})
+        assert hoja is not None and hoja.asunto.endswith("PAGINAS 2-3")
+        assert (hoja.consecutivo_inicial, hoja.consecutivo_final) == ("", "")
 
     def test_el_anio_que_no_se_lee_es_el_de_las_actas_que_la_siguen(self):
         def fila(**datos) -> FilaDeActa:

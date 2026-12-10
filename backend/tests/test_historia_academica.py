@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from resolutions.adapters.fuid_historias import fila_del_fuid, filas_del_fuid
+from resolutions.adapters.fuid_historias import fila_del_fuid
 from resolutions.domain.historia_academica import (
     CERTIFICADO,
     FICHA,
@@ -333,10 +333,20 @@ def test_lo_que_no_se_leyo_queda_na():
     assert (fila.fecha_inicial, fila.fecha_final, fila.folios) == ("N/A", "N/A", "N/A")
 
 
-def test_las_paginas_sin_estudiante_no_llevan_fila():
-    assert fila_del_fuid(_fila(tipo=SIN_ESTUDIANTE)) is None
-    filas = filas_del_fuid([_fila(tipo=SIN_ESTUDIANTE), _fila(), _fila(nombre="OTRA PERSONA")])
-    assert [f.orden for f in filas] == [1, 2]
+def test_las_paginas_sin_estudiante_llevan_su_fila():
+    """Una fila por PDF (el operador, 2026-12-10): lo de antes de la primera ficha sale en su PDF y con su fila."""
+    from resolutions.adapters.fuid_de_la_entrega import (
+        fila_del_fuid as fila_de_la_entrega,
+    )
+    from resolutions.adapters.fuid_de_la_entrega import (
+        filas_del_fuid as filas_de_la_entrega,
+    )
+
+    sin_ficha = fila_de_la_entrega(_fila(tipo=SIN_ESTUDIANTE, asunto="SIN FICHA DE ESTUDIANTE - PAGINAS 1-1"))
+    assert sin_ficha.asunto == "SIN FICHA DE ESTUDIANTE - PAGINAS 1-1"
+    assert (sin_ficha.consecutivo_inicial, sin_ficha.consecutivo_final) == ("", "")
+    filas = filas_de_la_entrega([_fila(tipo=SIN_ESTUDIANTE), _fila(), _fila(nombre="OTRA PERSONA")])
+    assert [f.orden for f in filas] == [1, 2, 3]
 
 
 # -- la caja 00C003277, leída por el OCR de pago (2026-10-30) ------------------------

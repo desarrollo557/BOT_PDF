@@ -22,14 +22,17 @@ rellenado así:
   blanco, como en el modelo. **Notas** lleva lo que no se
   pudo leer, para quien revise.
 
-Las hojas de la ceremonia que no son de ningún graduado -- listado,
-resolución, portada -- no llevan fila: en el modelo no la tienen.
+Una fila por PDF entregado, sin excepción (el operador, 2026-12-10: «es una
+fila por PDF, una fila por archivo»). Las hojas de la ceremonia que no son de
+ningún graduado -- listado, resolución, portada -- llevan la suya, con el
+nombre de su PDF; hasta entonces no la llevaban, como en el modelo de
+Secretaría, y la carpeta no cuadraba con el inventario.
 
-El acta colectiva del libro manuscrito (UPD3859802, 2026-11-12) gradúa a una
-promoción en un PDF: una fila por graduado, cada una con su asunto, su número
-del rango y su cédula, todas con el mismo archivo. Los folios del acta van en
-la fila del primero; en las demás, 0 (``folios_en``), con la nota de dónde
-están.
+El acta de varios -- la colectiva de grado del libro manuscrito (UPD3859802),
+el examen de un curso o el supletorio de varios alumnos -- es un PDF y una
+fila, con el nombre de su PDF por asunto (``del_acta_entera``). Hasta el
+2026-12-10 daba una fila por graduado con los folios en la del primero y 0 en
+las demás (``folios_en``): UPD3859689 salía con 188 PDF y 431 filas.
 
 Las actas manuscritas de examen -- las de 1924-1946 de la caja 00C003362 y las
 de Odontología de 1952-1971 -- van como cualquier persona desde el 2026-11-27
@@ -240,12 +243,12 @@ def _nombre_que_tendria_su_pdf(fila: Mapping[str, object]) -> str | None:
 
 
 def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
-    """La fila del FUID de un graduado, o ``None`` para las hojas de su ceremonia.
+    """La fila del FUID de un graduado, o la de la hoja de su ceremonia (``fila_de_la_ceremonia``).
 
     El número de orden lo pone quien junta las filas (``fuid_de_la_entrega``).
     """
     if fila.get("tipo") == CEREMONIA:
-        return None
+        return fila_de_la_ceremonia(fila)
     caja, upd = ubicacion(str(fila.get("carpeta") or ""), str(fila.get("archivo") or ""))
     acta = str(fila.get("acta") or NO_LEIDO)
     examen = es_acta_de_examen(acta)
@@ -277,14 +280,17 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
         # 2026-11-12). Su nota dice en qué fila están.
         folios = paginas = 0
     if fila.get("del_acta_entera"):
-        # El libro que lleva una fila por acta (el operador, 2026-12-07,
-        # UPD3859682): el asunto es el nombre de su PDF, el mismo texto que el
-        # operador ve en la carpeta; desde, el número del acta si el papel lo
-        # imprime; hasta, vacío, porque el acta examina a todo un curso y no hay
-        # una cédula suya.
-        numero = _leido(fila.get("numero"))
+        # El acta de varios: una fila por PDF (el operador, 2026-12-07 con
+        # UPD3859682 y 2026-12-10 para todos los libros). El asunto es el nombre
+        # de su PDF, el mismo texto que el operador ve en la carpeta; desde, el
+        # número del acta si el papel lo imprime -- la colectiva con rango,
+        # «05408120 A 05408124», el primero y en hasta el último --; hasta,
+        # vacío si no, porque el acta es de varios y no hay una cédula suya.
         asunto = nombre_del_pdf(fila) or _nombre_que_tendria_su_pdf(fila) or asunto_del_acta_de_grado(fila)
-        desde_hasta = (numero or VACIO, VACIO)
+        rango = _rango_de_la_colectiva(str(fila.get("acta_colectiva") or "")) if fila.get("acta_colectiva") else None
+        extremos = re.fullmatch(r"(\S+)\s+A\s+(\S+)", rango or "")
+        numero = _leido(fila.get("numero")) or rango
+        desde_hasta = (extremos.group(1), extremos.group(2)) if extremos else (numero or VACIO, VACIO)
     elif examen:
         # El examen, como cualquier persona (el estándar único, 2026-11-27):
         # «NOMBRE - DOCTOR EN ODONTOLOGIA», «NOMBRE - QUINTO PREPARATORIO», el
@@ -421,20 +427,24 @@ def _fila_de_lo_cosido(fila: Mapping[str, object], acta: str) -> FuidRow:
 
 
 def fila_de_la_ceremonia(fila: Mapping[str, object]) -> FuidRow | None:
-    """La fila de la resolución que autoriza los grados y de lo cosido entre las actas; ``None`` para las hojas de la ceremonia.
+    """La fila de la resolución que autoriza los grados, de lo cosido entre las actas y de toda hoja de la ceremonia.
 
     Lo pidió el operador el 2026-11-12 (Odontología): la «RESOLUCIÓN No. 01633,
     por medio de la cual se autorizan grados secretariales», con su lista de
-    egresados, es un documento del libro y va al FUID con su número; la hoja de
-    la ceremonia que sólo lista a los graduados, no. Y el 2026-11-27: la lista
-    de alumnos o de la promoción, «su PDF y su fila», y la carta o la
-    constancia de una persona, la suya; la portada «ACTAS», ninguna.
+    egresados, es un documento del libro y va al FUID con su número. El
+    2026-11-27: la lista de alumnos o de la promoción, «su PDF y su fila», y la
+    carta o la constancia de una persona, la suya. Y desde el 2026-12-10 también
+    la portada y la hoja de la ceremonia: «es una fila por PDF, una fila por
+    archivo… si un PDF tiene 40 páginas, 39 de estudiantes y 1 la portada, en el
+    inventario deben existir 40 filas». Antes no llevaban fila, como en el
+    modelo de Secretaría, y la carpeta no cuadraba con el inventario.
     """
     acta = str(fila.get("acta") or "")
-    if es_encabezado_con_fila(acta):
+    if es_encabezado_con_fila(acta) or not acta.startswith("RESOLUCION"):
+        # Su asunto, el nombre de su PDF: «PORTADA - <libro>», «<libro> -
+        # PAGINAS 1-1», la lista con su título; desde y hasta, vacíos salvo la
+        # cédula de quien firma una carta o una constancia.
         return _fila_de_lo_cosido(fila, acta)
-    if not acta.startswith("RESOLUCION"):
-        return None
     # Con su BIS: «RESOLUCION 052 BIS» es la 052 BIS-1972 (2026-11-28). El
     # número es el que sigue al rótulo: la que no lo trae legible no toma el
     # año de lo que resuelve, «… 22 DE JULIO DE 2005» (Secretaría 3292, 2026-11-29).

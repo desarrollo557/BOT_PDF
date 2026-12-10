@@ -29,7 +29,7 @@ plantillas distintas -- la ficha y, detrás, su certificado de matrícula -- y
 dicen el mismo código o la misma cédula, que son cifras: el nombre leído de la
 capa de texto unía estudiantes distintos («REGISTRO DEL», el rótulo tomado por
 un nombre). Lo que va antes de la primera ficha no es de nadie: sale en su
-propio PDF y sin fila, como las hojas de la ceremonia en las actas de grado.
+propio PDF, con su fila (una fila por PDF, el operador, 2026-12-10).
 """
 
 from __future__ import annotations
