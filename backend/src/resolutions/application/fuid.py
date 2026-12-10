@@ -17,6 +17,11 @@ from dataclasses import dataclass, field, replace
 #: nunca se rellena con algo verosímil.
 NO_APLICA = "N/A"
 
+#: Para las columnas D/E (Consecutivo Inicial/Final) del FUID: lo que el papel
+#: no trae queda VACÍO, nunca "N/A". Lo pide el operador para que el inventario
+#: quede limpio y uniforme en toda la Universidad.
+VACIO = ""
+
 
 @dataclass(frozen=True, slots=True)
 class FuidRow:

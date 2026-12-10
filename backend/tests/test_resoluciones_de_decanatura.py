@@ -322,7 +322,7 @@ class TestLasHojasPrevias:
         )
         # Su título solo no la distingue: con sus páginas (2026-11-28).
         assert filas[0].asunto == "SOLICITUD DE EXAMEN - PAGINAS 1-1"
-        assert (filas[0].consecutivo_inicial, filas[0].consecutivo_final) == ("N/A", "N/A")
+        assert (filas[0].consecutivo_inicial, filas[0].consecutivo_final) == ("", "")
         assert stats.previas == {1: "su propio documento: SOLICITUD DE EXAMEN"}
 
     def test_la_hoja_en_blanco_va_con_la_primera(self):
@@ -372,7 +372,7 @@ class TestElAsuntoYElNombreDelPdf:
             "RESOLUCION 007-1998 - Fijar la fecha del JUEVES 26 DE MARZO DE 1998, a las 15:00 horas, para el examen"
         )
         assert (fila.consecutivo_inicial, fila.consecutivo_final) == ("007-1998", "007-1998")
-        assert (fila.fecha_inicial, fila.fecha_final) == ("26-03-1998", "26-03-1998")
+        assert (fila.fecha_inicial, fila.fecha_final) == ("26/03/1998", "26/03/1998")
         assert asunto_del_grupo(grupo, lambda _n: texto) == fila.asunto
 
     def test_el_pdf_se_llama_como_su_fila(self):
@@ -592,10 +592,10 @@ class TestLaFechaDeLaFila:
         # La fecha de la unidad vino de la serie (la de su vecina): 02-04-1998.
         grupo = PageGroup(code=ResolutionCode.parse("018-1998"), page_numbers=[1], fecha="1998-04-02")
         [fila] = filas_de_resoluciones([grupo], nombre_del_archivo="x.pdf", texto_de=lambda _n: texto)
-        assert (fila.fecha_inicial, fila.fecha_final) == ("14-04-1998", "14-04-1998")
+        assert (fila.fecha_inicial, fila.fecha_final) == ("14/04/1998", "14/04/1998")
 
     def test_con_la_formula_sana_manda_la_de_la_unidad(self):
         texto = "RESOLUCIÓN No. 018\nDada en Cartagena a los 14 días de abril de 1998."
         grupo = PageGroup(code=ResolutionCode.parse("018-1998"), page_numbers=[1], fecha="1998-04-14")
         [fila] = filas_de_resoluciones([grupo], nombre_del_archivo="x.pdf", texto_de=lambda _n: texto)
-        assert fila.fecha_inicial == "14-04-1998"
+        assert fila.fecha_inicial == "14/04/1998"

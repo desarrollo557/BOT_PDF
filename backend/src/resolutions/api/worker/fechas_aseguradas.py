@@ -18,7 +18,7 @@ mismo en todos:
 - **Con medio texto no se juzga** (``completo``): si una hoja se leyó por OCR y
   ese texto no se guardó, lo que la capa no trae no prueba nada en contra.
 - **Cada fila con su formato** (``asegurar_las_filas_del_fuid``): la fila del
-  FUID lleva «dd-mm-aaaa», o el año solo en una matrícula; la corregida sale
+  FUID lleva «dd/mm/aaaa», o el año solo en una matrícula; la corregida sale
   igual, y su nota a NOTAS (que el FUID del cliente entrega vacía).
 """
 
@@ -336,10 +336,10 @@ def _siglo(corto: int, ventana: tuple[int, int] | None) -> int | None:
 
 
 def escrita_en_el_fuid(fecha: date, precision: str) -> str:
-    """Una fecha en la celda del FUID: «dd-mm-aaaa», o el año solo si la fila es de años (matrículas)."""
+    """Una fecha en la celda del FUID: «dd/mm/aaaa», o el año solo si la fila es de años (matrículas)."""
     from ...domain.fechas_extremas import ANIO
 
-    return str(fecha.year) if precision == ANIO else fecha.strftime("%d-%m-%Y")
+    return str(fecha.year) if precision == ANIO else fecha.strftime("%d/%m/%Y")
 
 
 def asegurar_las_filas_del_fuid(
@@ -370,6 +370,9 @@ def asegurar_las_filas_del_fuid(
     preguntaba a la IA sobre la basura de la capa y la fila iba a Revisión
     (la revisión adversarial del 2026-11-10, el mismo caso que ya guardaba el
     inventario).
+
+    Nota: el FUID lleva las fechas en DD/MM/AAAA (con barras), no DD-MM-AAAA.
+    El NOMBRE del PDF sí lleva DD-MM-AAAA con guiones.
     """
     from ...application.revisor_de_fechas import A_REVISION, CORREGIDA
     from ...domain.fechas_extremas import fechas_de_un_par

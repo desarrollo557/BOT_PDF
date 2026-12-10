@@ -37,7 +37,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from ..application.acta_consejo import TIPO_DOCUMENTAL
-from ..application.fuid import Cabecera, FuidRow
+from ..application.fuid import VACIO, Cabecera, FuidRow
 from ..application.inventory_document import template_for
 from ..domain.doctype import DocumentType
 from ..domain.historia_academica import HISTORIA_ACADEMICA, SIN_ESTUDIANTE
@@ -104,12 +104,15 @@ def fila_generica(fila: Mapping[str, object]) -> FuidRow:
         asunto = " - ".join(p for p in leidos if p and p != NO_LEIDO) or raiz_del_nombre(_pdf_generado(fila)) or NO_LEIDO
     consecutivo = str(fila.get("consecutivo") or "").strip()
     folios = _entero(fila.get("folios"))
+    # D/E vacíos si no hay dato (lo pide el operador para FUID limpio)
+    ci = str(fila.get("cedula") or "").strip() or consecutivo
+    cf = str(fila.get("codigo") or "").strip() or consecutivo
     return FuidRow(
         orden=0,
         asunto=asunto,
         codigo_trd="",
-        consecutivo_inicial=str(fila.get("cedula") or "").strip() or consecutivo or NO_LEIDO,
-        consecutivo_final=str(fila.get("codigo") or "").strip() or consecutivo or NO_LEIDO,
+        consecutivo_inicial=ci if ci else VACIO,
+        consecutivo_final=cf if cf else VACIO,
         fecha_inicial=_fecha(fila.get("fecha_inicial"), final=False),
         fecha_final=_fecha(fila.get("fecha_final") or fila.get("fecha_inicial"), final=True),
         caja=caja,
@@ -252,12 +255,13 @@ def fila_del_pdf_entero(fila: Mapping[str, object]) -> FuidRow:
     notas = str(fila.get("observaciones") or "")
     if hojas:
         notas = "; ".join(parte for parte in (notas, _NOTA_DE_LOS_FOLIOS) if parte)
+    # D/E vacíos para PDF entero (lo pide el operador para FUID limpio)
     return FuidRow(
         orden=0,
         asunto=asunto_del_nombre(archivo),
         codigo_trd="",
-        consecutivo_inicial=NO_LEIDO,
-        consecutivo_final=NO_LEIDO,
+        consecutivo_inicial=VACIO,
+        consecutivo_final=VACIO,
         fecha_inicial=inicial,
         fecha_final=final,
         caja=caja,

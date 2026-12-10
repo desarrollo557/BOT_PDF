@@ -27,7 +27,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 
-from ..application.fuid import FuidRow
+from ..application.fuid import VACIO, FuidRow
 from ..domain.acta_consejo import organo_de_la_fila, serie_del_acta, sin_cortes
 from .fuid_actas_de_grado import NO_LEIDO, ubicacion
 
@@ -94,7 +94,7 @@ def asunto_con_resumen(fila: Mapping[str, object], resumen: str | None = None) -
 def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow:
     """La fila del FUID de un acta. El número de orden lo pone quien junta las filas."""
     caja, upd = ubicacion(str(fila.get("carpeta") or ""), str(fila.get("archivo") or ""))
-    numero = str(fila.get("numero") or "").strip() or NO_LEIDO
+    numero = str(fila.get("numero") or "").strip()
     fecha = _fecha(fila.get("fecha"))
     folios = _entero(fila.get("folios"))
     resumen = _resumen(fila.get("resumen"))
@@ -104,12 +104,14 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow:
         notas.append(f"folios {inicial} a {final}" if final != inicial else f"folio {inicial}")
     if fila.get("observaciones"):
         notas.append(str(fila["observaciones"]))
+    # D/E vacíos si no hay número (lo pide el operador para FUID limpio)
+    consecutivo = numero if numero else VACIO
     return FuidRow(
         orden=0,
         asunto=asunto_con_resumen(fila, resumen),
         codigo_trd="",
-        consecutivo_inicial=numero,
-        consecutivo_final=numero,
+        consecutivo_inicial=consecutivo,
+        consecutivo_final=consecutivo,
         fecha_inicial=fecha,
         fecha_final=fecha,
         caja=caja,

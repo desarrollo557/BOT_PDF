@@ -211,7 +211,7 @@ def test_la_fila_generica_de_un_tipo_sin_reglas_propias():
         }
     )
     assert fila.asunto == "ANA PEREZ - MATRICULA ACADEMICA"
-    assert (fila.consecutivo_inicial, fila.consecutivo_final) == ("N/A", "5420011003")
+    assert (fila.consecutivo_inicial, fila.consecutivo_final) == ("", "5420011003")
     assert (fila.fecha_inicial, fila.fecha_final) == ("01/01/1990", "03/07/1991")
     assert (fila.caja, fila.carpeta) == ("00C003268", "UPD0077188")
 
