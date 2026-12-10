@@ -91,3 +91,54 @@ class TestElAnioNoEsElNumero:
 
     def test_el_numero_impreso_junto_al_anio_se_conserva(self):
         assert numero_del_examen("Acta No. 12 - Año de 1.959\nEn la ciudad de Cartagena") == "12"
+
+
+class TestElEstandarDeLaSalida:
+    """La última puerta del FUID (``al_estandar``), auditando «prueba» el 2026-12-10."""
+
+    def test_un_rotulo_no_es_un_consecutivo(self):
+        from resolutions.adapters.fuid_de_la_entrega import _es_consecutivo
+
+        for valido in ("002-1951", "01/05", "81", "05408120 A 05408124", "082-2005 BIS", "XII", "3260688", "052A"):
+            assert _es_consecutivo(valido), valido
+        for rotulo in ("EXAMEN SUPLETORIO", "ACTA FOLIO 5 - EXAMEN DE REVISION", "N/A", "RESOLUCION 5"):
+            assert not _es_consecutivo(rotulo), rotulo
+
+    def test_lo_que_no_se_sabe_va_vacio_y_no_na(self):
+        from resolutions.adapters.fuid_de_la_entrega import al_estandar
+        from resolutions.application.fuid import FuidRow
+
+        fila = al_estandar(FuidRow(orden=1, asunto="RESOLUCION 002-1951 - Nombra", consecutivo_inicial="002-1951",
+                                   consecutivo_final="EXAMEN SUPLETORIO", fecha_inicial="13/02/1951", fecha_final="13/02/1951"))
+        assert (fila.codigo_trd, fila.caja, fila.tomo, fila.otro, fila.soporte, fila.frecuencia) == ("",) * 6
+        assert (fila.consecutivo_inicial, fila.consecutivo_final) == ("002-1951", "")
+        assert fila.fecha_inicial == "13/02/1951"
+
+    def test_el_examen_de_varios_se_llama_como_su_pdf_y_sin_rotulo_en_desde(self):
+        hecha = fila_del_fuid(
+            _fila(
+                nombre="",
+                titulo="EXAMEN DE REVISION",
+                acta="ACTA DE EXAMEN DE GRADO",
+                acta_colectiva="ACTA FOLIO 5 - EXAMEN DE REVISION",
+                del_acta_entera=True,
+                fecha="12-02-1926",
+                resultado="Dividido en 59_EXAMEN DE REVISION VARIOS ESTUDIANTES - HUGO PARDO RUIZ.pdf",
+            )
+        )
+        assert hecha.asunto == "EXAMEN DE REVISION VARIOS ESTUDIANTES - HUGO PARDO RUIZ"
+        assert (hecha.consecutivo_inicial, hecha.consecutivo_final) == ("", "")
+
+    def test_la_portada_sin_fecha_lleva_las_del_libro(self):
+        from resolutions.adapters.fuid_de_la_entrega import filas_del_fuid
+
+        filas = filas_del_fuid(
+            [
+                _fila(tipo="CEREMONIA DE GRADO", acta="PORTADA", fecha="N/A", pagina_inicial=1, pagina_final=1,
+                      resultado="Dividido en 01_PORTADA - UPD0000001 LIBRO.pdf"),
+                _fila(fecha="05-02-1927", pagina_inicial=2, pagina_final=2),
+                _fila(fecha="01-03-1946", pagina_inicial=3, pagina_final=3),
+            ]
+        )
+        assert [f.orden for f in filas] == [1, 2, 3]
+        assert (filas[0].fecha_inicial, filas[0].fecha_final) == ("05/02/1927", "01/03/1946")

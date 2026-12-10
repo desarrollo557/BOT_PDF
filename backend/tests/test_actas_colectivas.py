@@ -498,7 +498,8 @@ class TestElInventario:
             "resultado": "Dividido en 71_ACTA DE GRADO NO. 05 ANULADA - 12-12-2003.pdf",
         }
         fila = fila_del_fuid(anulada)
-        assert fila.asunto == "ACTA DE GRADO NO. 05 ANULADA - 12-12-2003 - ENFERMERA (O)"
+        # Exactamente el nombre de su PDF (una fila por PDF y con su nombre, 2026-12-10).
+        assert fila.asunto == "ACTA DE GRADO NO. 05 ANULADA - 12-12-2003"
         assert fila.consecutivo_inicial == "05"
 
     def test_el_nombre_del_pdf_lleva_su_tipo_y_el_primer_graduado(self):

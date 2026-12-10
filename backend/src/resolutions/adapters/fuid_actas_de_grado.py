@@ -176,6 +176,10 @@ def _rango_de_la_colectiva(rotulo: str) -> str | None:
     return None if not numero or numero.upper().startswith("SIN NUMERO") else numero
 
 
+#: Un número de acta, o el rango de la colectiva: «03», «01/05», «082-2005 BIS»,
+#: «05408120 A 05408124». No un rótulo con palabras.
+_ES_UN_NUMERO_DE_ACTA = re.compile(r"^\s*[\d/.\-]+(?:\s+BIS)?(?:\s+A\s+[\d/.\-]+(?:\s+BIS)?)?\s*$", re.IGNORECASE)
+
 #: El número tras «No.» en el encabezado del acta: «ACTA DE GRADO No. 01/05».
 _NUMERO_DEL_ENCABEZADO = re.compile(r"\bNo\.\s*(\S.*)$")
 
@@ -288,6 +292,11 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
         # vacío si no, porque el acta es de varios y no hay una cédula suya.
         asunto = nombre_del_pdf(fila) or _nombre_que_tendria_su_pdf(fila) or asunto_del_acta_de_grado(fila)
         rango = _rango_de_la_colectiva(str(fila.get("acta_colectiva") or "")) if fila.get("acta_colectiva") else None
+        if rango and not _ES_UN_NUMERO_DE_ACTA.match(rango):
+            # El rótulo del examen de varios es su tipo -- «EXAMEN SUPLETORIO»,
+            # «ACTA FOLIO 5 - EXAMEN DE REVISION» --, no un número: salía en
+            # «CONSECUTIVO Inicial» (UPD3859689, 2026-12-10).
+            rango = None
         extremos = re.fullmatch(r"(\S+)\s+A\s+(\S+)", rango or "")
         numero = _leido(fila.get("numero")) or rango
         desde_hasta = (extremos.group(1), extremos.group(2)) if extremos else (numero or VACIO, VACIO)
@@ -344,6 +353,12 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
         else:
             asunto = _como_su_pdf(fila)
         desde_hasta = (_numero_del_acta(fila), cedula)
+    if del_pdf := nombre_del_pdf(fila):
+        # Una fila por PDF y con su nombre (el operador, 2026-12-10): la fila que
+        # sabe en qué PDF quedó se llama como él, en todas las ramas. El acta de
+        # varios sin alumno legible decía «ACTA FOLIO 1 - EXAMEN DE REVISION -
+        # 11-02-1926» y su PDF «EXAMEN DE REVISION VARIOS ESTUDIANTES - 11-02-1926».
+        asunto = del_pdf
     return FuidRow(
         orden=0,
         asunto=asunto,

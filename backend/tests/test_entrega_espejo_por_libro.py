@@ -331,16 +331,16 @@ class TestElDestinoEsEspejoConUnaCarpetaPorLibro:
         assert columnas("ACTAS DE GRADO/ACTAS DE GRADO__FUID.xlsx") == {("", "", ""), ("", "", "II"), ("", "", "I")}
         cal = "CALIFICACIONES/FACULTAD DE ODONTOLOGIA CALIFICACIONES 1995"
         assert columnas(f"{cal}/FACULTAD DE ODONTOLOGIA CALIFICACIONES 1995__FUID.xlsx") == {("", "", "")}
-        # Las filas que trae hechas la habilidad de resoluciones conservan, como
-        # hoy, el «N/A» de su caja y su UPD cuando la ruta no las dice
-        # (``fila_hecha``); el tomo, si la ruta no lo dice, va vacío en todas.
+        # Las filas que trae hechas la habilidad de resoluciones, como todas,
+        # dejan vacías la caja y la UPD que la ruta no dice, nunca «N/A» (la
+        # salida al estándar, 2026-12-10); el tomo, si la ruta no lo dice, vacío.
         tomo2 = f"{DECANATURA}/RESOLUCIONES DECANATURA 1995-2002 TOMO 2"
-        assert columnas(f"{tomo2}/RESOLUCIONES DECANATURA 1995-2002 TOMO 2__FUID.xlsx") == {("N/A", "N/A", "2")}
+        assert columnas(f"{tomo2}/RESOLUCIONES DECANATURA 1995-2002 TOMO 2__FUID.xlsx") == {("", "", "2")}
         tomo1 = f"{DECANATURA}/RESOLUCIONES DECANATURA 2003-2010 TOMO 1"
-        assert columnas(f"{tomo1}/RESOLUCIONES DECANATURA 2003-2010 TOMO 1__FUID.xlsx") == {("N/A", "N/A", "1")}
+        assert columnas(f"{tomo1}/RESOLUCIONES DECANATURA 2003-2010 TOMO 1__FUID.xlsx") == {("", "", "1")}
         assert columnas(f"{DECANATURA}/UPD3860100/UPD3860100__FUID.xlsx") == {("", "UPD3860100", "")}
-        assert columnas(f"{DECANATURA}/UPD3860101/UPD3860101__FUID.xlsx") == {("N/A", "UPD3860101", "1")}
-        assert columnas(f"{DECANATURA}/UPD3860105/UPD3860105__FUID.xlsx") == {("N/A", "UPD3860105", "3")}
+        assert columnas(f"{DECANATURA}/UPD3860101/UPD3860101__FUID.xlsx") == {("", "UPD3860101", "1")}
+        assert columnas(f"{DECANATURA}/UPD3860105/UPD3860105__FUID.xlsx") == {("", "UPD3860105", "3")}
 
     def test_la_auditoria_cuadra_y_relanzar_no_rehace_nada(self, entorno):
         runner, origen, destino, procesados = entorno

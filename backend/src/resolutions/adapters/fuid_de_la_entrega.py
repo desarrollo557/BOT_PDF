@@ -43,7 +43,7 @@ from ..domain.doctype import DocumentType
 from ..domain.historia_academica import HISTORIA_ACADEMICA, SIN_ESTUDIANTE
 from ..domain.nomina import NOMINA
 from . import fuid_actas_de_consejo, fuid_actas_de_grado, fuid_historias, fuid_nominas
-from .fuid_actas_de_grado import NO_LEIDO, ubicacion
+from .fuid_actas_de_grado import CEREMONIA, NO_LEIDO, ubicacion
 from .fuid_inventory import FuidInventory
 
 logger = logging.getLogger(__name__)
@@ -515,14 +515,97 @@ def _asunto_al_reglamento(fila: Mapping[str, object], convertida: FuidRow) -> Fu
     return replace(convertida, asunto=asunto)
 
 
+#: Las columnas que no se saben del papel y van vacías, nunca «N/A»: código
+#: TRD, tomo, otro, soporte, frecuencia y la caja y la UPD que la ruta no dice. Y los
+#: consecutivos (el operador, 2026-12-10: «si no están se dejan vacíos»).
+_VACIAS_SI_NO_SE_SABEN = (
+    "codigo_trd",
+    "consecutivo_inicial",
+    "consecutivo_final",
+    "caja",
+    "carpeta",
+    "tomo",
+    "otro",
+    "soporte",
+    "frecuencia",
+)
+
+
+#: Un consecutivo lleva cifras -- «002-1951», «01/05», «81» -- o es romano, «XII».
+_ES_UN_CONSECUTIVO = re.compile(r"\d|^\s*[IVXLCDM]+\s*$")
+#: Y no lleva palabras: «ACTA FOLIO 5 - EXAMEN DE REVISION» no es un número de
+#: acta (UPD3859689, 2026-12-10). Salvo «BIS», la «A» de un rango y la letra
+#: pegada al número, «052A».
+_PALABRA_QUE_NO_ES_DE_UN_NUMERO = re.compile(r"(?<![A-Z])(?!BIS\b)[A-Z]{2,}", re.IGNORECASE)
+
+
+def _es_consecutivo(valor: str) -> bool:
+    """Si el valor puede ir en «CONSECUTIVO»: un número, un rango, una cédula o un romano."""
+    if re.fullmatch(r"\s*[IVXLCDM]+\s*", valor):
+        return True
+    return bool(_ES_UN_CONSECUTIVO.search(valor)) and not _PALABRA_QUE_NO_ES_DE_UN_NUMERO.search(valor)
+
+
+def al_estandar(fila: FuidRow) -> FuidRow:
+    """La fila con el estándar único del FUID de la Universidad, sea cual sea la habilidad que la hizo.
+
+    El operador, 2026-12-10, al auditar «prueba»: las resoluciones llevaban
+    «N/A» en el código, la caja y otro, y las actas esas celdas vacías; y un
+    examen de varios alumnos llevaba «EXAMEN SUPLETORIO» en «CONSECUTIVO
+    Inicial». Aquí, la última puerta antes del Excel: lo que no se sabe, vacío;
+    y un consecutivo sin ninguna cifra no es un consecutivo.
+    """
+    cambios = {
+        campo: VACIO
+        for campo in _VACIAS_SI_NO_SE_SABEN
+        if str(getattr(fila, campo) or "").strip() in ("", NO_LEIDO)
+        or (campo.startswith("consecutivo") and not _es_consecutivo(str(getattr(fila, campo) or "")))
+    }
+    cambios = {campo: valor for campo, valor in cambios.items() if getattr(fila, campo) != valor}
+    return replace(fila, **cambios) if cambios else fila
+
+
+def _es_portada(fila: Mapping[str, object], convertida: FuidRow) -> bool:
+    """La portada del libro: la hoja de la ceremonia de la página 1 o la que se llama «PORTADA»."""
+    return convertida.asunto.upper().startswith("PORTADA") or (
+        fila.get("tipo") == CEREMONIA and _entero(fila.get("pagina_inicial")) == 1
+    )
+
+
+def _clave_de_fecha(fecha: str) -> tuple[str, str, str] | None:
+    partes = fecha.split("/")
+    return (partes[2], partes[1], partes[0]) if len(partes) == 3 and all(p.isdigit() for p in partes) else None
+
+
+def _con_las_fechas_del_libro(filas: list[tuple[Mapping[str, object], FuidRow]]) -> list[FuidRow]:
+    """La portada sin fecha, con las fechas extremas de su carpeta: cubre el libro entero (2026-12-10)."""
+    por_carpeta: dict[str, list[tuple[str, str, str]]] = {}
+    for _fila, convertida in filas:
+        for fecha in (convertida.fecha_inicial, convertida.fecha_final):
+            if clave := _clave_de_fecha(str(fecha or "")):
+                por_carpeta.setdefault(convertida.carpeta, []).append(clave)
+    resultado = []
+    for fila, convertida in filas:
+        fechas = por_carpeta.get(convertida.carpeta)
+        if fechas and _clave_de_fecha(str(convertida.fecha_inicial or "")) is None and _es_portada(fila, convertida):
+            primera, ultima = min(fechas), max(fechas)
+            convertida = replace(
+                convertida,
+                fecha_inicial="/".join(reversed(primera)),
+                fecha_final="/".join(reversed(ultima)),
+            )
+        resultado.append(convertida)
+    return resultado
+
+
 def filas_del_fuid(filas: Sequence[Mapping[str, object]]) -> list[FuidRow]:
-    """Las filas del FUID, en el orden en que llegan y numeradas desde 1."""
-    resultado: list[FuidRow] = []
+    """Las filas del FUID, en el orden en que llegan, numeradas desde 1 y al estándar único (``al_estandar``)."""
+    hechas: list[tuple[Mapping[str, object], FuidRow]] = []
     for fila in filas:
         convertida = fila_del_fuid(fila)
         if convertida is not None:
-            resultado.append(replace(convertida, orden=len(resultado) + 1))
-    return resultado
+            hechas.append((fila, al_estandar(convertida)))
+    return [replace(convertida, orden=orden) for orden, convertida in enumerate(_con_las_fechas_del_libro(hechas), start=1)]
 
 
 def plantilla_del_fuid() -> Path:

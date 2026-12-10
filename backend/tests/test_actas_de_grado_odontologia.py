@@ -167,7 +167,7 @@ class TestLaHojaQueNoEsUnActa:
     def test_la_ceremonia_con_sus_actas(self):
         assert encabezado_de_la_ceremonia([self.CEREMONIA]) == "CEREMONIA DE GRADO - ACTAS 05418726 A 05418731"
 
-    def test_la_resolucion_va_al_fuid_y_la_ceremonia_no(self):
+    def test_la_resolucion_va_al_fuid_y_la_ceremonia_tambien(self):
         base = {"tipo": "CEREMONIA DE GRADO", "carpeta": "00C003290/UPD3859820", "fecha": "05-02-2024",
                 "pagina_inicial": 7, "pagina_final": 8, "archivo": "UPD3859820.pdf"}
         fila = fila_de_la_ceremonia({**base, "acta": "RESOLUCION 01633 - POR MEDIO DE LA CUAL SE AUTORIZAN GRADOS SECRETARIALES"})
@@ -175,7 +175,10 @@ class TestLaHojaQueNoEsUnActa:
         assert fila.asunto.startswith("RESOLUCION 01633")
         # El número completo, con su año, como en las resoluciones de la caja 3303.
         assert fila.consecutivo_inicial == fila.consecutivo_final == "01633-2024"
-        assert fila_de_la_ceremonia({**base, "acta": "CEREMONIA DE GRADO - ACTAS 05418726 A 05418731"}) is None
+        # Una fila por PDF (2026-12-10): la hoja de la ceremonia, la suya, sin consecutivos.
+        hoja = fila_de_la_ceremonia({**base, "acta": "CEREMONIA DE GRADO - ACTAS 05418726 A 05418731"})
+        assert hoja.asunto.startswith("CEREMONIA DE GRADO - ACTAS 05418726 A 05418731")
+        assert (hoja.consecutivo_inicial, hoja.consecutivo_final) == ("", "")
 
     def test_el_asunto_de_la_resolucion_es_el_nombre_de_su_pdf(self):
         """El «:» que Windows no deja en el PDF y su fecha: el asunto no lo encontraba (2026-11-13)."""
