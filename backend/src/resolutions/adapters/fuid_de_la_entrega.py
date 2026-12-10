@@ -388,9 +388,31 @@ def archivo_de(fila: Mapping[str, object]) -> str:
     return f"{archivo}, págs. {desde} a {hasta}"
 
 
+#: Lo que dice el acta que se inventarió sin partir su PDF (``YA_ERA_UN_ACTA`` de
+#: ``application/acta_consejo``).
+_SIN_DIVIDIR = "Ya era un acta: inventariada sin dividir"
+
+
+def _libro_sin_leer(fila: Mapping[str, object]) -> bool:
+    """Si es un PDF que se entregó entero sin que se leyera de él ni el número ni la fecha.
+
+    «UPD3859693 ACTAS CONSEJO DIRECTIVO 1925-1945», 296 hojas manuscritas con
+    «Solo OCR»: salía «ACTA DE CONSEJO DE FACULTAD - PAGINAS 1-296», un asunto
+    que no es el de su PDF, y sin los años que su nombre sí dice (2026-12-10).
+    Es un PDF entero, y su fila la del PDF entero.
+    """
+    if str(fila.get("resultado") or "").strip() != _SIN_DIVIDIR:
+        return False
+    return all(str(fila.get(campo) or "").strip() in ("", NO_LEIDO) for campo in ("acta", "numero", "fecha"))
+
+
 def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
     """La fila del FUID de cualquier tipo, con su archivo en NOTAS; ``None`` si no lleva fila."""
-    conversor = CONVERSORES.get(str(fila.get("tipo") or TIPO_DOCUMENTAL), fila_generica)
+    conversor = (
+        fila_del_pdf_entero
+        if _libro_sin_leer(fila)
+        else CONVERSORES.get(str(fila.get("tipo") or TIPO_DOCUMENTAL), fila_generica)
+    )
     convertida = conversor(fila)
     if convertida is None:
         return None

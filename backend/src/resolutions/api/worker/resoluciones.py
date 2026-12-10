@@ -35,6 +35,52 @@ def _split_job(payload: dict, task) -> dict:
         fuente.close()
 
 
+#: Lo que dice la fila de la cuarentena de un libro del que no se reconoció nada.
+NOTA_DE_LA_CUARENTENA = (
+    "Ninguna hoja se reconoció como resolución: el libro se entrega entero en su PDF de cuarentena; "
+    "revíselo en el papel"
+)
+#: Lo que sigue al asunto cuando sólo parte del libro quedó en cuarentena.
+HOJAS_SIN_RESOLUCION = "HOJAS SIN RESOLUCION"
+
+
+def fila_de_la_cuarentena(paginas, *, nombre_del_archivo: str, todo_el_libro: bool, ubicacion, orden: int):
+    """La fila del PDF de cuarentena, o ``None`` si no hay hojas en cuarentena.
+
+    Antes ese PDF se entregaba sin fila: UPD3859691 con «Solo OCR», 192 hojas
+    en «…_quarantine.pdf» y el FUID sin nada de él (2026-12-10). Si es el libro
+    entero, su fila es la del PDF entero -- el asunto y los años de su nombre
+    --; si es sólo una parte, el asunto lo dice y las fechas no se deducen.
+    """
+    from dataclasses import replace
+
+    from ...adapters.fuid_actas_de_grado import NO_LEIDO
+    from ...adapters.fuid_de_la_entrega import fila_del_pdf_entero
+
+    if not paginas:
+        return None
+    fila = fila_del_pdf_entero(
+        {
+            "archivo": nombre_del_archivo,
+            "folios": len(paginas),
+            "observaciones": NOTA_DE_LA_CUARENTENA
+            if todo_el_libro
+            else f"Páginas {', '.join(str(p) for p in paginas)} sin resolución reconocida: revíselas en el papel",
+            "pagina_inicial": paginas[0],
+        }
+    )
+    if not todo_el_libro:
+        fila = replace(fila, asunto=f"{fila.asunto} - {HOJAS_SIN_RESOLUCION}", fecha_inicial=NO_LEIDO, fecha_final=NO_LEIDO)
+    return replace(
+        fila,
+        orden=orden,
+        codigo_trd=ubicacion.codigo_trd,
+        caja=ubicacion.caja_de(nombre_del_archivo),
+        carpeta=ubicacion.carpeta_de(nombre_del_archivo) or fila.carpeta,
+        otro=ubicacion.otro,
+    )
+
+
 def _partir_y_fichar(payload: dict, task, taller: Taller, fuente) -> dict:
     """La división y el FUID de ``_split_job``, con la fuente de los asuntos abierta."""
     from ...adapters.file_inventory import FileInventoryStore
@@ -161,6 +207,17 @@ def _partir_y_fichar(payload: dict, task, taller: Taller, fuente) -> dict:
                 if resultado.inventory is not None
                 else None,
             )
+
+        # Las hojas en cuarentena salen en su PDF, y ese PDF lleva su fila como
+        # todos (una fila por PDF, 2026-12-10).
+        if cuarentena := fila_de_la_cuarentena(
+            list(resultado.grouping.quarantine),
+            nombre_del_archivo=taller.name,
+            todo_el_libro=not resultado.grouping.groups,
+            ubicacion=taller.ubicacion(),
+            orden=len(filas) + 1,
+        ):
+            filas = [*filas, cuarentena]
 
         if task.writes_inventory:
             _escribir_fuid(

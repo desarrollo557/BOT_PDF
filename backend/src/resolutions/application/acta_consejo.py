@@ -4329,6 +4329,14 @@ class InventariarActa:
                 [texto for texto, _peso in lectura.textos] + [self._textos_de_la_ia.get(lectura.tramo.desde, "")]
             )
             de_quien = "acta de un solo alumno" if _es_de_un_solo_alumno(lectura) else "acta de grado"
+            if de_la_frase and not con_alguna_palabra_conocida(de_la_frase):
+                # Lo que sigue a «del alumno» en una hoja a mano leída sin la IA:
+                # el formulario mal leído, no un nombre (2026-12-10).
+                lectura.razonado.append(
+                    f"{de_quien}: tras «del alumno» se leyó «{de_la_frase}», que no trae ningún nombre ni "
+                    "apellido conocido: no nombra el PDF; revíselo en el papel"
+                )
+                de_la_frase = None
             if de_la_frase:
                 lectura.acta = replace(acta, nombre=de_la_frase)
                 lectura.nombre_obligatorio = de_la_frase
@@ -5375,6 +5383,40 @@ def nombres_conocidos() -> set[str]:
     """Nombres y apellidos hispanos frecuentes: sólo para desempatar lecturas."""
     de_pila, apellidos = _nombres_del_archivo()
     return set(de_pila | apellidos)
+
+
+#: Desde cuántas letras una palabra se compara por parecido con la lista: las
+#: cortas se parecen a cualquiera («LEA» a LEAL), así que esas, exactas.
+LETRAS_PARA_EL_PARECIDO = 5
+#: Cuánto se tiene que parecer a un nombre de la lista: «ANTONO» es ANTONIO.
+PARECIDO_A_UN_NOMBRE_CONOCIDO = 0.85
+
+
+def con_alguna_palabra_conocida(nombre: str | None) -> bool:
+    """Si lo leído trae por lo menos un nombre o un apellido de la lista, exacto o mal leído.
+
+    El nombre que no se confirmó sólo nombra el PDF si se parece a una persona
+    también por lo que dice, no sólo por su forma: sin la IA, el OCR de la
+    letra a mano dio «PRE CAZACSAEFF», «AEE LEL» o «PRESIDGPTE DE IESIA» y los
+    35 pasaban por nombres (UPD3859688 con «Solo OCR», 2026-12-10). Ninguno trae
+    una sola palabra de la lista; un nombre de verdad casi siempre trae una.
+    """
+    conocidas = nombres_conocidos()
+    if not conocidas:
+        # Sin la lista no se puede decir que no: no se le quita el nombre a nadie.
+        return True
+    plano = unicodedata.normalize("NFD", (nombre or "").upper().replace("Ñ", "N")).encode("ascii", "ignore").decode()
+    for palabra in re.findall(r"[A-Z]{3,}", plano):
+        if palabra in conocidas:
+            return True
+        if len(palabra) < LETRAS_PARA_EL_PARECIDO:
+            continue
+        for parecida in difflib.get_close_matches(palabra, conocidas, n=3, cutoff=PARECIDO_A_UN_NOMBRE_CONOCIDO):
+            # La máquina cambia letras («SUILLERMO», GUILLERMO; «ANTONO»,
+            # ANTONIO), no le pega una delante: «TOMAR» no es OMAR.
+            if parecida[0] == palabra[0] or len(parecida) == len(palabra):
+                return True
+    return False
 
 
 def _palabras_del_libro(
@@ -6920,7 +6962,13 @@ def _fila_de_grado(
             lecturas=lectura.lecturas_del_manuscrito,
             mirado=lectura.nombre_mirado,
         )
-        if not seguro and es_nombre_de_persona(nombre):
+        if (
+            not seguro
+            and es_nombre_de_persona(nombre)
+            # El que las lecturas de la hoja no dan igual, además, trae un nombre
+            # conocido: si no, es el formulario mal leído (2026-12-10).
+            and (not lectura.nombre_dudoso or con_alguna_palabra_conocida(nombre))
+        ):
             # El acta lleva el nombre de su alumno en el PDF, siempre (el
             # operador, 2026-12-01: «cuando esté dedicado a un solo estudiante,
             # asegúrate de que el nombre del PDF lleve el nombre del
