@@ -4207,6 +4207,11 @@ def es_cabeza_de_examen(texto: str) -> bool:
     return False
 
 
+def _es_un_anio_del_libro(numero: str) -> bool:
+    """Si la cifra es un año de los libros (1800-1999): «1959» no es el acta 1959."""
+    return bool(re.fullmatch(r"1[89]\d\d", numero))
+
+
 def numero_del_examen(texto: str) -> str | None:
     """El número del acta de examen, de lo que va antes de «En … Cartagena»; ``None`` si no lo trae.
 
@@ -4229,7 +4234,10 @@ def numero_del_examen(texto: str) -> str | None:
         if palabra is None or not _es_renglon_del_numero(plano):
             continue
         detras = re.sub(r"(\d)\s*-\s*(\d)", r"\1\2", plano[palabra.start() :])
-        grupos = re.findall(r"\d+", detras.split("/")[-1] if "/" in detras else detras)
+        # El año no es el número del acta, aunque vaya con punto de miles: «# - Año de 1.959.-»,
+        # con el «#» del título que pone el OCR, daba el acta 959 (UPD3859688, 2026-12-10).
+        detras = re.sub(r"(?<!\d)(1)\.([89]\d\d)(?!\d)", r"\1\2", detras)
+        grupos = [grupo for grupo in re.findall(r"\d+", detras.split("/")[-1] if "/" in detras else detras) if not _es_un_anio_del_libro(grupo)]
         if grupos and grupos[-1].strip("0") and len(grupos[-1]) <= 4:
             return grupos[-1]
     return None

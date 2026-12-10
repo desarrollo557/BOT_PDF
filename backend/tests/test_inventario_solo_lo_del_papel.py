@@ -14,6 +14,7 @@ from resolutions.adapters.fuid_actas_de_grado import (
     escribir_fuid_de_actas_de_grado,
     fila_del_fuid,
 )
+from resolutions.domain.acta_grado import numero_del_examen
 
 
 def _fila(**cambios):
@@ -81,3 +82,12 @@ class TestLaPosesion:
             _fila(nombre="TOMAS LARA PINO", titulo="POSESION DEL CARGO DE PROFESOR", fecha="10-02-1921")
         )
         assert (hecha.consecutivo_inicial, hecha.consecutivo_final) == ("", "")
+
+
+class TestElAnioNoEsElNumero:
+    def test_el_anio_con_punto_del_titulo_del_ocr_no_es_el_acta(self):
+        texto = "# - Año de 1.959.-\n\n# República de Colombia - Universidad de Cartagena\n\nEn la ciudad de Cartagena, a los nueve días"
+        assert numero_del_examen(texto) is None
+
+    def test_el_numero_impreso_junto_al_anio_se_conserva(self):
+        assert numero_del_examen("Acta No. 12 - Año de 1.959\nEn la ciudad de Cartagena") == "12"

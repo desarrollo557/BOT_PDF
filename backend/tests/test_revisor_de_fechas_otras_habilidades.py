@@ -120,7 +120,7 @@ class TestLoQueComparten:
         assert con_lo_que_leyeron("") == ""
 
     def test_la_celda_del_fuid_lleva_su_formato(self):
-        assert escrita_en_el_fuid(date(2025, 1, 16), DIA) == "16-01-2025"
+        assert escrita_en_el_fuid(date(2025, 1, 16), DIA) == "16/01/2025"
         assert escrita_en_el_fuid(date(1950, 1, 1), ANIO) == "1950"
 
     def test_un_fallo_del_revisor_no_tumba_el_trabajo(self, monkeypatch):
@@ -236,7 +236,7 @@ class TestResoluciones:
     def test_con_dos_pruebas_se_corrige_con_el_formato_de_la_fila(self):
         # La de la serie, que no está en su papel, y su fórmula dice otra.
         fila, informe = self._revisar(_fila("03-05-2019"))
-        assert (fila.fecha_inicial, fila.fecha_final) == ("16-01-2025", "16-01-2025")
+        assert (fila.fecha_inicial, fila.fecha_final) == ("16/01/2025", "16/01/2025")
         assert "corregida" in fila.notas
         assert any("Fecha corregida en 01_RESOLUCION-030-2025.pdf" in n for n in informe["notices"])
 
