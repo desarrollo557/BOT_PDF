@@ -777,6 +777,33 @@ class Taller:
             proveedor="mistral-verificador-del-papel",
         )
 
+    def paleografo_de_cifras(self):
+        """La IA que lee la cédula difícil en la tira de sus trazos separados, si se pidió la IA (2026-12-11).
+
+        El mediano, como paleógrafo de cifras y sin la diligencia delante: con
+        las instrucciones del lector de la diligencia leía peor la misma tira.
+        Medido en 15 cédulas difíciles de UPD3859677: acierta 6 en la tira.
+        """
+        if not self._con_ia():
+            return None
+        llave = self.settings.get("mistral_api_key")
+        if not llave:
+            return None
+
+        from ...adapters.mistral_resumen import MistralResumenConfig, MistralResumidor
+        from ...domain.diligencia_en_el_papel import INSTRUCCIONES_DEL_PALEOGRAFO
+
+        return MistralResumidor(
+            api_key=llave,
+            config=MistralResumenConfig(model="mistral-medium-latest", max_tokens=300, temperatura=0.0),
+            consumo=self.consumo,
+            turnos=self.turnos_de_ia,
+            instrucciones=INSTRUCCIONES_DEL_PALEOGRAFO,
+            encabezado="Pedido",
+            antes_de_pedir=self.control.check,
+            proveedor="mistral-paleografo-de-cifras",
+        )
+
     def lector_de_actas_colectivas(self):
         """Quien saca con la IA, del texto de un acta colectiva, su número, su fecha y la lista de sus graduados.
 

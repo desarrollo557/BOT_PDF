@@ -171,7 +171,9 @@ def fechas_de_la_resolucion(textos: Sequence[str]) -> list[date]:
 
 
 #: Las clases de lector que son la IA: la hoja, el cuerpo de cerca y el renglón de la etiqueta.
-_LA_IA = frozenset({"la IA", "la IA de cerca", "la IA en su renglón", "la IA cifra a cifra"})
+_LA_IA = frozenset({"la IA", "la IA de cerca", "la IA en su renglón", "la IA en la tira"})
+#: Las clases de lector que son OCR: el de la hoja y el que mira sólo el recorte de la cifra.
+_EL_OCR = frozenset({"el OCR", "el OCR de cerca"})
 
 #: Lo que la IA dice cuando hay tinta pero no se entiende.
 ILEGIBLE = "?"
@@ -737,7 +739,8 @@ def decidir_la_cifra(
     sin_ceros: bool = False,
     largo_del_libro: int | None = None,
     de_las_opciones: Sequence[str] = (),
-    cifra_a_cifra: str | None = None,
+    en_la_tira: str | None = None,
+    ocr_de_cerca: str | None = None,
 ) -> Decision:
     """Un número -- el de la diligencia, la cédula -- sólo con evidencia que sea verdad (el operador, 2026-12-11).
 
@@ -767,9 +770,15 @@ def decidir_la_cifra(
     ``de_las_opciones``: lo que eligió el juez de opciones cerradas
     (``opciones_de_la_cifra``); va antes del voto a la fuerza.
 
-    ``cifra_a_cifra``: la lectura de la IA trazo por trazo, cada uno ampliado
-    y sin el resto del número delante (``lectura_cifra_a_cifra``): una clase
-    de lector más, «la IA cifra a cifra».
+    ``en_la_tira``: lo que lee la IA en la tira de los trazos de la cifra,
+    cada uno enderezado, ampliado y separado de los demás por blanco
+    (``PEDIDO_DE_LA_TIRA``): una clase de lector más, «la IA en la tira».
+
+    ``ocr_de_cerca``: lo que lee el OCR de Mistral en el recorte exacto de la
+    cifra (``cedula_del_texto_de_cerca``): «el OCR de cerca», que cuenta como
+    OCR en la mayoría y en la regla de las tres clases. Medido el 2026-12-11
+    sobre 15 cédulas difíciles con su verdad: el OCR de cerca acierta 7, la
+    tira 6, y entre los dos traen la buena en 9; el trazo suelto, 1.
     """
 
     def cifras(valor: str | None) -> str:
@@ -787,8 +796,9 @@ def decidir_la_cifra(
         ("la IA de cerca", cifras(otra)),
         # La IA mirando sólo el renglón de la etiqueta (2026-12-11).
         ("la IA en su renglón", cifras(en_su_renglon)),
-        # Y cada trazo de la cifra por separado, ampliado (2026-12-11).
-        ("la IA cifra a cifra", cifras(cifra_a_cifra)),
+        # La tira de los trazos separados y el OCR sobre el recorte exacto (2026-12-11).
+        ("la IA en la tira", cifras(en_la_tira)),
+        ("el OCR de cerca", cifras(ocr_de_cerca)),
     ):
         if valor:
             clases.setdefault(valor, set()).add(clase)
@@ -824,12 +834,12 @@ def decidir_la_cifra(
         limpias = clases[valor] - en_contra
         if (
             disputa
-            and "el OCR" in limpias
+            and limpias & _EL_OCR
             and limpias & _LA_IA
             and all(len(clases[otro]) < len(clases[valor]) for otro in disputa)
             and not any(le_falta_una_cifra(valor, otro) for otro in disputa)
         ):
-            original = next((v for v in (extraido, visto, otra, en_su_renglon) if v and cifras(v) == valor), valor)
+            original = next((v for v in (extraido, visto, otra, en_su_renglon, ocr_de_cerca) if v and cifras(v) == valor), valor)
             quienes = " y ".join(sorted(clases[valor]))
             contra = "; ".join(f"{' y '.join(sorted(clases[otro]))} «{otro}»" for otro in sorted(disputa))
             return Decision(
@@ -841,9 +851,9 @@ def decidir_la_cifra(
             )
         # Tres clases o más que coinciden, con el OCR entre ellas: las tres
         # miradas de la IA solas no le ganan al OCR.
-        if not disputa or (len(clases[valor]) >= 3 and "el OCR" in clases[valor]):
+        if not disputa or (len(clases[valor]) >= 3 and clases[valor] & _EL_OCR):
             original = next(
-                (v for v in (extraido, visto, otra, en_su_renglon) if v and cifras(v) == valor), valor
+                (v for v in (extraido, visto, otra, en_su_renglon, ocr_de_cerca) if v and cifras(v) == valor), valor
             )
             quienes = " y ".join(sorted(clases[valor]))
             nota = None if leido == valor else f"{campo}: se leyó «{extraido or 'nada'}» y el papel dice «{valor}» ({quienes})"
@@ -1171,39 +1181,50 @@ def _por_las_opciones(
     )
 
 
-#: La llave con que viaja, junto a lo que dijo el juez, la lectura cifra a cifra de la cédula.
-CIFRA_A_CIFRA_DE_LA_CEDULA = "la cédula cifra a cifra"
+#: Las llaves con que viajan, junto a lo que dijo el juez, las dos lecturas
+#: independientes de la cédula: la de la IA en la tira y la del OCR de cerca.
+EN_LA_TIRA_DE_LA_CEDULA = "la cédula en la tira"
+DEL_OCR_DE_CERCA_DE_LA_CEDULA = "la cédula del OCR de cerca"
 
-#: Lo que se le pide a la IA por cada trazo de la cifra, sin decirle lo que leyeron
-#: los demás: una lectura independiente.
-PEDIDO_DEL_TRAZO = (
-    "Esta imagen ampliada es un trozo de un número escrito a mano en un formulario antiguo: el número de una "
-    "cédula, recortado trazo por trazo. Puede tener una cifra, varias cifras seguidas o ninguna (una raya, un "
-    "punto, una letra). Recorre la tinta de izquierda a derecha y pon en la lista \"cifras\" cada cifra que "
-    "ves, una por elemento y en su orden; en \"cuantas\", cuántas cifras hay. Fíjate en las que se parecen "
-    "(1 y 7, 4 y 9, 3 y 8, 5 y 6). Si no hay ninguna cifra, deja \"cifras\" vacía y \"cuantas\" en 0. No "
-    "inventes cifras."
+#: Quién es la IA que lee la tira: un paleógrafo, sin el resto de la diligencia
+#: delante. Con las instrucciones del lector de la diligencia leía peor (2026-12-11).
+INSTRUCCIONES_DEL_PALEOGRAFO = (
+    "Eres un paleógrafo experto en cifras manuscritas de formularios colombianos de 1947. "
+    "Contestas sólo con el JSON pedido."
 )
 
+#: Lo que se le pide a la IA con la tira de los trazos de la cifra, sin decirle lo
+#: que leyeron los demás: una lectura independiente.
+PEDIDO_DE_LA_TIRA = (
+    "Esta imagen es un número de cédula escrito a mano, con sus trazos separados por espacios blancos para que se "
+    "distingan (un trazo puede tener una o dos cifras; una raya, un punto o una letra impresa no son cifras). Lee el "
+    "número de izquierda a derecha: pon cada cifra en la lista \"cifras\", una por elemento, y en \"cuantas\" "
+    "cuántas son. No inventes cifras."
+)
 
-def lectura_cifra_a_cifra(respuestas: Sequence[str]) -> str:
-    """Las cifras de cada trazo, juntas en su orden; vacío si algún trazo no contestó en su esquema o su cuenta no casa."""
-    partes: list[str] = []
-    for respuesta in respuestas:
-        try:
-            datos = json.loads(respuesta)
-        except (TypeError, ValueError):
-            return ""
-        if not isinstance(datos, dict) or not isinstance(datos.get("cifras"), list):
-            return ""
-        cifras = "".join(_cifras(str(c)) for c in datos["cifras"])
-        cuantas = datos.get("cuantas")
-        if isinstance(cuantas, str) and cuantas.strip().isdigit():
-            cuantas = int(cuantas)
-        if isinstance(cuantas, int) and not isinstance(cuantas, bool) and cuantas != len(cifras):
-            return ""
-        partes.append(cifras)
-    return "".join(partes)
+_FECHA_EN_EL_TEXTO = re.compile(r"\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b")
+_GRUPO_DE_CIFRAS = re.compile(r"\d{1,3}(?:[ .,]\d{3})+(?!\d)|\d+")
+
+
+def cedula_del_texto_de_cerca(texto: str | None) -> str:
+    """La cédula en lo que el OCR leyó del recorte exacto de la cifra; vacío si no hay una sola.
+
+    El recorte trae, además del número, restos de la fecha de arriba («21.4.2016»
+    en una cédula de 1947 es la fecha mal leída) y cifras sueltas de la raya o de
+    la ciudad. Se quitan las fechas, se toman los grupos de cifras -- un número
+    con sus puntos de miles es uno solo --, y queda el más largo de 5 a 11
+    cifras. Dos distintos igual de largos: ninguno.
+    """
+    if not texto:
+        return ""
+    sin_fechas = _FECHA_EN_EL_TEXTO.sub(" ", texto)
+    grupos = {_cifras(g) for g in _GRUPO_DE_CIFRAS.findall(sin_fechas)}
+    candidatos = [g for g in grupos if 5 <= len(g) <= 11]
+    if not candidatos:
+        return ""
+    largo = max(len(g) for g in candidatos)
+    mas_largos = [g for g in candidatos if len(g) == largo]
+    return mas_largos[0] if len(mas_largos) == 1 else ""
 
 
 def cifras_del_juez(respuesta: str) -> str:
@@ -1485,7 +1506,8 @@ def comprobar_la_diligencia(
         forzar=LARGO_DE_LA_CEDULA if forzar else None,
         largo_del_libro=largo_del_libro,
         de_las_opciones=del_juez.get(OPCIONES_DE_LA_CEDULA, ()),
-        cifra_a_cifra=next(iter(del_juez.get(CIFRA_A_CIFRA_DE_LA_CEDULA, ())), None),
+        en_la_tira=next(iter(del_juez.get(EN_LA_TIRA_DE_LA_CEDULA, ())), None),
+        ocr_de_cerca=next(iter(del_juez.get(DEL_OCR_DE_CERCA_DE_LA_CEDULA, ())), None),
     )
     cedula = anotar("la cédula", de_la_cedula_decidida)
     fecha = leido.fecha

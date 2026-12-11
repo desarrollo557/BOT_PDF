@@ -257,6 +257,10 @@ def _acta_consejo_job(payload: dict, *, grado: bool = False) -> dict:
             juez_del_nombre=_juez_del_nombre(taller) if grado else None,
             # Cada parámetro de la diligencia de posesión, contra el papel (2026-12-10).
             lector_del_papel=taller.lector_del_papel() if grado else None,
+            # La cédula difícil, con dos lecturas más que no ven las demás
+            # (2026-12-11): la IA en la tira de sus trazos y el OCR de cerca.
+            paleografo_de_cifras=taller.paleografo_de_cifras() if grado else None,
+            ocr_de_cerca=taller.lector_de_pago() if grado else None,
             padron=_padron(taller) if grado else None,
             # La lectura probabilística (2026-12-02): el porcentaje de cada dato
             # del acta manuscrita, en sombra mientras la medida no la respalde.
