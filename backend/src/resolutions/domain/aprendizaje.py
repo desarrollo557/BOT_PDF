@@ -62,11 +62,19 @@ OPERADOR_CONFIRMO = CONFIRMADO_POR_EL_OPERADOR
 #: prueba del papel -- (``verdades_de_lo_confirmado``, 2026-12-04). Pesa menos
 #: y sólo enseña: el examen de los modelos es lo del operador.
 CONSENSO = "consenso de dos fuentes"
-FUENTES = (OPERADOR_CORRIGIO, OPERADOR_CONFIRMO, CONSENSO)
+#: Lo que una regla del bot corrigió en la ejecución, con la regla que lo
+#: corrigió (el operador, 2026-12-11: «que aprenda la corrección que hizo y de
+#: qué manera la hizo»): «FERNANDER» → FERNANDEZ por la «z» final leída «r».
+#: Pesa menos que el consenso y, como él, sólo enseña mientras el operador no
+#: le encuentre errores (``auditar_el_consenso``).
+REGLA_DEL_BOT = "corregido por una regla del bot"
+FUENTES = (OPERADOR_CORRIGIO, OPERADOR_CONFIRMO, CONSENSO, REGLA_DEL_BOT)
 DEL_OPERADOR = frozenset({OPERADOR_CORRIGIO, OPERADOR_CONFIRMO})
+#: Lo que el bot dio por bueno sin que una persona lo mirara: sólo enseña.
+DEL_BOT = frozenset({CONSENSO, REGLA_DEL_BOT})
 #: Cuánto se le cree a cada fuente. Corregir pesa algo más que confirmar: quien
 #: corrige escribió la letra mirando el papel; quien confirma pudo dejarla pasar.
-PESO = {OPERADOR_CORRIGIO: 1.0, OPERADOR_CONFIRMO: 0.9, CONSENSO: 0.4}
+PESO = {OPERADOR_CORRIGIO: 1.0, OPERADOR_CONFIRMO: 0.9, CONSENSO: 0.4, REGLA_DEL_BOT: 0.3}
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +101,8 @@ class Verdad:
     huella_del_recorte: str | None = None
     #: Cuándo, en ISO.
     fecha: str = ""
+    #: Cómo se corrigió, si lo corrigió una regla del bot (``REGLA_DEL_BOT``).
+    regla: str | None = None
 
     @property
     def peso(self) -> float:
@@ -134,6 +144,7 @@ class Verdad:
             fila=str(datos["fila"]) if datos.get("fila") not in (None, "") else None,
             huella_del_recorte=str(datos["huella_del_recorte"]) if datos.get("huella_del_recorte") else None,
             fecha=str(datos.get("fecha") or ""),
+            regla=str(datos["regla"]) if datos.get("regla") else None,
         )
 
 
@@ -433,6 +444,41 @@ def con_el_dato_cambiado(texto: str | None, campo: str, viejo: str | None, nuevo
 #: Los estados de la revisión del nombre que lo dejan decidido; «duda» y «sin
 #: dato» no enseñan nada.
 _NOMBRE_DECIDIDO = frozenset({"confirmado", "corregido"})
+def _verdad_de_la_regla(
+    revision: Mapping,
+    nombre: str | None,
+    numero: int,
+    pagina: object,
+    libro: str | None,
+    habilidad: str | None,
+    fecha: str,
+) -> Verdad | None:
+    """El nombre que corrigió una regla del bot, con lo leído y la regla: lo aprendido en la ejecución (2026-12-11).
+
+    El operador: «que aprenda la corrección que hizo y de qué manera la hizo».
+    La fila lo trae en ``revision_del_nombre.regla``. Sin regla, sin lo leído o
+    sin cambio, no hay nada que aprender.
+    """
+    regla = str(revision.get("regla") or "").strip()
+    leido = validar(NOMBRE, revision.get("leido"))
+    if not regla or not nombre or not leido or leido == nombre or not lee_el_mismo_nombre(leido, nombre):
+        return None
+    de_la_ficha = revision.get("pagina_de_la_ficha")
+    return Verdad(
+        campo=NOMBRE,
+        valor=nombre,
+        fuente=REGLA_DEL_BOT,
+        leido=leido,
+        lecturas={"leido": leido},
+        habilidad=habilidad,
+        libro=libro,
+        pagina=de_la_ficha if isinstance(de_la_ficha, int) else pagina if isinstance(pagina, int) else None,
+        fila=str(numero),
+        fecha=fecha,
+        regla=regla,
+    )
+
+
 #: El revisor de fechas sólo corrige con prueba del papel: dos pruebas, o la IA
 #: citándolo (``application/revisor_de_fechas.py``).
 _FECHA_CORREGIDA = "corregida"
@@ -453,7 +499,7 @@ def auditar_el_consenso(verdades: Iterable[Verdad], campos: Iterable[str]) -> tu
     for verdad in verdades:
         if verdad.campo not in de_los_campos or (verdad.pagina is None and verdad.fila is None):
             continue
-        if verdad.del_operador or verdad.fuente == CONSENSO:
+        if verdad.del_operador or verdad.fuente in DEL_BOT:
             ultimas.setdefault(verdad.donde, {})[verdad.del_operador] = verdad
     comparados = errores = 0
     for suyas in ultimas.values():
@@ -528,6 +574,9 @@ def verdades_de_lo_confirmado(
         if not isinstance(revision, Mapping) or revision.get("estado") not in _NOMBRE_DECIDIDO:
             continue
         nombre = validar(NOMBRE, fila.get("nombre"))
+        if (de_la_regla := _verdad_de_la_regla(revision, nombre, numero, pagina, libro, habilidad, fecha)) is not None:
+            verdades.append(de_la_regla)
+            continue
         de_la_ia = str(revision.get("de_la_ia") or "")
         if not nombre or es_una_negativa(de_la_ia) or not dice_lo_mismo(de_la_ia, nombre):
             continue

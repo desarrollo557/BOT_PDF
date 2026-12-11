@@ -252,6 +252,13 @@ from ..domain.razonamiento import (
     vecinas_de,
 )
 from ..domain.resolution_code import ResolutionCode
+from ..domain.revision_de_nombres import (
+    APELLIDO_REPARADO,
+    ESTADO_DE_LA_FILA,
+    con_los_apellidos_reparados,
+    motivo_de_los_apellidos,
+)
+from ..domain.revision_de_nombres import CORREGIDO as NOMBRE_CORREGIDO
 from ..domain.serie_del_legajo import anio_dentro_del_libro, rango_de_anios_del_nombre
 from .certeza import (
     CONTROL_POR_DOCUMENTO,
@@ -2139,6 +2146,9 @@ class InventariarActa:
             self._numeros_de_la_serie(lecturas)
             # Y la de las fechas: ninguna fuera de los años del libro (2026-12-11).
             self._fechas_dentro_del_libro(lecturas, document_name)
+            # Y la última del nombre: ningún apellido que no existe y que, con
+            # su «z» final, es uno conocido -- «FERNANDER» -- (2026-12-11).
+            self._apellidos_reparados(lecturas)
             self._report(
                 ProgressEvent(
                     stage=Stage.IDENTIFYING,
@@ -2392,7 +2402,11 @@ class InventariarActa:
                 self._pagina(leidas, total, numero, "text_layer" if texto.strip() else "none")
 
         por_llamada = IMAGENES_POR_LLAMADA if hasattr(self._ocr, "read_varias") else 1
-        with hilos(self._workers) as lectores:
+        # Los lectores en vuelo, los de quien espera turno (OCR o IA), no los del
+        # reparto con que el documento empezó: UPD3859677 empezó con otros
+        # cuatro libros, le tocaron 2 hilos y siguió con 2 los quince minutos
+        # que corrió solo (2026-12-11). El turno común ya pone el tope del equipo.
+        with hilos(hilos_que_esperan_turno(self._workers)) as lectores:
             vuelo: dict[Future, list[int]] = {}
 
             def recoger(futuro: Future) -> None:
@@ -2415,7 +2429,7 @@ class InventariarActa:
                     leidas += 1
                     self._pagina(leidas, total, pagina, "ocr_full_page", fallo=fallo)
 
-            for lote in _lotes(sin_capa, self._workers, por_llamada):
+            for lote in _lotes(sin_capa, hilos_que_esperan_turno(self._workers), por_llamada):
                 self._control.check()
                 imagenes: list[bytes] = []
                 suyas: list[int] = []
@@ -2431,7 +2445,7 @@ class InventariarActa:
                     vuelo[lectores.submit(_leer_lote, self._ocr, imagenes)] = suyas
                 # Uno más en cola que lectores: nadie espera trabajo, y no hay
                 # un libro entero rasterizado ocupando memoria.
-                while len(vuelo) > self._workers:
+                while len(vuelo) > hilos_que_esperan_turno(self._workers):
                     for futuro in alguno_listo(vuelo, self._control):
                         recoger(futuro)
             for futuro in completados(list(vuelo), self._control):
@@ -2668,7 +2682,7 @@ class InventariarActa:
             IMAGENES_POR_LLAMADA if hasattr(lector, "read_con_confianza_varias") else 1
         )
         hechas = 0
-        with hilos(self._workers) as lectores:
+        with hilos(hilos_que_esperan_turno(self._workers)) as lectores:
             vuelo: dict[Future, list[_Lectura]] = {}
 
             def recoger(futuro: Future) -> None:
@@ -2695,7 +2709,7 @@ class InventariarActa:
                             )
                         )
 
-            for lote in _lotes(pendientes, self._workers, por_llamada):
+            for lote in _lotes(pendientes, hilos_que_esperan_turno(self._workers), por_llamada):
                 self._control.check()
                 imagenes: list[bytes] = []
                 suyas: list[_Lectura] = []
@@ -2719,7 +2733,7 @@ class InventariarActa:
                         una="read_con_confianza",
                     )
                     vuelo[futuro] = suyas
-                while len(vuelo) > self._workers:
+                while len(vuelo) > hilos_que_esperan_turno(self._workers):
                     for listo in alguno_listo(vuelo, self._control):
                         recoger(listo)
             for listo in completados(list(vuelo), self._control):
@@ -2914,6 +2928,38 @@ class InventariarActa:
                 ),
             )
         )
+
+    def _apellidos_reparados(self, lecturas: list[_Lectura]) -> None:
+        """El nombre de cada acta con el apellido deformado en su «z» final reparado (``con_los_apellidos_reparados``).
+
+        La puerta última, también para lo que el revisor de nombres no vio: el
+        operador, 2026-12-11, «ese FERNANDER no cuadra, es FERNANDEZ». Va a
+        Revisión con su motivo.
+        """
+        from ..domain.padron import IndiceDelPadron
+
+        vocabulario = nombres_conocidos() | IndiceDelPadron(list(getattr(self._padron, "personas", []) or [])).palabras
+        for lectura in lecturas:
+            antes = lectura.acta.nombre
+            nombre, cambios = con_los_apellidos_reparados(antes, vocabulario)
+            if not cambios:
+                continue
+            motivo = motivo_de_los_apellidos(cambios)
+            # Lo leído y la regla, en la fila: el aprendizaje de cada trabajo lo
+            # toma solo (``aprendizaje.verdades_de_lo_confirmado``) y el
+            # entrenador lo practica al cerrar la carpeta (2026-12-11).
+            lectura.revision_del_nombre = {
+                **(lectura.revision_del_nombre or {"pagina_de_la_ficha": lectura.tramo.desde, "lecturas": [antes]}),
+                "estado": ESTADO_DE_LA_FILA[NOMBRE_CORREGIDO],
+                "leido": antes,
+                "regla": motivo,
+            }
+            lectura.acta = replace(
+                lectura.acta,
+                nombre=nombre,
+                dudas=(*lectura.acta.dudas, motivo) if motivo not in lectura.acta.dudas else lectura.acta.dudas,
+            )
+            lectura.razonado.append(motivo)
 
     @staticmethod
     def _numeros_de_la_serie(lecturas: list[_Lectura]) -> None:
@@ -3388,7 +3434,7 @@ class InventariarActa:
                 logger.debug("no se pudo recortar el nombre de la página %s", pagina, exc_info=True)
         if not trabajo:
             return
-        with hilos(self._workers) as lectores:
+        with hilos(hilos_que_esperan_turno(self._workers)) as lectores:
             vuelo = [
                 (lectura, lectores.submit(_leer_lote, lector, [imagen], varias="read_varias"))
                 for lector in self._lectores_de_tinta_clara
@@ -4192,15 +4238,16 @@ class InventariarActa:
                 )
             )
 
-        revisados = revisar_los_nombres(
-            personas, conocidas=conocidas, padron=padron, juez=self._juez_del_nombre, control=self._control,
-            avance=avance,
-        )
         # El nombre de pila se juzga con los nombres de siempre y los del padrón
         # de la Universidad, no con los del propio libro: ahí entra lo que el
         # bot leyó de cada acta, y «<LEIDO>» se daba por conocido a sí mismo
-        # (UPD3859683 hoja 228, 2026-12-04).
+        # (UPD3859683 hoja 228, 2026-12-04). Con ellos también se repara el
+        # apellido deformado en su «z» final, «FERNANDER» (2026-12-11).
         de_pila_conocidos = nombres_conocidos() | IndiceDelPadron(list(getattr(self._padron, "personas", []) or [])).palabras
+        revisados = revisar_los_nombres(
+            personas, conocidas=conocidas, padron=padron, juez=self._juez_del_nombre, control=self._control,
+            avance=avance, vocabulario=de_pila_conocidos,
+        )
         segunda = self._el_mismo_alumno_en_el_libro(
             personas, revisados, conocidas, avance, lecturas, de_pila_conocidos=de_pila_conocidos
         )
@@ -4220,7 +4267,7 @@ class InventariarActa:
                 # no es la IA mirando la hoja.
                 de_donde = (
                     revisado.motivo
-                    if de_quien in segunda and revisado.motivo
+                    if revisado.motivo and (de_quien in segunda or revisado.motivo.startswith(APELLIDO_REPARADO))
                     else f"la IA, mirando la hoja, leyó «{revisado.nombre}»"
                 )
                 lectura.razonado.append(f"el nombre: {de_donde}; se había leído «{acta.nombre}»")
@@ -5102,7 +5149,7 @@ class InventariarActa:
         if not hojas:
             return
         franjas: dict[int, list[str]] = {}
-        with hilos(self._workers) as lectores:
+        with hilos(hilos_que_esperan_turno(self._workers)) as lectores:
             vuelo: list[tuple[int, Future]] = []
             for hoja in hojas:
                 for arriba, abajo in FRANJAS_DE_LA_LISTA:

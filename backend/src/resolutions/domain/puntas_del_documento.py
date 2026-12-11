@@ -28,6 +28,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Callable, Collection, Sequence
+from difflib import SequenceMatcher
 
 #: Lo que cierra un documento, en el final de su hoja.
 _CIERRE = re.compile(
@@ -41,6 +42,11 @@ _CIERRE = re.compile(
 )
 #: Cuánto del final de la hoja se mira para el cierre: el último párrafo y las firmas.
 LARGO_DEL_FINAL = 420
+#: La fórmula de cierre deformada por la letra a mano: «publiquere»,
+#: «comu mi quese», «Emisplase» (UPD3859691 hoja 151, 2026-12-11). Basta una
+#: palabra así de parecida a la fórmula, o dos palabras pegadas que lo sean.
+_FORMULAS_DEL_CIERRE = ("CUMPLASE", "COMUNIQUESE", "PUBLIQUESE", "NOTIFIQUESE")
+PARECIDO_DE_LA_FORMULA = 0.8
 
 #: El acta que abre: su encabezado --«Acta Nº 24», «Octa 0º 29», «Acta f 22»--
 #: o su fórmula narrada, «En la ciudad de Cartagena, a los…», al principio de
@@ -77,7 +83,39 @@ def cierra_su_documento(texto: str) -> bool:
     cargos (Comité de Educación Médica, 1970-1972).
     """
     final = re.sub(r"\s+", " ", _plano(texto)).strip()[-LARGO_DEL_FINAL:]
-    return bool(_CIERRE.search(final)) or ("PRESIDENT" in final and "SECRETARI" in final)
+    if _CIERRE.search(final) or ("PRESIDENT" in final and "SECRETARI" in final):
+        return True
+    # Las firmas leídas a medias, «Cel Presidule — Cel Secretario», y la
+    # fórmula deformada (2026-12-11).
+    return ("PRESID" in final and "SECRETAR" in final) or _formula_deformada(final)
+
+
+def _formula_deformada(final: str) -> bool:
+    palabras = re.findall(r"[A-Z]+", final)
+    juntas = [*palabras, *(a + b for a, b in zip(palabras, palabras[1:], strict=False))]
+    juntas += [a + b + c for a, b, c in zip(palabras, palabras[1:], palabras[2:], strict=False)]
+    return any(
+        abs(len(palabra) - len(formula)) <= 2 and SequenceMatcher(None, palabra, formula).ratio() >= PARECIDO_DE_LA_FORMULA
+        for palabra in juntas
+        if len(palabra) >= 6
+        for formula in _FORMULAS_DEL_CIERRE
+    )
+
+
+def cierra_en_alguna(textos: Sequence[str]) -> bool:
+    """Si alguna lectura de la hoja la lee cerrando su documento (2026-12-11).
+
+    El operador: «debes analizar muy bien cada hoja». La hoja 151 de
+    UPD3859691 la leyeron tres lectores; el texto elegido decía «publiquere …
+    Cel Presidule» y otro decía, limpio, «Cúmplase, comuníquese y publíquese.
+    El Presidente El Secretario». Mirar sólo el elegido soldó dos resoluciones.
+    """
+    return any(cierra_su_documento(texto) for texto in textos if texto)
+
+
+def abre_en_alguna(textos: Sequence[str], abre: Callable[[str], bool]) -> bool:
+    """Si alguna lectura de la hoja la lee abriendo un documento."""
+    return any(abre(texto) for texto in textos if texto)
 
 
 #: Un renglón que dice algo: con al menos una palabra de tres letras. Las
@@ -134,6 +172,7 @@ def tramos_por_las_puntas(
     abre: Callable[[str], bool],
     *,
     no_abren: Collection[int] = (),
+    lecturas_de: Callable[[int], Sequence[str]] | None = None,
 ) -> list[list[int]]:
     """Las hojas de un documento, partidas donde empieza otro.
 
@@ -148,17 +187,24 @@ def tramos_por_las_puntas(
     no son del documento. ``no_abren``: las hojas que el bot ya sabe que no
     abren aunque lo parezcan, como la copia de otra resolución que va dentro
     de la que la trae.
+
+    ``lecturas_de`` da, además, lo que leyó cada lector de la hoja: la hoja se
+    mira con todas sus lecturas, no sólo con la elegida (2026-12-11).
     """
     if not paginas:
         return []
     del_documento = set(paginas)
+
+    def todas(pagina: int) -> list[str]:
+        return [texto_de(pagina), *(lecturas_de(pagina) if lecturas_de is not None else ())]
+
     tramos = [[paginas[0]]]
     for pagina in paginas[1:]:
-        if pagina not in no_abren and pagina > 1 and cierra_su_documento(texto_de(pagina - 1)) and (
-            abre(texto_de(pagina))
+        if pagina not in no_abren and pagina > 1 and cierra_en_alguna(todas(pagina - 1)) and (
+            abre_en_alguna(todas(pagina), abre)
             # La portada de la sección que viene va con lo que abre detrás de
             # ella, no con lo que acaba de cerrar (UPD3859703 págs. 14-15).
-            or (pagina + 1 in del_documento and es_portada(texto_de(pagina)) and abre(texto_de(pagina + 1)))
+            or (pagina + 1 in del_documento and es_portada(texto_de(pagina)) and abre_en_alguna(todas(pagina + 1), abre))
         ):
             tramos.append([pagina])
         else:

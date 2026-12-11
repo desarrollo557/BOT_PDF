@@ -584,3 +584,14 @@ PINEDO
 JULIETA
 RINALDO
 ESTELLA
+# Añadidos 2026-12-11: apellidos en «-Z» frecuentes, para reparar la «z» final a mano que el lector lee «r»
+BAEZ
+IBANEZ
+ESTEVEZ
+ENRIQUEZ
+HENRIQUEZ
+NARVAEZ
+YANEZ
+SAEZ
+VALDEZ
+VAZQUEZ

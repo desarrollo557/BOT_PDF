@@ -42,7 +42,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable, Hashable, Mapping, Sequence
+from collections.abc import Callable, Collection, Hashable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
 
@@ -51,6 +51,7 @@ from ..domain.historia_medicina import NombreVotado, nombre_por_consenso
 from ..domain.padron import CANDIDATOS_PARA_LA_IA, IndiceDelPadron, para_la_ia
 from ..domain.revision_de_nombres import (
     A_REVISION,
+    APELLIDO_REPARADO,
     CONFIRMADO,
     CORREGIDO,
     ESTADO_DE_LA_FILA,
@@ -126,6 +127,9 @@ class NombreRevisado:
             **({"de_la_ia": self.de_la_ia} if self.de_la_ia is not None else {}),
             **({"padron": list(self.candidatos)} if self.candidatos else {}),
             **({"por_el_modelo": self.por_el_modelo} if self.por_el_modelo else {}),
+            # La corrección de una regla, con cómo se hizo: la aprende sola la
+            # memoria de lecturas al terminar el trabajo (2026-12-11).
+            **({"regla": self.motivo} if self.motivo and self.motivo.startswith(APELLIDO_REPARADO) else {}),
         }
 
 
@@ -148,6 +152,7 @@ def revisar_los_nombres(
     documento: str = "",
     avance: Callable[[str, int, int], None] | None = None,
     por_los_apellidos: bool = False,
+    vocabulario: Collection[str] | None = None,
 ) -> dict[Hashable, NombreRevisado]:
     """El nombre de cada persona, votado, vuelto a mirar si hace falta y mirado por la IA.
 
@@ -165,7 +170,14 @@ def revisar_los_nombres(
     lecturas en texto (``resumir(texto)``). ``releer`` es la otra mirada de la
     habilidad: de las claves dudosas, sus lecturas nuevas. Nada de esto tumba
     el trabajo: lo que falla queda votado. Cancelar sí corta.
+
+    ``vocabulario``: los nombres y apellidos que existen, para reparar el
+    apellido deformado en su «z» final -- «FERNANDER» --. Por omisión, la lista
+    de nombres hispanos y las palabras del padrón; nunca lo leído en el propio
+    libro, que se daría por bueno a sí mismo (2026-12-11).
     """
+    if vocabulario is None:
+        vocabulario = vocabulario_de_nombres(padron)
     lecturas = {persona.clave: list(persona.lecturas) for persona in personas}
     por_clave = {persona.clave: persona for persona in personas}
     votados = {
@@ -267,6 +279,7 @@ def revisar_los_nombres(
             corregida=corregida,
             del_operador=del_operador.get(clave),
             a_revision=a_revision,
+            vocabulario=vocabulario,
         )
         revisados[clave] = NombreRevisado(
             estado=decision.estado,
@@ -282,6 +295,18 @@ def revisar_los_nombres(
             por_el_modelo=rastro,
         )
     return revisados
+
+
+def vocabulario_de_nombres(padron: IndiceDelPadron | None = None) -> frozenset[str]:
+    """Los nombres y apellidos que existen: la lista de nombres hispanos y las palabras del padrón."""
+    from .acta_consejo import nombres_conocidos
+
+    palabras = set(nombres_conocidos())
+    try:
+        palabras |= set(getattr(padron, "palabras", None) or ())
+    except Exception:  # noqa: BLE001 - sin padrón, la lista sola
+        logger.debug("el padrón no dio sus palabras", exc_info=True)
+    return frozenset(palabras)
 
 
 def _corregido_por_el_modelo(

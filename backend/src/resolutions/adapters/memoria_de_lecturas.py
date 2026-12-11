@@ -53,7 +53,8 @@ CREATE TABLE IF NOT EXISTS verdades (
     pagina INTEGER,
     fila TEXT,
     huella_del_recorte TEXT,
-    fecha TEXT NOT NULL DEFAULT ''
+    fecha TEXT NOT NULL DEFAULT '',
+    regla TEXT
 );
 CREATE INDEX IF NOT EXISTS verdades_por_campo ON verdades (campo, libro, habilidad);
 CREATE TABLE IF NOT EXISTS recortes (
@@ -64,7 +65,7 @@ CREATE TABLE IF NOT EXISTS recortes (
 
 _COLUMNAS = (
     "campo", "valor", "fuente", "leido", "lecturas", "habilidad", "libro", "pagina", "fila",
-    "huella_del_recorte", "fecha",
+    "huella_del_recorte", "fecha", "regla",
 )
 
 
@@ -107,6 +108,11 @@ class MemoriaDeLecturas:
         conexion = sqlite3.connect(self._ruta, timeout=ESPERA_DEL_ARCHIVO)
         if not self._lista:
             conexion.executescript(_ESQUEMA)
+            # La memoria de antes de 2026-12-11 no tenía la regla que corrigió
+            # (``Verdad.regla``): se le añade la columna, vacía.
+            if "regla" not in {fila[1] for fila in conexion.execute("PRAGMA table_info(verdades)")}:
+                conexion.execute("ALTER TABLE verdades ADD COLUMN regla TEXT")
+                conexion.commit()
             self._lista = True
         return conexion
 

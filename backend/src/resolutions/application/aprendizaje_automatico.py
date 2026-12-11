@@ -39,7 +39,7 @@ from typing import Protocol
 
 from ..domain.aprendizaje import (
     CEDULA,
-    CONSENSO,
+    DEL_BOT,
     FECHA,
     FOLIO,
     NOMBRE,
@@ -183,7 +183,7 @@ def verdades_para_aprender(fuentes: FuentesParaAprender, campos: Sequence[str]) 
     todas = list(fuentes.verdades())
     comparados, errores = auditar_el_consenso(todas, campos)
     en_uso = wilson_inferior(errores, comparados) <= ERROR_MAXIMO_DEL_CONSENSO
-    validas = [verdad for verdad in vigentes(todas) if en_uso or verdad.fuente != CONSENSO]
+    validas = [verdad for verdad in vigentes(todas) if en_uso or verdad.fuente not in DEL_BOT]
     return validas, {"consenso_comparado": comparados, "consenso_errores": errores, "consenso_en_uso": en_uso}
 
 

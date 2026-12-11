@@ -89,6 +89,12 @@ PAGINAS_DE_RELLENO = "paginas de relleno"
 MAS_DE_UNA_PERSONA = "mas de una persona"
 #: El esqueleto con su bloque de la fecha vacío: «… - SIN FECHA» (2026-12-10).
 SIN_FECHA_EN_EL_NOMBRE = "sin fecha"
+#: El margen de error sobre cada PDF de cualquier ruta (el operador,
+#: 2026-12-11: «el estándar de calidad y las reglas del margen de error, sobre
+#: cada PDF procesado»): la palabra del nombre que no existe y cuya forma en
+#: «-Z» sí («FERNANDER»), y el número que no se leyó («SIN NUMERO»).
+PALABRA_QUE_NO_EXISTE = "palabra que no existe"
+SIN_NUMERO_LEGIBLE = "sin numero legible"
 #: Cuántos años antes o después de los que dice el nombre del libro todavía
 #: caben: el libro de 1913-1928 puede cerrar con un acta de enero de 1929.
 HOLGURA_DE_LOS_ANIOS = 1
@@ -529,6 +535,34 @@ def sin_alumnos_no_creibles(
     return " - ".join(quedan)
 
 
+def faltas_del_margen(nombre: str, conocidas: Collection[str] = ()) -> list[FaltaAlEstandar]:
+    """Lo que el margen de error no deja pasar en el nombre de ningún PDF, de cualquier ruta (2026-12-11).
+
+    * Una palabra que no existe y que, con la «z» final que la mano deja
+      leer «r», «s» o «x», sí existe (``revision_de_nombres.apellido_reparado``):
+      «FERNANDER» es FERNANDEZ. Sin la lista de nombres conocidos no se mide.
+    * «SIN NUMERO»: el número de la resolución no se leyó ni lo dio la serie.
+
+    No renombra: va a Revisión con su motivo, para que nada salga en silencio.
+    """
+    from .historia_academica import plano as sin_tildes
+    from .revision_de_nombres import apellido_reparado
+
+    faltas: list[FaltaAlEstandar] = []
+    if conocidas:
+        for palabra in dict.fromkeys(re.findall(r"[A-ZÑ]{5,}", (nombre or "").upper())):
+            if (buena := apellido_reparado(palabra, conocidas)) is not None:
+                faltas.append(
+                    FaltaAlEstandar(
+                        PALABRA_QUE_NO_EXISTE,
+                        f"«{palabra}» no existe y «{buena}» sí: la «z» final a mano se lee «r», «s» o «x»",
+                    )
+                )
+    if re.search(r"\bSIN\s+NUMERO\b", sin_tildes(nombre or "")):
+        faltas.append(FaltaAlEstandar(SIN_NUMERO_LEGIBLE, "el número no se leyó ni lo da la serie: revíselo en el papel"))
+    return faltas
+
+
 def faltas_del_nombre(
     nombre: str,
     *,
@@ -732,6 +766,8 @@ def faltas_del_archivo(
         faltas.append(FaltaAlEstandar(PROHIBIDO, f"«{cabeza}» no es el nombre de un documento"))
     elif de_la_universidad and es_nombre_simple(archivo, conocidas) and not _posesion_que_se_distingue(raiz):
         faltas.append(FaltaAlEstandar(GENERICO, "nada en el nombre distingue a este PDF de otro"))
+    # El margen de error, sobre cada PDF de cualquier ruta (2026-12-11).
+    faltas.extend(faltas_del_margen(raiz, conocidas))
     if not de_la_universidad:
         return faltas
     partes = _partes(archivo)
@@ -954,5 +990,17 @@ REGLAMENTO: tuple[ReglaDelEstandar, ...] = (
         "libro de actas",
         "TOMAS LARA PINO - POSESION - PROFESOR TITULAR DE FISIOLOGIA - 04-08-1921",
         "TOMAS LARA PINO - POSESION - PROFESOR TITULAR DE FISIOLOGIA - SIN FECHA",
+    ),
+    ReglaDelEstandar(
+        PALABRA_QUE_NO_EXISTE,
+        "ninguna palabra que no existe cuando su forma en «-Z» sí: «FERNANDER» es FERNANDEZ",
+        "todas",
+    ),
+    ReglaDelEstandar(
+        SIN_NUMERO_LEGIBLE,
+        "el número de la resolución, leído en el papel; «SIN NUMERO» va a Revisión",
+        "todas",
+        "RESOLUCION 001-1962",
+        "RESOLUCION SIN NUMERO-1962",
     ),
 )

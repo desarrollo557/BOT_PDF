@@ -19,7 +19,7 @@ La decisión reutiliza lo que ya se midió en las historias:
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 
 from .doble_lectura import bloques_del_nombre, en_el_orden_de, parejas_de_bloques
@@ -134,6 +134,57 @@ class Decision:
     motivo: str | None = None
 
 
+#: La «z» final a mano que el lector lee «r», «s» o «x»: «FERNANDER», «GONZALES»,
+#: «RODRIGUEX» (UPD3859689, «Elías Fernández C.», 2026-12-11).
+Z_FINAL_LEIDA_COMO = frozenset("RSX")
+#: Desde cuántas letras se repara: lo corto se parece a demasiado.
+LETRAS_DEL_APELLIDO_REPARABLE = 5
+#: Cómo empieza el motivo de un nombre con el apellido reparado.
+APELLIDO_REPARADO = "el apellido"
+
+
+def apellido_reparado(palabra: str | None, vocabulario: Collection[str]) -> str | None:
+    """El apellido en «-Z» que el lector deformó en la última letra, si es uno del ``vocabulario``; ``None`` si no.
+
+    «FERNANDER» no es un apellido y FERNANDEZ sí: la «z» a mano se lee «r». Sólo
+    si la palabra no está en el vocabulario -- CORTES y TORRES sí están y no se
+    tocan --, acaba en vocal más «R», «S» o «X», tiene cinco letras o más, y la
+    misma palabra con «Z» al final está en el vocabulario.
+    """
+    limpia = plano(palabra or "")
+    if (
+        len(limpia) < LETRAS_DEL_APELLIDO_REPARABLE
+        or not limpia.isalpha()
+        or limpia in vocabulario
+        or limpia[-1] not in Z_FINAL_LEIDA_COMO
+        or limpia[-2] not in "AEIOU"
+    ):
+        return None
+    con_z = limpia[:-1] + "Z"
+    return con_z if con_z in vocabulario else None
+
+
+def con_los_apellidos_reparados(
+    nombre: str | None, vocabulario: Collection[str]
+) -> tuple[str | None, tuple[tuple[str, str], ...]]:
+    """El nombre con cada apellido deformado en su «z» final reparado (``apellido_reparado``), y los cambios."""
+    if not nombre or not vocabulario:
+        return nombre, ()
+    palabras_del_nombre = nombre.split()
+    cambios: list[tuple[str, str]] = []
+    for indice, palabra in enumerate(palabras_del_nombre):
+        if (reparada := apellido_reparado(palabra, vocabulario)) is not None:
+            cambios.append((palabra, reparada))
+            palabras_del_nombre[indice] = reparada
+    return (" ".join(palabras_del_nombre), tuple(cambios)) if cambios else (nombre, ())
+
+
+def motivo_de_los_apellidos(cambios: Sequence[tuple[str, str]]) -> str:
+    """«el apellido «FERNANDER» no existe y «FERNANDEZ» sí: la «z» final a mano se lee «r»; revíselo en el papel»."""
+    dichos = ", ".join(f"«{viejo}» no existe y «{nuevo}» sí" for viejo, nuevo in cambios)
+    return f"{APELLIDO_REPARADO}: {dichos} (la «z» final a mano se lee «r», «s» o «x»); revíselo en el papel"
+
+
 def decidir_el_nombre(
     votado: NombreVotado,
     lecturas: Sequence[str | None],
@@ -143,6 +194,7 @@ def decidir_el_nombre(
     corregida: str | None = None,
     del_operador: str | None = None,
     a_revision: bool = True,
+    vocabulario: Collection[str] = (),
 ) -> Decision:
     """El nombre que queda y su estado, con lo que dijeron las lecturas, la IA y el padrón.
 
@@ -157,6 +209,9 @@ def decidir_el_nombre(
       lecturas (``corregida``).
     * Lo que ni así se confirma, si las lecturas no dicen igual, va a Revisión
       con todas (``a_revision``).
+    * Un apellido que no existe y que, con la «z» final, es uno del
+      ``vocabulario`` -- «FERNANDER» --, se repara y va a Revisión como
+      corregido (``con_los_apellidos_reparados``, 2026-12-11).
     """
     leido = votado.leido
     final = votado.nombre
@@ -182,6 +237,9 @@ def decidir_el_nombre(
             por_la_ia = True
     elif corregida:
         final, por_la_ia = corregida, True
+    final, reparados = con_los_apellidos_reparados(final, vocabulario)
+    if reparados:
+        return Decision(CORREGIDO, final, motivo=motivo_de_los_apellidos(reparados), por_la_ia=por_la_ia)
     distintas = list(dict.fromkeys(lectura for lectura in lecturas if lectura))
     if a_revision and votado.sin_confirmar and not por_la_ia and len(distintas) > 1:
         leidas = " / ".join(f"«{lectura}»" for lectura in distintas)

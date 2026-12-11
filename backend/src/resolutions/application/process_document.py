@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -285,7 +285,13 @@ def la_bis_del_tramo(texto: str, codigo: ResolutionCode) -> ResolutionCode | Non
 SALTO_DEL_ENCABEZADO = 3
 
 
-def el_de_su_encabezado(texto: str, codigo: ResolutionCode, usados: set[str]) -> ResolutionCode | None:
+def el_de_su_encabezado(
+    texto: str,
+    codigo: ResolutionCode,
+    usados: set[str],
+    otras: Sequence[str] = (),
+    anio: int | None = None,
+) -> ResolutionCode | None:
     """El número que dice el encabezado del tramo partido, si ninguna otra resolución del libro lo lleva.
 
     La hoja 279 de UPD3859690 dice «Resolución N° 359» y va encuadernada
@@ -294,17 +300,28 @@ def el_de_su_encabezado(texto: str, codigo: ResolutionCode, usados: set[str]) ->
     hoja, a no más de ``SALTO_DEL_ENCABEZADO`` del número del grupo, con el
     año del grupo, y libre en todo el libro: si otra ya lo lleva, la lectura
     no basta y el tramo sale «SIN NUMERO».
+
+    ``otras``: lo que leyó cada lector de la hoja, además del texto elegido
+    (2026-12-11): el «Resolución Nº 2» de la hoja 150 de UPD3859691 estaba en
+    una lectura y no en la elegida, y salió «SIN NUMERO-1962». Todas deben
+    decir el mismo número. ``anio``: el de su papel; si es posterior al del
+    grupo, la serie volvió a empezar y el número es pequeño («Nº 1» de 1962
+    tras la 005-1961).
     """
     from ..domain.hoja_compartida import encabezados_de_la_hoja
 
     hallado = re.fullmatch(r"(\d+)(-\d{4})?", codigo.value or "")
-    leidos = {numero for numero, _ in encabezados_de_la_hoja(texto)}
+    leidos = {numero for lectura in (texto, *otras) for numero, _ in encabezados_de_la_hoja(lectura)}
     if hallado is None or len(leidos) != 1:
         return None
     numero, grupo = leidos.pop(), int(hallado.group(1))
-    if numero == grupo or abs(numero - grupo) > SALTO_DEL_ENCABEZADO:
+    sufijo = hallado.group(2) or ""
+    anio_del_grupo = int(sufijo[1:]) if sufijo else None
+    if anio and anio_del_grupo and anio > anio_del_grupo and 1 <= numero <= SALTO_DEL_ENCABEZADO:
+        sufijo = f"-{anio}"
+    elif numero == grupo or abs(numero - grupo) > SALTO_DEL_ENCABEZADO:
         return None
-    valor = f"{numero:0{len(hallado.group(1))}d}{hallado.group(2) or ''}"
+    valor = f"{numero:0{len(hallado.group(1))}d}{sufijo}"
     return None if valor in usados else ResolutionCode(value=valor, raw=str(numero))
 
 
@@ -325,7 +342,10 @@ def _sin_numero_legible(tramo: list[int], textos: dict[int, str]) -> ResolutionC
 
 
 def _partido_por_las_puntas(
-    result: GroupingResult, textos: dict[int, str], soportes: set[int]
+    result: GroupingResult,
+    textos: dict[int, str],
+    soportes: set[int],
+    lecturas: dict[int, tuple[str, ...]] | None = None,
 ) -> tuple[GroupingResult, dict[int, str]]:
     """Cada resolución partida donde otra empieza: la hoja que cierra y la que abre (2026-12-01).
 
@@ -345,14 +365,25 @@ def _partido_por_las_puntas(
     en el PDF de la anterior, y partirlas dejaba esos trozos como PDF sueltos:
     150 PDF de 128 hojas (2026-12-01). El trozo hecho sólo de hojas compartidas
     se quita de su grupo, y la hoja deja de contar como compartida en el otro.
+
+    Cada hoja se mira con todas sus lecturas (``lecturas``: lo que leyó cada
+    lector), no sólo con la elegida (el operador, 2026-12-11: «debes analizar
+    muy bien cada hoja»).
     """
+    from ..domain.serie_del_legajo import anio_de_su_papel
+
+    lecturas = lecturas or {}
     grupos = []
     partidas: dict[int, str] = {}
     sueltas: set[int] = set()
     usados = {grupo.code.value for grupo in result.groups}
     for grupo in result.groups:
         tramos = tramos_por_las_puntas(
-            grupo.page_numbers, lambda pagina: textos.get(pagina, ""), abre_una_resolucion, no_abren=soportes
+            grupo.page_numbers,
+            lambda pagina: textos.get(pagina, ""),
+            abre_una_resolucion,
+            no_abren=soportes,
+            lecturas_de=lambda pagina: lecturas.get(pagina, ()),
         )
         if len(tramos) <= 1:
             grupos.append(grupo)
@@ -377,7 +408,15 @@ def _partido_por_las_puntas(
                     f"abre otra resolución tras el cierre de la anterior; se leyó con el número {grupo.code.value}: "
                     "revise su número en el papel"
                 )
-            elif indice and (suyo := el_de_su_encabezado(textos.get(tramo[0], ""), grupo.code, usados)) is not None:
+            elif indice and (
+                suyo := el_de_su_encabezado(
+                    textos.get(tramo[0], ""),
+                    grupo.code,
+                    usados,
+                    lecturas.get(tramo[0], ()),
+                    anio_de_su_papel([textos.get(p, "") for p in tramo] + [t for p in tramo for t in lecturas.get(p, ())]),
+                )
+            ) is not None:
                 codigo = suyo
                 usados.add(suyo.value)
                 partidas[tramo[0]] = (
@@ -490,7 +529,12 @@ class ProcessDocument:
             from . import lo_leido
 
             leidas = {p: lo_leido.texto_de_la_hoja(source, p) for p in range(1, source.page_count + 1)}
-            result, por_las_puntas = _partido_por_las_puntas(result, leidas, set(stats.soportes))
+            # Y lo que leyó cada lector de cada hoja: el corte mira la hoja entera (2026-12-11).
+            de_cada_lector = {
+                p: tuple(lectura.texto for lectura in lo_leido.lecturas(source, p) if getattr(lectura, "texto", ""))
+                for p in range(1, source.page_count + 1)
+            }
+            result, por_las_puntas = _partido_por_las_puntas(result, leidas, set(stats.soportes), de_cada_lector)
             # El consecutivo de las resoluciones (el operador, 2026-12-02): en un
             # libro que va seguido, la que rompe el orden va anexa a la anterior.
             result, por_el_consecutivo = anexadas_por_el_consecutivo(result)

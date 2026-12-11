@@ -636,6 +636,11 @@ class _RevisorDeFechas:
         self._juez = juez_del_trabajo(taller)
         self.revisiones: list[tuple[str, int | None, FechasRevisadas]] = []
 
+    @property
+    def control(self):
+        """El control del trabajo: quien revisa a la vez pregunta por él mientras espera."""
+        return self._control
+
     def revisar(
         self,
         documento: str,
@@ -700,8 +705,44 @@ def _revisar_las_actas(
     Las filas de un acta colectiva son una fecha, la del acta: se revisa en la
     primera y las demás llevan lo mismo, sin preguntarle a la IA treinta veces
     por la misma ceremonia (UPD3859802, 2026-11-12).
+
+    Las actas se revisan a la vez, las que esperan turno de la IA
+    (``hilos_que_esperan_turno``): de una en una, las 431 de UPD3859677
+    agotaban el plazo de 300 s a mitad y las demás iban a Revisión sin que la
+    IA las mirara (2026-12-11). El resultado, en el orden del libro.
     """
+    from ...application.control import hilos, hilos_que_esperan_turno, mapear
     from ...application.revisor_de_fechas import CORREGIDA
+
+    # Las que se revisan: todas, menos las demás filas de una colectiva.
+    vistas: set[int] = set()
+    a_revisar: list[int] = []
+    for orden, fila in enumerate(filas):
+        if fila.acta_colectiva:
+            if fila.sesion in vistas:
+                continue
+            vistas.add(fila.sesion)
+        a_revisar.append(orden)
+
+    def revisar(orden: int):
+        fila = filas[orden]
+        suyas = range(fila.pagina_inicial, max(fila.pagina_inicial, fila.pagina_final) + 1)
+        return revisor.revisar(
+            fila.acta or fila.nombre or fila.archivo,
+            fila.pagina_inicial,
+            asdict(fila),
+            [textos.get(pagina, "") for pagina in suyas],
+        )
+
+    antes = len(revisor.revisiones)
+    with hilos(hilos_que_esperan_turno(1)) as pool:
+        resultados = dict(zip(a_revisar, mapear(pool, revisar, a_revisar, revisor.control), strict=True))
+    # Lo decidido, en el orden del libro y no en el que terminó cada hilo.
+    revisor.revisiones[antes:] = [
+        (filas[orden].acta or filas[orden].nombre or filas[orden].archivo, filas[orden].pagina_inicial, revisadas)
+        for orden, revisadas in resultados.items()
+        if revisadas is not None
+    ]
 
     revisadas_filas: list[FilaDeActa] = []
     primera_corregida = False
@@ -712,13 +753,7 @@ def _revisar_las_actas(
             revisadas_filas.append(replace(fila, fecha=revisada) if fila.fecha == leida else fila)
             continue
         leida = fila.fecha
-        suyas = range(fila.pagina_inicial, max(fila.pagina_inicial, fila.pagina_final) + 1)
-        revisadas = revisor.revisar(
-            fila.acta or fila.nombre or fila.archivo,
-            fila.pagina_inicial,
-            asdict(fila),
-            [textos.get(pagina, "") for pagina in suyas],
-        )
+        revisadas = resultados.get(orden)
         if revisadas is not None and revisadas.estado == CORREGIDA:
             inicial, final = _corregidas(revisadas, fila.fecha, fila.fecha)
             # Las actas llevan una sola fecha: la que el papel corrigió. Su nota
