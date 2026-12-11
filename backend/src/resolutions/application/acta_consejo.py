@@ -174,6 +174,7 @@ from ..domain.aprendizaje import libro_de
 from ..domain.certeza_de_campos import Campo
 from ..domain.certeza_de_campos import mismo_valor as mismo_valor_del_dato
 from ..domain.diligencia_en_el_papel import (
+    CIFRA_A_CIFRA_DE_LA_CEDULA,
     ELECCIONES_IGUALES_DEL_JUEZ,
     ESQUEMA_DE_LA_FECHA,
     ESQUEMA_DE_LAS_OPCIONES,
@@ -186,6 +187,7 @@ from ..domain.diligencia_en_el_papel import (
     PEDIDO_DEL_RENGLON_DE_LA_FECHA,
     PEDIDO_DEL_RENGLON_DEL_CARGO,
     PEDIDO_DEL_RENGLON_DEL_NUMERO,
+    PEDIDO_DEL_TRAZO,
     Comprobacion,
     DatosDeLaDiligencia,
     LoVistoEnElPapel,
@@ -198,6 +200,7 @@ from ..domain.diligencia_en_el_papel import (
     es_diligencia,
     hace_falta_otra_mirada,
     largo_de_las_cedulas_del_libro,
+    lectura_cifra_a_cifra,
     leer_lo_visto,
     numeros_por_la_serie,
     opciones_de_la_cifra,
@@ -214,7 +217,9 @@ from ..domain.etiquetas_del_formato import (
     banda_del_dato,
     cedula_del_renglon,
     franja_de_la_etiqueta,
+    impresas_en_la_banda,
     trae_la_etiqueta,
+    zonas_de_la_tinta,
 )
 from ..domain.etiquetas_del_formato import FECHA_DE_LA_DILIGENCIA as ETIQUETA_FECHA
 from ..domain.etiquetas_del_formato import NUMERO_DE_LA_DILIGENCIA as ETIQUETA_NUMERO
@@ -413,6 +418,8 @@ DPI_DEL_JUEZ_DE_LA_CIFRA = 400
 #: Cuánto se estira a lo ancho el recorte de la cifra en las miradas que separan
 #: las cifras manuscritas que se tocan (2026-12-11).
 ENSANCHE_DE_LA_CIFRA = 1.6
+#: A cuántos ppp se rasteriza el renglón de la cifra para partirlo en trazos.
+DPI_DE_LOS_TRAZOS = 600
 #: El recorte exacto de la cifra es pequeño: más ampliado.
 DPI_DEL_DATO_EXACTO = 500
 PARTE_DEL_NUMERO_EN_EL_RENGLON = 0.3
@@ -3090,12 +3097,17 @@ class InventariarActa:
             if falta and leidas and (franja := self._franja_de_la_etiqueta(source, por_mirar[indice], campo)) is not None
         ]
 
-        def juzgar(tarea: tuple[int, str, Band, tuple[str, ...]]) -> list[str]:
+        def juzgar(tarea: tuple[int, str, Band, tuple[str, ...]]) -> tuple[list[str], str]:
             indice, campo, franja, leidas = tarea
             pagina = por_mirar[indice].tramo.desde + (por_mirar[indice].acta.pagina or 1) - 1
+            # Primero, cada trazo de la cédula por separado y ampliado: una
+            # lectura más, que el juez ve también entre las candidatas.
+            cifra_a_cifra = self._leer_cifra_a_cifra(source, pagina, campo, preguntar) if campo == ETIQUETA_CEDULA else ""
+            if cifra_a_cifra:
+                leidas = (*leidas, cifra_a_cifra)
             imagen = self._recorte_de_la_cifra(source, pagina, campo, franja)
             if imagen is None:
-                return []
+                return [], cifra_a_cifra
             # La segunda mirada, ensanchada: separa las cifras que se tocan
             # (2026-12-11, las cédulas en que todos los lectores perdían una).
             ensanchada = self._recorte_de_la_cifra(source, pagina, campo, franja, ENSANCHE_DE_LA_CIFRA) or imagen
@@ -3121,15 +3133,17 @@ class InventariarActa:
                 limpias = [re.sub(r"\D", "", e) for e in elegidas if re.sub(r"\D", "", e)]
                 if len(limpias) >= ELECCIONES_IGUALES_DEL_JUEZ and len(set(limpias)) < len(limpias):
                     break
-            return elegidas
+            return elegidas, cifra_a_cifra
 
         if por_juzgar:
             with hilos(hilos_que_esperan_turno(self._workers)) as pool:
-                for (indice, campo, _franja, _leidas), elegidas in zip(
+                for (indice, campo, _franja, _leidas), (elegidas, cifra_a_cifra) in zip(
                     por_juzgar, mapear(pool, juzgar, por_juzgar, self._control), strict=True
                 ):
                     if elegidas:
                         del_juez.setdefault(indice, {})[campo] = elegidas
+                    if cifra_a_cifra:
+                        del_juez.setdefault(indice, {})[CIFRA_A_CIFRA_DE_LA_CEDULA] = [cifra_a_cifra]
         for indice in {*del_juez, *por_forzar}:
             hechos[indice] = recomprobar(indice, del_juez.get(indice, {}))
         if preguntar is not None:
@@ -3203,6 +3217,59 @@ class InventariarActa:
                 if any(elegidas):
                     del_juez.setdefault(indice, {})[OPCIONES_DE_LA_CEDULA] = elegidas
                     hechos[indice] = recomprobar(indice, del_juez[indice])
+
+    def _leer_cifra_a_cifra(self, source: PageSource, pagina: int, campo: str, preguntar: Callable[..., str]) -> str:
+        """La cifra leída trazo por trazo, cada uno ampliado y por separado (2026-12-11); vacío si no se pudo.
+
+        El operador: «haz zoom definitivamente en cada área, cada carácter,
+        para poder obtenerlo». La fuente parte la tinta del dato en trazos
+        (``trazos_de_la_cifra``), sin las palabras impresas ni la raya, y la IA
+        lee cada uno sin saber qué leyeron los demás lectores: una lectura
+        independiente. Si un trazo no contesta, no hay lectura.
+        """
+        partir = getattr(source, "trazos_de_la_cifra", None)
+        trozos_de = getattr(source, "trozos_of", None)
+        medida_de = getattr(source, "size_of", None)
+        if partir is None or trozos_de is None or medida_de is None:
+            return ""
+        try:
+            trozos = [(t.texto, t.x0, t.y0, t.x1, t.y1) for t in trozos_de(pagina)]
+            ancho, alto = medida_de(pagina)
+            banda = banda_del_dato(trozos, ancho, alto, campo)
+            if banda is None:
+                return ""
+            imagenes = partir(
+                pagina,
+                Band(*banda),
+                DPI_DE_LOS_TRAZOS,
+                impresas_en_la_banda(trozos, ancho, alto, banda),
+                zonas_de_la_tinta(trozos, ancho, alto, banda, campo),
+            )
+        except Cancelled:
+            raise
+        except Exception:  # noqa: BLE001 - sin trazos, sin esta lectura
+            logger.debug("no se pudo partir la cifra de la hoja %s", pagina, exc_info=True)
+            return ""
+        if not imagenes:
+            return ""
+        respuestas: list[str] = []
+        for imagen in imagenes:
+            self._control.check()
+            try:
+                respuestas.append(
+                    preguntar(
+                        PEDIDO_DEL_TRAZO,
+                        imagenes=(imagen,),
+                        esquema=ESQUEMA_DEL_JUEZ,
+                        validar=responde_al_esquema(ESQUEMA_DEL_JUEZ),
+                    )
+                )
+            except Cancelled:
+                raise
+            except Exception:  # noqa: BLE001 - un trazo sin respuesta deja la cifra sin esta lectura
+                logger.debug("un trazo de la cifra de la hoja %s no contestó", pagina, exc_info=True)
+                return ""
+        return lectura_cifra_a_cifra(respuestas)
 
     def _recorte_de_la_cifra(
         self, source: PageSource, pagina: int, campo: str, franja: Band, ensanchar: float = 1.0

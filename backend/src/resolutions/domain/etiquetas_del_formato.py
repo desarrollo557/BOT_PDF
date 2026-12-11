@@ -154,6 +154,138 @@ def banda_del_dato(
     return None
 
 
+#: Las palabras impresas del renglón de un dato, que no son la cifra: se blanquean
+#: antes de partir la tinta en trazos (``adapters.trazos_de_la_cifra``).
+_PALABRA_IMPRESA = re.compile(r"N[O0]?|EXPEDIDA|EN|DE|CIUDADAN\w*|CEDULA|POSESION|DILIGENCIA")
+
+
+#: Lo que mide, en puntos, la palabra impresa «No.» y «Expedida» del formulario.
+ANCHO_DEL_NO = 18.0
+ANCHO_DE_EXPEDIDA = 50.0
+
+
+def impresas_en_la_banda(
+    trozos: Sequence[tuple[str, float, float, float, float]],
+    ancho: float,
+    alto: float,
+    banda: tuple[float, float, float, float],
+) -> list[tuple[float, float, float, float]]:
+    """Las palabras impresas que caen en ``banda``, en fracciones de la banda: «No.», «Expedida en»… (2026-12-11)."""
+    x0, y0, x1, y1 = banda
+    ancho_de_la_banda, alto_de_la_banda = max(x1 - x0, 1e-6), max(y1 - y0, 1e-6)
+    salida: list[tuple[float, float, float, float]] = []
+    for texto, a, b, c, d in trozos:
+        compacto = _compacto(texto)
+        if not ancho or not alto:
+            continue
+        # La capa pega a veces lo impreso con lo leído de la mano en un solo
+        # trozo -- «No.-S¿^/¿á;^xpedida» --: se borra sólo la punta impresa.
+        if not _PALABRA_IMPRESA.fullmatch(compacto or "-"):
+            if compacto.startswith("NO") and len(compacto) > 2:
+                c = min(c, a + ANCHO_DEL_NO)
+            elif compacto.endswith("PEDIDA"):
+                a = max(a, c - ANCHO_DE_EXPEDIDA)
+            else:
+                continue
+        izquierda, arriba, derecha, abajo = a / ancho, b / alto, c / ancho, d / alto
+        if derecha <= x0 or izquierda >= x1 or abajo <= y0 or arriba >= y1:
+            continue
+        salida.append(
+            (
+                (izquierda - x0) / ancho_de_la_banda,
+                (arriba - y0) / alto_de_la_banda,
+                (derecha - x0) / ancho_de_la_banda,
+                (abajo - y0) / alto_de_la_banda,
+            )
+        )
+    return salida
+
+
+#: Dónde imprime el formulario de posesiones, en puntos desde el final de
+#: «Ciudadanía», el «No.», «Expedida» y «en»: el mismo impreso en todas las
+#: hojas (medido en UPD3859677, 2026-12-11). La capa de texto no sirve para
+#: esto: a menudo pega lo impreso con la cifra a mano en un solo trozo.
+DEL_NO = (5.0, 25.0)
+DE_EXPEDIDA = (75.0, 127.0)
+DEL_EN = (128.0, 143.0)
+
+
+def zonas_de_la_tinta(
+    trozos: Sequence[tuple[str, float, float, float, float]],
+    ancho: float,
+    alto: float,
+    banda: tuple[float, float, float, float],
+    campo: str,
+) -> list[tuple[float, float, float, float]]:
+    """Dónde, dentro de ``banda``, puede ir sólo la tinta del dato, sin nada impreso (2026-12-11).
+
+    Dos maneras de escribir la cédula en el formulario: **en la raya**, entre
+    «No.» y «Expedida», o **montada sobre la raya**, por encima de lo impreso
+    y a lo ancho. Las dos empiezan bajo el renglón de encima -- «de fecha 10
+    de junio» -- para que su letra no se mezcle (``zona_de_la_tinta``). En
+    fracciones de la banda; quien parte la tinta se queda con la que tiene
+    más. Sin «Ciudadanía» en la capa, sólo la zona bajo el renglón de encima.
+    """
+    x0, y0, x1, y1 = banda
+    general = zona_de_la_tinta(trozos, ancho, alto, banda, campo)
+    if not ancho or not alto or y1 <= y0 or x1 <= x0:
+        return [general]
+    ordenados = sorted(trozos, key=lambda t: (t[2], t[1]))
+    ancla = next((t for t in ordenados if "CIUDADAN" in _compacto(t[0])), None)
+    if ancla is None:
+        return [general]
+
+    def en_x(puntos: float) -> float:
+        return min(1.0, max(0.0, (puntos / ancho - x0) / (x1 - x0)))
+
+    def en_y(puntos: float) -> float:
+        return min(1.0, max(0.0, (puntos / alto - y0) / (y1 - y0)))
+
+    final = ancla[3]
+    arriba = general[1]
+    en_la_raya = (en_x(final + DEL_NO[1] + 1), arriba, en_x(final + DE_EXPEDIDA[0] + 6), 1.0)
+    sobre_la_raya = (en_x(final + DEL_NO[0] - 10), arriba, en_x(final + DEL_EN[1]), en_y(ancla[2] + 2))
+    return [zona for zona in (en_la_raya, sobre_la_raya) if zona[2] - zona[0] > 0.05 and zona[3] - zona[1] > 0.05] or [general]
+
+
+def zona_de_la_tinta(
+    trozos: Sequence[tuple[str, float, float, float, float]],
+    ancho: float,
+    alto: float,
+    banda: tuple[float, float, float, float],
+    campo: str,
+) -> tuple[float, float, float, float]:
+    """Dónde, dentro de ``banda``, va sólo la tinta del dato: bajo el renglón impreso de encima (2026-12-11).
+
+    ``banda_del_dato`` sube sobre la raya porque la mano monta la cifra encima,
+    y con eso entra el renglón de encima -- «de fecha 10 de junio» --, que al
+    partir la tinta en trazos se mezclaría con la cédula. La zona empieza al
+    pie de las palabras de ese renglón. En fracciones de la banda; toda ella si
+    la capa no lo dice.
+    """
+    toda = (0.0, 0.0, 1.0, 1.0)
+    x0, y0, x1, y1 = banda
+    if not ancho or not alto or y1 <= y0:
+        return toda
+    ordenados = sorted(trozos, key=lambda t: (t[2], t[1]))
+    ancla = next((t for clave in ANCLA_DEL_DATO.get(campo, ()) for t in ordenados if clave in _compacto(t[0])), None)
+    if ancla is None:
+        return toda
+    encima = [
+        t[4]
+        for t in trozos
+        if len(_compacto(t[0])) >= 2 and y0 * alto - 2 <= t[4] <= ancla[2] + 1 and t[3] / ancho > x0 and t[1] / ancho < x1
+    ]
+    # Por la derecha, hasta el final de «Expedida»: después va la ciudad
+    # escrita a mano, «C/gena», que no es parte de la cifra.
+    expedida = [
+        t[3] for t in trozos if _compacto(t[0]).endswith("PEDIDA") and abs(t[2] - ancla[2]) < max(ancla[4] - ancla[2], 1.0)
+    ]
+    hasta = min(1.0, max(0.2, (min(expedida) / ancho - x0) / (x1 - x0))) if expedida else 1.0
+    desde = ((max(encima) + 1) / alto - y0) / (y1 - y0) if encima else 0.0
+    return (0.0, max(0.0, min(0.8, desde)), hasta, 1.0)
+
+
 #: Las cifras que siguen a la etiqueta de la cédula en un renglón leído: «Cédula
 #: de Ciudadanía No. 2.580.976 Expedida en…», también con espacios o puntos
 #: entre las cifras.

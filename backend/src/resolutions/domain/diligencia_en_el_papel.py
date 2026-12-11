@@ -171,7 +171,7 @@ def fechas_de_la_resolucion(textos: Sequence[str]) -> list[date]:
 
 
 #: Las clases de lector que son la IA: la hoja, el cuerpo de cerca y el renglón de la etiqueta.
-_LA_IA = frozenset({"la IA", "la IA de cerca", "la IA en su renglón"})
+_LA_IA = frozenset({"la IA", "la IA de cerca", "la IA en su renglón", "la IA cifra a cifra"})
 
 #: Lo que la IA dice cuando hay tinta pero no se entiende.
 ILEGIBLE = "?"
@@ -737,6 +737,7 @@ def decidir_la_cifra(
     sin_ceros: bool = False,
     largo_del_libro: int | None = None,
     de_las_opciones: Sequence[str] = (),
+    cifra_a_cifra: str | None = None,
 ) -> Decision:
     """Un número -- el de la diligencia, la cédula -- sólo con evidencia que sea verdad (el operador, 2026-12-11).
 
@@ -765,6 +766,10 @@ def decidir_la_cifra(
 
     ``de_las_opciones``: lo que eligió el juez de opciones cerradas
     (``opciones_de_la_cifra``); va antes del voto a la fuerza.
+
+    ``cifra_a_cifra``: la lectura de la IA trazo por trazo, cada uno ampliado
+    y sin el resto del número delante (``lectura_cifra_a_cifra``): una clase
+    de lector más, «la IA cifra a cifra».
     """
 
     def cifras(valor: str | None) -> str:
@@ -782,6 +787,8 @@ def decidir_la_cifra(
         ("la IA de cerca", cifras(otra)),
         # La IA mirando sólo el renglón de la etiqueta (2026-12-11).
         ("la IA en su renglón", cifras(en_su_renglon)),
+        # Y cada trazo de la cifra por separado, ampliado (2026-12-11).
+        ("la IA cifra a cifra", cifras(cifra_a_cifra)),
     ):
         if valor:
             clases.setdefault(valor, set()).add(clase)
@@ -1164,6 +1171,41 @@ def _por_las_opciones(
     )
 
 
+#: La llave con que viaja, junto a lo que dijo el juez, la lectura cifra a cifra de la cédula.
+CIFRA_A_CIFRA_DE_LA_CEDULA = "la cédula cifra a cifra"
+
+#: Lo que se le pide a la IA por cada trazo de la cifra, sin decirle lo que leyeron
+#: los demás: una lectura independiente.
+PEDIDO_DEL_TRAZO = (
+    "Esta imagen ampliada es un trozo de un número escrito a mano en un formulario antiguo: el número de una "
+    "cédula, recortado trazo por trazo. Puede tener una cifra, varias cifras seguidas o ninguna (una raya, un "
+    "punto, una letra). Recorre la tinta de izquierda a derecha y pon en la lista \"cifras\" cada cifra que "
+    "ves, una por elemento y en su orden; en \"cuantas\", cuántas cifras hay. Fíjate en las que se parecen "
+    "(1 y 7, 4 y 9, 3 y 8, 5 y 6). Si no hay ninguna cifra, deja \"cifras\" vacía y \"cuantas\" en 0. No "
+    "inventes cifras."
+)
+
+
+def lectura_cifra_a_cifra(respuestas: Sequence[str]) -> str:
+    """Las cifras de cada trazo, juntas en su orden; vacío si algún trazo no contestó en su esquema o su cuenta no casa."""
+    partes: list[str] = []
+    for respuesta in respuestas:
+        try:
+            datos = json.loads(respuesta)
+        except (TypeError, ValueError):
+            return ""
+        if not isinstance(datos, dict) or not isinstance(datos.get("cifras"), list):
+            return ""
+        cifras = "".join(_cifras(str(c)) for c in datos["cifras"])
+        cuantas = datos.get("cuantas")
+        if isinstance(cuantas, str) and cuantas.strip().isdigit():
+            cuantas = int(cuantas)
+        if isinstance(cuantas, int) and not isinstance(cuantas, bool) and cuantas != len(cifras):
+            return ""
+        partes.append(cifras)
+    return "".join(partes)
+
+
 def cifras_del_juez(respuesta: str) -> str:
     """Lo que el juez leyó, cifra por cifra; vacío si su cuenta no casa con las cifras que escribió."""
     try:
@@ -1443,6 +1485,7 @@ def comprobar_la_diligencia(
         forzar=LARGO_DE_LA_CEDULA if forzar else None,
         largo_del_libro=largo_del_libro,
         de_las_opciones=del_juez.get(OPCIONES_DE_LA_CEDULA, ()),
+        cifra_a_cifra=next(iter(del_juez.get(CIFRA_A_CIFRA_DE_LA_CEDULA, ())), None),
     )
     cedula = anotar("la cédula", de_la_cedula_decidida)
     fecha = leido.fecha
