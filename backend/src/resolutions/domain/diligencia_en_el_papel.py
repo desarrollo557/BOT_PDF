@@ -736,6 +736,7 @@ def decidir_la_cifra(
     forzar: tuple[int, int] | None = None,
     sin_ceros: bool = False,
     largo_del_libro: int | None = None,
+    de_las_opciones: Sequence[str] = (),
 ) -> Decision:
     """Un número -- el de la diligencia, la cédula -- sólo con evidencia que sea verdad (el operador, 2026-12-11).
 
@@ -761,6 +762,9 @@ def decidir_la_cifra(
     ``largo_del_libro``: cuántas cifras llevan las cédulas del libro
     (``largo_de_las_cedulas_del_libro``). Ni el juez ni el esfuerzo dejan una
     lectura con una cifra de menos si otra la trae entera.
+
+    ``de_las_opciones``: lo que eligió el juez de opciones cerradas
+    (``opciones_de_la_cifra``); va antes del voto a la fuerza.
     """
 
     def cifras(valor: str | None) -> str:
@@ -839,6 +843,7 @@ def decidir_la_cifra(
             return Decision(_cifras(original), True, nota, leidos=leidos)
         return (
             _por_el_juez(campo, clases, [cifras(v) for v in del_juez], dicho, leidos, largo_del_libro)
+            or _por_las_opciones(campo, [cifras(v) for v in de_las_opciones], dicho, leidos)
             or _a_la_fuerza(campo, clases, [cifras(v) for v in del_juez], dicho, leidos, forzar, largo_del_libro)
             or Decision(
                 None,
@@ -848,8 +853,10 @@ def decidir_la_cifra(
                 leidos,
             )
         )
-    return _por_el_juez(campo, clases, [cifras(v) for v in del_juez], dicho, leidos, largo_del_libro) or _a_la_fuerza(
-        campo, clases, [cifras(v) for v in del_juez], dicho, leidos, forzar, largo_del_libro
+    return (
+        _por_el_juez(campo, clases, [cifras(v) for v in del_juez], dicho, leidos, largo_del_libro)
+        or _por_las_opciones(campo, [cifras(v) for v in de_las_opciones], dicho, leidos)
+        or _a_la_fuerza(campo, clases, [cifras(v) for v in del_juez], dicho, leidos, forzar, largo_del_libro)
     ) or Decision(
         None,
         False,
@@ -1063,6 +1070,98 @@ ESQUEMA_DEL_JUEZ = {
     "required": ["cifras", "cuantas"],
     "additionalProperties": False,
 }
+
+
+#: Cuántas opciones enteras ve, como mucho, el juez de opciones.
+OPCIONES_DEL_JUEZ = 6
+#: La llave con que viajan, junto a lo que dijo el juez, sus elecciones entre opciones.
+OPCIONES_DE_LA_CEDULA = "opciones de la cédula"
+
+
+def opciones_de_la_cifra(lecturas: Sequence[str], largo: int, maximo: int = OPCIONES_DEL_JUEZ) -> list[str]:
+    """Las lecturas enteras que pueden estar escritas, a partir de lo que leyó cada lector (2026-12-11).
+
+    En la prueba de 45 hojas de UPD3859677 cada lector perdía una cifra
+    distinta de «24·76…» (cifras de ejemplo): unos el 4, otros el 7, y la
+    votación no sabía cuál iba primero. Las opciones son las lecturas de
+    ``largo`` cifras y cada lectura de una cifra menos completada con una
+    cifra, si así explica al menos dos lecturas -- dos que perdieron cifras
+    distintas, o una entera y una corta --. Primero las que más lecturas
+    explican.
+    """
+    limpias = {c for c in (_cifras(lectura) for lectura in lecturas) if c}
+    enteras = {c for c in limpias if len(c) == largo}
+    cortas = {c for c in limpias if len(c) == largo - 1}
+
+    def apoyo(candidata: str) -> int:
+        return (2 if candidata in enteras else 0) + sum(1 for corta in cortas if le_falta_una_cifra(corta, candidata))
+
+    candidatas = set(enteras)
+    for corta in cortas:
+        for posicion in range(largo):
+            for cifra in "0123456789":
+                completa = corta[:posicion] + cifra + corta[posicion:]
+                if completa not in candidatas and apoyo(completa) >= 2:
+                    candidatas.add(completa)
+    return sorted(candidatas, key=lambda c: (-apoyo(c), c))[:maximo]
+
+
+def pedido_del_juez_de_las_opciones(etiqueta: str, opciones: Sequence[str], vuelta: int = 0) -> str:
+    """Lo que se le pide al juez de opciones: cuál de estas lecturas enteras es la escrita, en otro orden cada vuelta."""
+    lista = list(opciones)
+    if lista:
+        corrida = vuelta % len(lista)
+        lista = lista[corrida:] + lista[:corrida]
+    return (
+        f"Esta franja ampliada -- a veces ensanchada a lo ancho para separar las cifras -- es el renglón de "
+        f"«{etiqueta}» de un formulario, con el número escrito a mano tras la etiqueta. Exactamente una de estas "
+        f"lecturas puede ser la escrita: {'; '.join(f'«{o}»' for o in lista)}. Compáralas cifra por cifra con la "
+        "imagen, sobre todo el orden de las cifras y cuántas hay. Escribe en \"eleccion\" la que está escrita, "
+        "tal cual; si ninguna lo está, deja \"eleccion\" vacío."
+    )
+
+
+ESQUEMA_DE_LAS_OPCIONES = {
+    "type": "object",
+    "properties": {"eleccion": {"type": "string"}},
+    "required": ["eleccion"],
+    "additionalProperties": False,
+}
+
+
+def eleccion_de_las_opciones(respuesta: str, opciones: Sequence[str]) -> str:
+    """La opción que eligió el juez; vacío si no eligió ninguna de las que se le dieron."""
+    try:
+        datos = json.loads(respuesta)
+    except (TypeError, ValueError):
+        return ""
+    elegida = _cifras(str(datos.get("eleccion") or "")) if isinstance(datos, dict) else ""
+    return elegida if elegida in set(opciones) else ""
+
+
+def _por_las_opciones(
+    campo: str, elegidas: Sequence[str], dicho: str, leidos: tuple[str, ...]
+) -> Decision | None:
+    """La lectura entera que el juez eligió entre las opciones, si la eligió al menos dos veces (2026-12-11).
+
+    Elegir entre lecturas enteras que dejan los lectores es más seguro que
+    transcribir: la IA no tiene que adivinar el orden de dos cifras parecidas,
+    sólo ver cuál está escrita. Nunca confirmada: va a Revisión.
+    """
+    validas = [e for e in elegidas if e]
+    if not validas:
+        return None
+    (elegida, veces), *_ = Counter(validas).most_common(1)
+    if veces < ELECCIONES_IGUALES_DEL_JUEZ:
+        return None
+    return Decision(
+        elegida,
+        False,
+        f"{campo}: {dicho}: ninguna lectura se confirmó; entre las lecturas enteras posibles, el juez eligió "
+        f"«{elegida}» {veces} de {len(validas)} veces mirando la cifra ensanchada: revísela en el papel",
+        True,
+        leidos,
+    )
 
 
 def cifras_del_juez(respuesta: str) -> str:
@@ -1343,6 +1442,7 @@ def comprobar_la_diligencia(
         del_juez=del_juez.get(CEDULA, ()),
         forzar=LARGO_DE_LA_CEDULA if forzar else None,
         largo_del_libro=largo_del_libro,
+        de_las_opciones=del_juez.get(OPCIONES_DE_LA_CEDULA, ()),
     )
     cedula = anotar("la cédula", de_la_cedula_decidida)
     fecha = leido.fecha
