@@ -195,16 +195,46 @@ def separar_los_trazos(
     return salida
 
 
-def trazos_en_jpeg(
+#: El blanco entre dos trazos de la tira y arriba y abajo, en píxeles.
+HUECO_DE_LA_TIRA = 60
+BORDE_DE_LA_TIRA = 20
+#: Lo más grande que viaja la tira: la IA la reduce a esto de todos modos.
+MEDIDA_DE_LA_TIRA = (1500, 400)
+
+
+def tira_de_los_trazos(trazos: Sequence[Image.Image]) -> Image.Image | None:
+    """Los trazos de la cifra en un solo renglón, en su orden, separados por blanco; ``None`` sin trazos.
+
+    Medido el 2026-12-11 en 15 cédulas difíciles: la IA lee bien 6 en la tira
+    y 1 si se le da cada trazo por separado -- sin sus vecinos no sabe qué
+    cifra es un trazo partido ni cuántas lleva uno que junta dos --.
+    """
+    if not trazos:
+        return None
+    alto = max(t.height for t in trazos)
+    tira = Image.new(
+        "L",
+        (sum(t.width for t in trazos) + HUECO_DE_LA_TIRA * (len(trazos) + 1), alto + 2 * BORDE_DE_LA_TIRA),
+        255,
+    )
+    x = HUECO_DE_LA_TIRA
+    for trazo in trazos:
+        tira.paste(trazo.convert("L"), (x, BORDE_DE_LA_TIRA))
+        x += trazo.width + HUECO_DE_LA_TIRA
+    tira.thumbnail(MEDIDA_DE_LA_TIRA)
+    return tira
+
+
+def tira_en_jpeg(
     png: bytes,
     borrar: Sequence[tuple[float, float, float, float]] = (),
     zonas: Sequence[tuple[float, float, float, float]] = ((0.0, 0.0, 1.0, 1.0),),
     calidad: int = 90,
-) -> list[bytes]:
-    """``separar_los_trazos`` sobre la imagen ``png``, cada trozo en JPEG para viajar a la IA."""
-    salida = []
-    for trozo in separar_los_trazos(Image.open(BytesIO(png)), borrar, zonas):
-        memoria = BytesIO()
-        trozo.save(memoria, "JPEG", quality=calidad)
-        salida.append(memoria.getvalue())
-    return salida
+) -> bytes | None:
+    """La tira de los trazos de la cifra de ``png`` (``separar_los_trazos``), en JPEG para viajar a la IA."""
+    tira = tira_de_los_trazos(separar_los_trazos(Image.open(BytesIO(png)), borrar, zonas))
+    if tira is None:
+        return None
+    memoria = BytesIO()
+    tira.save(memoria, "JPEG", quality=calidad)
+    return memoria.getvalue()

@@ -1,4 +1,4 @@
-"""El lector cifra a cifra: la tinta del dato partida en trazos, sin raya ni lo impreso (2026-12-11).
+"""Las lecturas independientes de la cédula: la tira de sus trazos y el OCR de cerca (2026-12-11).
 
 Qué fija:
 
@@ -6,18 +6,22 @@ Qué fija:
   descarta lo que es sólo raya;
 * ``zonas_de_la_tinta`` da la zona en la raya y la montada sobre ella, sin el
   renglón de encima ni la ciudad escrita tras «Expedida en»;
-* ``lectura_cifra_a_cifra`` junta las cifras de cada trazo y descarta la
-  lectura si algún trazo no contestó bien.
+* ``tira_de_los_trazos`` los pone en un renglón, en su orden y con blanco
+  entre ellos;
+* ``cedula_del_texto_de_cerca`` saca la cédula de lo que el OCR leyó del
+  recorte, sin la fecha de arriba ni las cifras sueltas;
+* la tira y el OCR de cerca son clases de lector, y el OCR de cerca cuenta
+  como OCR.
 """
 
 from __future__ import annotations
 
 from PIL import Image, ImageDraw
 
-from resolutions.adapters.trazos_de_la_cifra import separar_los_trazos
+from resolutions.adapters.trazos_de_la_cifra import separar_los_trazos, tira_de_los_trazos
 from resolutions.domain.diligencia_en_el_papel import (
+    cedula_del_texto_de_cerca,
     decidir_la_cifra,
-    lectura_cifra_a_cifra,
 )
 from resolutions.domain.etiquetas_del_formato import CEDULA, zonas_de_la_tinta
 
@@ -53,10 +57,38 @@ def test_las_zonas_de_la_tinta_salen_de_la_geometria_del_formulario():
     assert sobre_la_raya[3] < en_la_raya[3] == 1.0
 
 
-def test_la_lectura_cifra_a_cifra_es_otra_clase_de_lector():
-    respuestas = ['{"cifras": ["1", "2"], "cuantas": 2}', '{"cifras": [], "cuantas": 0}', '{"cifras": ["3"], "cuantas": 1}']
-    assert lectura_cifra_a_cifra(respuestas) == "123"
-    assert lectura_cifra_a_cifra(['{"cifras": ["1"], "cuantas": 2}']) == ""
-    # Con el OCR, confirma: dos clases de lector distintas (cifras inventadas).
-    decidida = decidir_la_cifra("la cédula", "4512378", None, cifra_a_cifra="4512378")
+def test_la_tira_pone_los_trazos_en_su_orden_con_blanco_entre_ellos():
+    negro, gris = Image.new("L", (40, 100), 0), Image.new("L", (40, 100), 128)
+    tira = tira_de_los_trazos([negro, gris])
+    assert tira is not None
+    pixeles = list(tira.resize((tira.width, 1), Image.Resampling.BOX).tobytes())
+    negros = [x for x, v in enumerate(pixeles) if v < 100]
+    grises = [x for x, v in enumerate(pixeles) if 100 <= v < 200]
+    assert negros and grises and max(negros) < min(grises)  # en su orden
+    assert any(v > 250 for v in pixeles[max(negros) + 1 : min(grises)])  # blanco entre ellos
+    assert tira_de_los_trazos([]) is None
+
+
+def test_la_cedula_del_ocr_de_cerca_sin_la_fecha_ni_las_cifras_sueltas():
+    # Cifras inventadas: la fecha mal leída arriba y restos de la raya.
+    assert cedula_del_texto_de_cerca("21.4.2016\nNo. 4512378 | 6 | 9") == "4512378"
+    assert cedula_del_texto_de_cerca("No. 4.512.378 de Cartagena") == "4512378"
+    assert cedula_del_texto_de_cerca("15 | 13 | 9") == ""
+    # Dos números distintos igual de largos: ninguno.
+    assert cedula_del_texto_de_cerca("4512378 4512379") == ""
+    assert cedula_del_texto_de_cerca(None) == ""
+
+
+def test_la_tira_y_el_ocr_de_cerca_son_clases_de_lector():
+    # Con el OCR, la tira confirma: dos clases de lector distintas (cifras inventadas).
+    decidida = decidir_la_cifra("la cédula", "4512378", None, en_la_tira="4512378")
     assert decidida.valor == "4512378" and decidida.confirmado
+    # El OCR de cerca cuenta como OCR: con la IA y la tira gana la mayoría
+    # aunque otra lectura de la IA dispute una cifra.
+    decidida = decidir_la_cifra(
+        "la cédula", None, "4512378", otra="4517378", en_la_tira="4512378", ocr_de_cerca="4512378"
+    )
+    assert decidida.valor == "4512378"
+    # Sin OCR de ninguna clase, la IA sola no gana la disputa.
+    decidida = decidir_la_cifra("la cédula", None, "4512378", otra="4517378", en_la_tira="4512378")
+    assert not decidida.valor or not decidida.confirmado

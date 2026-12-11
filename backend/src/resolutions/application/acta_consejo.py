@@ -174,8 +174,9 @@ from ..domain.aprendizaje import libro_de
 from ..domain.certeza_de_campos import Campo
 from ..domain.certeza_de_campos import mismo_valor as mismo_valor_del_dato
 from ..domain.diligencia_en_el_papel import (
-    CIFRA_A_CIFRA_DE_LA_CEDULA,
+    DEL_OCR_DE_CERCA_DE_LA_CEDULA,
     ELECCIONES_IGUALES_DEL_JUEZ,
+    EN_LA_TIRA_DE_LA_CEDULA,
     ESQUEMA_DE_LA_FECHA,
     ESQUEMA_DE_LAS_OPCIONES,
     ESQUEMA_DEL_JUEZ,
@@ -183,14 +184,15 @@ from ..domain.diligencia_en_el_papel import (
     MIRADAS_DEL_JUEZ,
     OPCIONES_DE_LA_CEDULA,
     PEDIDO_DE_LA_DILIGENCIA,
+    PEDIDO_DE_LA_TIRA,
     PEDIDO_DEL_RENGLON_DE_LA_CEDULA,
     PEDIDO_DEL_RENGLON_DE_LA_FECHA,
     PEDIDO_DEL_RENGLON_DEL_CARGO,
     PEDIDO_DEL_RENGLON_DEL_NUMERO,
-    PEDIDO_DEL_TRAZO,
     Comprobacion,
     DatosDeLaDiligencia,
     LoVistoEnElPapel,
+    cedula_del_texto_de_cerca,
     cedulas_por_la_misma_persona,
     cedulas_que_no_casan,
     cedulas_votadas_por_la_persona,
@@ -200,7 +202,6 @@ from ..domain.diligencia_en_el_papel import (
     es_diligencia,
     hace_falta_otra_mirada,
     largo_de_las_cedulas_del_libro,
-    lectura_cifra_a_cifra,
     leer_lo_visto,
     numeros_por_la_serie,
     opciones_de_la_cifra,
@@ -1955,8 +1956,15 @@ class InventariarActa:
         #: para comprobar cada parámetro contra el papel (2026-12-10). Sólo con
         #: «OCR + IA»; sin ella, lo leído queda sin comprobar.
         lector_del_papel: Resumidor | None = None,
+        #: La IA que lee la cédula en la tira de sus trazos separados, como
+        #: paleógrafo y sin la diligencia delante (2026-12-11).
+        paleografo_de_cifras: Resumidor | None = None,
+        #: El OCR de Mistral que lee la cédula en su recorte exacto (2026-12-11).
+        ocr_de_cerca: OcrEngine | None = None,
     ) -> None:
         self._lector_del_papel = lector_del_papel
+        self._paleografo_de_cifras = paleografo_de_cifras
+        self._ocr_de_cerca = ocr_de_cerca
         self._lector_de_marcas = lector_de_marcas
         self._lector_de_anuladas = lector_de_anuladas
         self._motor_de_lectura = motor_de_lectura
@@ -3097,17 +3105,19 @@ class InventariarActa:
             if falta and leidas and (franja := self._franja_de_la_etiqueta(source, por_mirar[indice], campo)) is not None
         ]
 
-        def juzgar(tarea: tuple[int, str, Band, tuple[str, ...]]) -> tuple[list[str], str]:
+        def juzgar(tarea: tuple[int, str, Band, tuple[str, ...]]) -> tuple[list[str], dict[str, str]]:
             indice, campo, franja, leidas = tarea
             pagina = por_mirar[indice].tramo.desde + (por_mirar[indice].acta.pagina or 1) - 1
-            # Primero, cada trazo de la cédula por separado y ampliado: una
-            # lectura más, que el juez ve también entre las candidatas.
-            cifra_a_cifra = self._leer_cifra_a_cifra(source, pagina, campo, preguntar) if campo == ETIQUETA_CEDULA else ""
-            if cifra_a_cifra:
-                leidas = (*leidas, cifra_a_cifra)
+            # Primero, las dos lecturas independientes de la cédula -- la tira
+            # de sus trazos y el OCR de cerca --, que el juez ve también entre
+            # las candidatas.
+            independientes = (
+                self._lecturas_independientes(source, pagina, campo, franja) if campo == ETIQUETA_CEDULA else {}
+            )
+            leidas = (*leidas, *(v for v in dict.fromkeys(independientes.values()) if v not in leidas))
             imagen = self._recorte_de_la_cifra(source, pagina, campo, franja)
             if imagen is None:
-                return [], cifra_a_cifra
+                return [], independientes
             # La segunda mirada, ensanchada: separa las cifras que se tocan
             # (2026-12-11, las cédulas en que todos los lectores perdían una).
             ensanchada = self._recorte_de_la_cifra(source, pagina, campo, franja, ENSANCHE_DE_LA_CIFRA) or imagen
@@ -3133,17 +3143,17 @@ class InventariarActa:
                 limpias = [re.sub(r"\D", "", e) for e in elegidas if re.sub(r"\D", "", e)]
                 if len(limpias) >= ELECCIONES_IGUALES_DEL_JUEZ and len(set(limpias)) < len(limpias):
                     break
-            return elegidas, cifra_a_cifra
+            return elegidas, independientes
 
         if por_juzgar:
             with hilos(hilos_que_esperan_turno(self._workers)) as pool:
-                for (indice, campo, _franja, _leidas), (elegidas, cifra_a_cifra) in zip(
+                for (indice, campo, _franja, _leidas), (elegidas, independientes) in zip(
                     por_juzgar, mapear(pool, juzgar, por_juzgar, self._control), strict=True
                 ):
                     if elegidas:
                         del_juez.setdefault(indice, {})[campo] = elegidas
-                    if cifra_a_cifra:
-                        del_juez.setdefault(indice, {})[CIFRA_A_CIFRA_DE_LA_CEDULA] = [cifra_a_cifra]
+                    for llave, valor in independientes.items():
+                        del_juez.setdefault(indice, {})[llave] = [valor]
         for indice in {*del_juez, *por_forzar}:
             hechos[indice] = recomprobar(indice, del_juez.get(indice, {}))
         if preguntar is not None:
@@ -3218,19 +3228,53 @@ class InventariarActa:
                     del_juez.setdefault(indice, {})[OPCIONES_DE_LA_CEDULA] = elegidas
                     hechos[indice] = recomprobar(indice, del_juez[indice])
 
-    def _leer_cifra_a_cifra(self, source: PageSource, pagina: int, campo: str, preguntar: Callable[..., str]) -> str:
-        """La cifra leída trazo por trazo, cada uno ampliado y por separado (2026-12-11); vacío si no se pudo.
+    def _lecturas_independientes(self, source: PageSource, pagina: int, campo: str, franja: Band) -> dict[str, str]:
+        """Las dos lecturas de la cédula que no saben lo que leyeron los demás, por su llave (2026-12-11).
 
-        El operador: «haz zoom definitivamente en cada área, cada carácter,
-        para poder obtenerlo». La fuente parte la tinta del dato en trazos
-        (``trazos_de_la_cifra``), sin las palabras impresas ni la raya, y la IA
-        lee cada uno sin saber qué leyeron los demás lectores: una lectura
-        independiente. Si un trazo no contesta, no hay lectura.
+        El operador: «haz zoom definitivamente en cada área, cada carácter…
+        haz el esfuerzo que sea necesario». Medido en 15 cédulas difíciles con
+        su verdad: el OCR de Mistral sobre el recorte exacto acierta 7, la IA
+        en la tira de los trazos 6, y entre las dos traen la buena en 9.
         """
-        partir = getattr(source, "trazos_de_la_cifra", None)
+        lecturas: dict[str, str] = {}
+        en_la_tira = self._leer_la_tira(source, pagina, campo)
+        if en_la_tira:
+            lecturas[EN_LA_TIRA_DE_LA_CEDULA] = en_la_tira
+        de_cerca = self._leer_con_el_ocr_de_cerca(source, pagina, campo, franja)
+        if de_cerca:
+            lecturas[DEL_OCR_DE_CERCA_DE_LA_CEDULA] = de_cerca
+        return lecturas
+
+    def _leer_con_el_ocr_de_cerca(self, source: PageSource, pagina: int, campo: str, franja: Band) -> str:
+        """Lo que lee el OCR de Mistral en el recorte exacto de la cifra (``cedula_del_texto_de_cerca``); vacío sin él."""
+        if self._ocr_de_cerca is None:
+            return ""
+        imagen = self._recorte_de_la_cifra(source, pagina, campo, franja)
+        if imagen is None:
+            return ""
+        self._control.check()
+        try:
+            return cedula_del_texto_de_cerca(self._ocr_de_cerca.read(imagen).text)
+        except Cancelled:
+            raise
+        except Exception:  # noqa: BLE001 - sin OCR de cerca, sin esta lectura
+            logger.debug("el OCR de cerca no contestó en la hoja %s", pagina, exc_info=True)
+            return ""
+
+    def _leer_la_tira(self, source: PageSource, pagina: int, campo: str) -> str:
+        """La cifra leída por la IA en la tira de sus trazos, cada uno enderezado, ampliado y separado (2026-12-11).
+
+        La fuente parte la tinta del dato en trazos (``trazos_de_la_cifra``),
+        sin las palabras impresas ni la raya, y los pone en un renglón con
+        blanco entre ellos. El paleógrafo la lee sin saber qué leyeron los
+        demás lectores. Leer cada trazo por separado acertaba 1 de 15: sin sus
+        vecinos, la IA no sabe qué cifra es un trazo partido.
+        """
+        preguntar = getattr(self._paleografo_de_cifras, "preguntar", None)
+        partir = getattr(source, "tira_de_la_cifra", None)
         trozos_de = getattr(source, "trozos_of", None)
         medida_de = getattr(source, "size_of", None)
-        if partir is None or trozos_de is None or medida_de is None:
+        if preguntar is None or partir is None or trozos_de is None or medida_de is None:
             return ""
         try:
             trozos = [(t.texto, t.x0, t.y0, t.x1, t.y1) for t in trozos_de(pagina)]
@@ -3238,7 +3282,7 @@ class InventariarActa:
             banda = banda_del_dato(trozos, ancho, alto, campo)
             if banda is None:
                 return ""
-            imagenes = partir(
+            tira = partir(
                 pagina,
                 Band(*banda),
                 DPI_DE_LOS_TRAZOS,
@@ -3250,26 +3294,23 @@ class InventariarActa:
         except Exception:  # noqa: BLE001 - sin trazos, sin esta lectura
             logger.debug("no se pudo partir la cifra de la hoja %s", pagina, exc_info=True)
             return ""
-        if not imagenes:
+        if not tira:
             return ""
-        respuestas: list[str] = []
-        for imagen in imagenes:
-            self._control.check()
-            try:
-                respuestas.append(
-                    preguntar(
-                        PEDIDO_DEL_TRAZO,
-                        imagenes=(imagen,),
-                        esquema=ESQUEMA_DEL_JUEZ,
-                        validar=responde_al_esquema(ESQUEMA_DEL_JUEZ),
-                    )
+        self._control.check()
+        try:
+            return cifras_del_juez(
+                preguntar(
+                    PEDIDO_DE_LA_TIRA,
+                    imagenes=(tira,),
+                    esquema=ESQUEMA_DEL_JUEZ,
+                    validar=responde_al_esquema(ESQUEMA_DEL_JUEZ),
                 )
-            except Cancelled:
-                raise
-            except Exception:  # noqa: BLE001 - un trazo sin respuesta deja la cifra sin esta lectura
-                logger.debug("un trazo de la cifra de la hoja %s no contestó", pagina, exc_info=True)
-                return ""
-        return lectura_cifra_a_cifra(respuestas)
+            )
+        except Cancelled:
+            raise
+        except Exception:  # noqa: BLE001 - la tira sin respuesta deja la cifra sin esta lectura
+            logger.debug("la tira de la cifra de la hoja %s no contestó", pagina, exc_info=True)
+            return ""
 
     def _recorte_de_la_cifra(
         self, source: PageSource, pagina: int, campo: str, franja: Band, ensanchar: float = 1.0

@@ -507,23 +507,23 @@ class PyMuPDFPageSource:
             return salida.getvalue()
         return pixmap.tobytes("png")
 
-    def trazos_de_la_cifra(
+    def tira_de_la_cifra(
         self,
         page_number: int,
         band: Band,
         dpi: int = 600,
         borrar: tuple[tuple[float, float, float, float], ...] | list[tuple[float, float, float, float]] = (),
         zonas: list[tuple[float, float, float, float]] | tuple[tuple[float, float, float, float], ...] = ((0.0, 0.0, 1.0, 1.0),),
-    ) -> list[bytes]:
-        """Cada trazo de la cifra escrita a mano en ``band``, ampliado y por separado (``trazos_de_la_cifra``).
+    ) -> bytes | None:
+        """La cifra escrita a mano en ``band``, trazo por trazo, enderezada y en una tira (``trazos_de_la_cifra``).
 
         ``borrar``: las palabras impresas de la banda, en fracciones de ella;
         ``zonas``: dónde puede ir sólo la tinta del dato (``zonas_de_la_tinta``).
-        Vacío si la tinta no se deja partir en trazos.
+        ``None`` si la tinta no se deja partir en trazos.
         """
-        from .trazos_de_la_cifra import trazos_en_jpeg
+        from .trazos_de_la_cifra import tira_en_jpeg
 
-        return trazos_en_jpeg(self.render(page_number, band, dpi), borrar, zonas)
+        return tira_en_jpeg(self.render(page_number, band, dpi), borrar, zonas)
 
     def render_girada(self, page_number: int, band: Band | None = None, dpi: int = 200) -> bytes:
         """La banda de la página girada media vuelta: el renglón de una hoja escaneada de cabeza.
