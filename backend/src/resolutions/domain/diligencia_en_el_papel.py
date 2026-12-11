@@ -171,9 +171,7 @@ def fechas_de_la_resolucion(textos: Sequence[str]) -> list[date]:
 
 
 #: Las clases de lector que son la IA: la hoja, el cuerpo de cerca y el renglón de la etiqueta.
-_LA_IA = frozenset({"la IA", "la IA de cerca", "la IA en su renglón", "la IA en la tira"})
-#: Las clases de lector que son OCR: el de la hoja y el que mira sólo el recorte de la cifra.
-_EL_OCR = frozenset({"el OCR", "el OCR de cerca"})
+_LA_IA = frozenset({"la IA", "la IA de cerca", "la IA en su renglón"})
 
 #: Lo que la IA dice cuando hay tinta pero no se entiende.
 ILEGIBLE = "?"
@@ -770,15 +768,18 @@ def decidir_la_cifra(
     ``de_las_opciones``: lo que eligió el juez de opciones cerradas
     (``opciones_de_la_cifra``); va antes del voto a la fuerza.
 
-    ``en_la_tira``: lo que lee la IA en la tira de los trazos de la cifra,
-    cada uno enderezado, ampliado y separado de los demás por blanco
-    (``PEDIDO_DE_LA_TIRA``): una clase de lector más, «la IA en la tira».
+    ``en_la_tira`` y ``ocr_de_cerca``: **lecturas de apoyo**. La de la IA en
+    la tira de los trazos de la cifra (``PEDIDO_DE_LA_TIRA``) y la del OCR de
+    Mistral en su recorte exacto (``cedula_del_texto_de_cerca``). Se dicen en
+    la nota, son candidatas del juez y votan en el esfuerzo, pero **no
+    confirman ni hacen mayoría, ni respaldan solas lo que elige el juez**. En
+    la prueba de 45 hojas del 2026-12-11, contadas como clases, confirmaron
+    dos cédulas falsas: se equivocan juntas -- el «3» cursivo leído «8», la
+    cifra tenue perdida -- y el OCR de cerca repite el error del OCR.
 
-    ``ocr_de_cerca``: lo que lee el OCR de Mistral en el recorte exacto de la
-    cifra (``cedula_del_texto_de_cerca``): «el OCR de cerca», que cuenta como
-    OCR en la mayoría y en la regla de las tres clases. Medido el 2026-12-11
-    sobre 15 cédulas difíciles con su verdad: el OCR de cerca acierta 7, la
-    tira 6, y entre los dos traen la buena en 9; el trazo suelto, 1.
+    Una cédula con una cifra menos que las del libro (``largo_del_libro``)
+    no queda confirmada si otra lectura la trae entera: pasa al juez y al
+    esfuerzo (UPD3859677, hoja 329: cuatro lectores perdieron el mismo «0»).
     """
 
     def cifras(valor: str | None) -> str:
@@ -796,20 +797,23 @@ def decidir_la_cifra(
         ("la IA de cerca", cifras(otra)),
         # La IA mirando sólo el renglón de la etiqueta (2026-12-11).
         ("la IA en su renglón", cifras(en_su_renglon)),
-        # La tira de los trazos separados y el OCR sobre el recorte exacto (2026-12-11).
-        ("la IA en la tira", cifras(en_la_tira)),
-        ("el OCR de cerca", cifras(ocr_de_cerca)),
     ):
         if valor:
             clases.setdefault(valor, set()).add(clase)
+    # Las lecturas de apoyo: en la nota, en el juez y en el esfuerzo; no en la
+    # evidencia (``clases``).
+    todas = {valor: set(quienes) for valor, quienes in clases.items()}
+    for clase, valor in (("la IA en la tira", cifras(en_la_tira)), ("el OCR de cerca", cifras(ocr_de_cerca))):
+        if valor:
+            todas.setdefault(valor, set()).add(clase)
     leido = cifras(extraido)
-    leidos = tuple(sorted(clases))
-    if not clases:
+    leidos = tuple(sorted(todas))
+    if not todas:
         if visto is not None and visto.strip() == "" and not extraido:
             return Decision(None, True)
         return Decision(None, False, f"{campo}: no se leyó en el papel: queda en N/A, revíselo en el papel", True)
     con_evidencia = [valor for valor, quienes in clases.items() if len(quienes) >= 2]
-    dicho = "; ".join(f"{' y '.join(sorted(quienes))} «{valor}»" for valor, quienes in sorted(clases.items()))
+    dicho = "; ".join(f"{' y '.join(sorted(quienes))} «{valor}»" for valor, quienes in sorted(todas.items()))
     if len(con_evidencia) == 2:
         # Dos pares de lectores, y uno perdió una cifra de la del otro: «234567»
         # del OCR y la IA frente a «1234567» del OCR y la IA de cerca (cifras de
@@ -817,6 +821,9 @@ def decidir_la_cifra(
         corta, larga = sorted(con_evidencia, key=len)
         if le_falta_una_cifra(corta, larga):
             con_evidencia = [larga]
+    if len(con_evidencia) == 1 and _le_falta_al_largo_del_libro(con_evidencia[0], clases, largo_del_libro):
+        dicho = f"{dicho} (a «{con_evidencia[0]}» le falta una cifra al largo de las cédulas del libro)"
+        con_evidencia = []
     if len(con_evidencia) == 1:
         valor = con_evidencia[0]
         # La lectura que perdió una cifra no disputa a la entera; la que trae una
@@ -834,12 +841,12 @@ def decidir_la_cifra(
         limpias = clases[valor] - en_contra
         if (
             disputa
-            and limpias & _EL_OCR
+            and "el OCR" in limpias
             and limpias & _LA_IA
             and all(len(clases[otro]) < len(clases[valor]) for otro in disputa)
             and not any(le_falta_una_cifra(valor, otro) for otro in disputa)
         ):
-            original = next((v for v in (extraido, visto, otra, en_su_renglon, ocr_de_cerca) if v and cifras(v) == valor), valor)
+            original = next((v for v in (extraido, visto, otra, en_su_renglon) if v and cifras(v) == valor), valor)
             quienes = " y ".join(sorted(clases[valor]))
             contra = "; ".join(f"{' y '.join(sorted(clases[otro]))} «{otro}»" for otro in sorted(disputa))
             return Decision(
@@ -851,9 +858,9 @@ def decidir_la_cifra(
             )
         # Tres clases o más que coinciden, con el OCR entre ellas: las tres
         # miradas de la IA solas no le ganan al OCR.
-        if not disputa or (len(clases[valor]) >= 3 and clases[valor] & _EL_OCR):
+        if not disputa or (len(clases[valor]) >= 3 and "el OCR" in clases[valor]):
             original = next(
-                (v for v in (extraido, visto, otra, en_su_renglon, ocr_de_cerca) if v and cifras(v) == valor), valor
+                (v for v in (extraido, visto, otra, en_su_renglon) if v and cifras(v) == valor), valor
             )
             quienes = " y ".join(sorted(clases[valor]))
             nota = None if leido == valor else f"{campo}: se leyó «{extraido or 'nada'}» y el papel dice «{valor}» ({quienes})"
@@ -861,7 +868,7 @@ def decidir_la_cifra(
         return (
             _por_el_juez(campo, clases, [cifras(v) for v in del_juez], dicho, leidos, largo_del_libro)
             or _por_las_opciones(campo, [cifras(v) for v in de_las_opciones], dicho, leidos)
-            or _a_la_fuerza(campo, clases, [cifras(v) for v in del_juez], dicho, leidos, forzar, largo_del_libro)
+            or _a_la_fuerza(campo, todas, [cifras(v) for v in del_juez], dicho, leidos, forzar, largo_del_libro)
             or Decision(
                 None,
                 False,
@@ -873,13 +880,20 @@ def decidir_la_cifra(
     return (
         _por_el_juez(campo, clases, [cifras(v) for v in del_juez], dicho, leidos, largo_del_libro)
         or _por_las_opciones(campo, [cifras(v) for v in de_las_opciones], dicho, leidos)
-        or _a_la_fuerza(campo, clases, [cifras(v) for v in del_juez], dicho, leidos, forzar, largo_del_libro)
+        or _a_la_fuerza(campo, todas, [cifras(v) for v in del_juez], dicho, leidos, forzar, largo_del_libro)
     ) or Decision(
         None,
         False,
         f"{campo}: {dicho}: ninguna lectura la confirma otra: queda en N/A, revíselo en el papel",
         True,
         leidos,
+    )
+
+
+def _le_falta_al_largo_del_libro(valor: str, clases: Mapping[str, set[str]], largo_del_libro: int | None) -> bool:
+    """``valor`` tiene una cifra menos que las cédulas del libro y otra lectura lo trae entero."""
+    return bool(largo_del_libro) and len(valor) == largo_del_libro - 1 and any(
+        len(otro) == largo_del_libro and le_falta_una_cifra(valor, otro) for otro in clases
     )
 
 

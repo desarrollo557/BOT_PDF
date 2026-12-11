@@ -202,6 +202,7 @@ from ..domain.diligencia_en_el_papel import (
     es_diligencia,
     hace_falta_otra_mirada,
     largo_de_las_cedulas_del_libro,
+    le_falta_una_cifra,
     leer_lo_visto,
     numeros_por_la_serie,
     opciones_de_la_cifra,
@@ -3012,21 +3013,38 @@ class InventariarActa:
         # Cuántas cifras llevan las cédulas del libro: la lectura que perdió
         # una no le gana a la entera (2026-12-11).
         largo_del_libro = largo_de_las_cedulas_del_libro([hecho.cedulas_leidas for hecho in hechos.values()])
-        self._juzgar_las_cifras(source, por_mirar, hechos, lambda indice, del_juez: comprobar_la_diligencia(
-            leido_de(por_mirar[indice]),
-            vistos[indice],
-            textos_de(por_mirar[indice]),
-            segundas.get(indice),
-            renglones.get(indice),
-            por_etiqueta.get(indice),
-            ocr_por_etiqueta.get(indice),
-            del_juez,
-            # El último escalón: la cédula que tiene lecturas no queda vacía
-            # (el operador, 2026-12-11: «obligado a procesar una cédula por
-            # más difícil que sea»).
-            forzar=True,
-            largo_del_libro=largo_del_libro,
-        ))
+
+        def recomprobar(
+            indice: int, del_juez: Mapping[str, Sequence[str]], forzar: bool = True
+        ) -> Comprobacion:
+            return comprobar_la_diligencia(
+                leido_de(por_mirar[indice]),
+                vistos[indice],
+                textos_de(por_mirar[indice]),
+                segundas.get(indice),
+                renglones.get(indice),
+                por_etiqueta.get(indice),
+                ocr_por_etiqueta.get(indice),
+                del_juez,
+                # El último escalón: la cédula que tiene lecturas no queda vacía
+                # (el operador, 2026-12-11: «obligado a procesar una cédula por
+                # más difícil que sea»).
+                forzar=forzar,
+                largo_del_libro=largo_del_libro,
+            )
+
+        # La cédula que la primera pasada dio por buena con una cifra menos que
+        # las del libro, si otra lectura la trae entera: otra vez, con el largo
+        # (UPD3859677 hoja 329, 2026-12-11). Sin forzar: queda vacía y pasa por
+        # el juez y el esfuerzo como las demás.
+        if largo_del_libro:
+            for indice, hecho in list(hechos.items()):
+                cedula = re.sub(r"\D", "", hecho.datos.cedula or "")
+                if len(cedula) == largo_del_libro - 1 and any(
+                    len(otra) == largo_del_libro and le_falta_una_cifra(cedula, otra) for otra in hecho.cedulas_leidas
+                ):
+                    hechos[indice] = recomprobar(indice, {}, False)
+        self._juzgar_las_cifras(source, por_mirar, hechos, recomprobar)
         confirmados = corregidos = en_duda = sin_mirar = 0
         for indice, (lectura, visto) in enumerate(zip(por_mirar, vistos, strict=True)):
             if visto is None:

@@ -10,8 +10,10 @@ Qué fija:
   entre ellos;
 * ``cedula_del_texto_de_cerca`` saca la cédula de lo que el OCR leyó del
   recorte, sin la fecha de arriba ni las cifras sueltas;
-* la tira y el OCR de cerca son clases de lector, y el OCR de cerca cuenta
-  como OCR.
+* la tira y el OCR de cerca son lecturas de apoyo: se dicen y votan en el
+  esfuerzo, pero no confirman ni hacen mayoría;
+* la cédula con una cifra menos que las del libro no se confirma si otra
+  lectura la trae entera.
 """
 
 from __future__ import annotations
@@ -79,16 +81,30 @@ def test_la_cedula_del_ocr_de_cerca_sin_la_fecha_ni_las_cifras_sueltas():
     assert cedula_del_texto_de_cerca(None) == ""
 
 
-def test_la_tira_y_el_ocr_de_cerca_son_clases_de_lector():
-    # Con el OCR, la tira confirma: dos clases de lector distintas (cifras inventadas).
-    decidida = decidir_la_cifra("la cédula", "4512378", None, en_la_tira="4512378")
-    assert decidida.valor == "4512378" and decidida.confirmado
-    # El OCR de cerca cuenta como OCR: con la IA y la tira gana la mayoría
-    # aunque otra lectura de la IA dispute una cifra.
+def test_la_tira_y_el_ocr_de_cerca_apoyan_pero_no_confirman():
+    # Cifras inventadas. El OCR de cerca repite el error del OCR: juntos no confirman.
+    decidida = decidir_la_cifra("la cédula", "4512378", None, ocr_de_cerca="4512378")
+    assert decidida.valor is None and not decidida.confirmado
+    # La tira y el OCR de cerca, juntos frente a la IA de cerca, no hacen mayoría.
     decidida = decidir_la_cifra(
-        "la cédula", None, "4512378", otra="4517378", en_la_tira="4512378", ocr_de_cerca="4512378"
+        "la cédula", None, "8512378", otra="3512378", en_la_tira="8512378", ocr_de_cerca="8512378"
     )
-    assert decidida.valor == "4512378"
-    # Sin OCR de ninguna clase, la IA sola no gana la disputa.
-    decidida = decidir_la_cifra("la cédula", None, "4512378", otra="4517378", en_la_tira="4512378")
-    assert not decidida.valor or not decidida.confirmado
+    assert decidida.valor is None
+    # Pero se dicen en la nota y quedan entre las lecturas, para el juez y el esfuerzo.
+    assert "la IA en la tira" in decidida.nota and "8512378" in decidida.leidos
+    forzada = decidir_la_cifra(
+        "la cédula", None, "8512378", otra="3512378", en_la_tira="8512378", ocr_de_cerca="8512378", forzar=(5, 11)
+    )
+    assert forzada.valor == "8512378" and not forzada.confirmado
+
+
+def test_la_cedula_con_una_cifra_menos_que_las_del_libro_no_se_confirma():
+    # Cifras inventadas: el OCR, la IA y la IA de cerca pierden el mismo «0»;
+    # la IA en su renglón la trae entera. Tres clases ganan la disputa...
+    sin_largo = decidir_la_cifra("la cédula", "451278", "451278", otra="451278", en_su_renglon="4512078")
+    assert sin_largo.valor == "451278" and sin_largo.confirmado
+    # ...salvo que al número le falte una cifra al largo de las cédulas del libro.
+    con_largo = decidir_la_cifra(
+        "la cédula", "451278", "451278", otra="451278", en_su_renglon="4512078", largo_del_libro=7
+    )
+    assert con_largo.valor is None and "le falta una cifra" in con_largo.nota
