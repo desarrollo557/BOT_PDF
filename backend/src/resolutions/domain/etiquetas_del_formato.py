@@ -103,6 +103,57 @@ def franja_de_la_etiqueta(renglones: Sequence[tuple[str, float]], campo: str) ->
     return max(0.0, arriba - ARRIBA_DEL_RENGLON), min(1.0, arriba + ABAJO_DEL_RENGLON)
 
 
+#: La palabra impresa tras la que va escrito el dato, y la que la precede en su
+#: renglón: «Ciudadanía No. ____», «Posesión No. ____».
+ANCLA_DEL_DATO: dict[str, tuple[str, ...]] = {
+    CEDULA: ("CIUDADAN", "CEDULA"),
+    NUMERO_DE_LA_DILIGENCIA: ("POSESION",),
+}
+#: El recorte exacto de la cifra escrita: desde el final de «No.» este ancho de
+#: la hoja; y por encima del renglón tantas alturas de renglón, porque la mano
+#: escribe a menudo la cifra montada sobre la raya (UPD3859677, 2026-12-11).
+ANCHO_DEL_DATO = 0.26
+RENGLONES_SOBRE_EL_DATO = 2.2
+RENGLONES_BAJO_EL_DATO = 0.8
+
+
+def banda_del_dato(
+    trozos: Sequence[tuple[str, float, float, float, float]], ancho: float, alto: float, campo: str
+) -> tuple[float, float, float, float] | None:
+    """Dónde está escrita a mano la cifra del ``campo``: justo tras el «No.» de su etiqueta, en fracciones (x0, y0, x1, y1).
+
+    ``trozos``: (texto, x0, y0, x1, y1) de cada palabra de la capa, en puntos.
+    Se busca la palabra del ancla («Ciudadanía») y, en su mismo renglón y a su
+    derecha, «No.»; sin «No.» legible, el final del ancla. ``None`` si la capa
+    no trae el ancla: entonces vale la franja del renglón entero.
+    """
+    if not ancho or not alto:
+        return None
+    ordenados = sorted(trozos, key=lambda t: (t[2], t[1]))
+    # El ancla más precisa primero: «Ciudadanía» antes que «Cédula», que va
+    # más a la izquierda en el mismo renglón.
+    halladas = (
+        next((t for t in ordenados if ancla in _compacto(t[0])), None) for ancla in ANCLA_DEL_DATO.get(campo, ())
+    )
+    for _texto, _x0, y0, x1, y1 in (t for t in halladas if t is not None):
+        alto_del_renglon = max(y1 - y0, 1.0)
+        siguiente = [
+            t
+            for t in trozos
+            if abs(t[2] - y0) < alto_del_renglon and t[1] >= x1 - 2 and re.fullmatch(r"N[O0º°]?\W*", _compacto(t[0]) or "-")
+            and t[1] - x1 < 60
+        ]
+        # Desde el «No.» mismo: la cifra montada sobre la raya empieza encima de él.
+        desde = min(siguiente, key=lambda t: t[1])[1] if siguiente else x1
+        return (
+            max(0.0, (desde - 8) / ancho),
+            max(0.0, (y0 - RENGLONES_SOBRE_EL_DATO * alto_del_renglon) / alto),
+            min(1.0, desde / ancho + ANCHO_DEL_DATO),
+            min(1.0, (y1 + RENGLONES_BAJO_EL_DATO * alto_del_renglon) / alto),
+        )
+    return None
+
+
 #: Las cifras que siguen a la etiqueta de la cédula en un renglón leído: «Cédula
 #: de Ciudadanía No. 2.580.976 Expedida en…», también con espacios o puntos
 #: entre las cifras.
