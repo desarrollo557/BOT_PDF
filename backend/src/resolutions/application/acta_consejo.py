@@ -174,9 +174,11 @@ from ..domain.aprendizaje import libro_de
 from ..domain.certeza_de_campos import Campo
 from ..domain.certeza_de_campos import mismo_valor as mismo_valor_del_dato
 from ..domain.diligencia_en_el_papel import (
+    ESQUEMA_DE_LA_FECHA,
     ESQUEMA_DEL_RENGLON,
     PEDIDO_DE_LA_DILIGENCIA,
     PEDIDO_DEL_RENGLON_DE_LA_CEDULA,
+    PEDIDO_DEL_RENGLON_DE_LA_FECHA,
     PEDIDO_DEL_RENGLON_DEL_CARGO,
     PEDIDO_DEL_RENGLON_DEL_NUMERO,
     DatosDeLaDiligencia,
@@ -184,17 +186,22 @@ from ..domain.diligencia_en_el_papel import (
     cedulas_que_no_casan,
     comprobar_la_diligencia,
     es_diligencia,
-    es_respuesta_del_renglon,
     hace_falta_otra_mirada,
     leer_lo_visto,
     numeros_por_la_serie,
+    responde_al_esquema,
 )
 from ..domain.doble_lectura import decidir_con_la_ia
 from ..domain.estandar_de_nombres import titulo_canonico
 from ..domain.etiquetas_del_formato import CARGO as ETIQUETA_CARGO
 from ..domain.etiquetas_del_formato import CEDULA as ETIQUETA_CEDULA
+from ..domain.etiquetas_del_formato import FECHA_DE_LA_DILIGENCIA as ETIQUETA_FECHA
 from ..domain.etiquetas_del_formato import NUMERO_DE_LA_DILIGENCIA as ETIQUETA_NUMERO
-from ..domain.etiquetas_del_formato import franja_de_la_etiqueta
+from ..domain.etiquetas_del_formato import (
+    cedula_del_renglon,
+    franja_de_la_etiqueta,
+    trae_la_etiqueta,
+)
 from ..domain.fechas import fechas_de
 from ..domain.ficha_de_la_hoja import (
     ABRE,
@@ -2833,7 +2840,7 @@ class InventariarActa:
                 preguntar = getattr(self._lector_del_papel, "preguntar", None) if esquema else None
                 if preguntar is not None:
                     return leer_lo_visto(
-                        preguntar(pedido, imagenes=(imagen,), esquema=esquema, validar=es_respuesta_del_renglon)
+                        preguntar(pedido, imagenes=(imagen,), esquema=esquema, validar=responde_al_esquema(esquema))
                     )
                 return leer_lo_visto(self._lector_del_papel.resumir(pedido, imagen=imagen))
             except Cancelled:
@@ -2911,16 +2918,26 @@ class InventariarActa:
                 (indice, campo, franja)
                 for indice, hecho in hechos.items()
                 if "en_blanco" not in hecho.confirmados
-                for campo, falta in ((ETIQUETA_CEDULA, not hecho.datos.cedula), (ETIQUETA_NUMERO, not hecho.datos.numero))
+                for campo, falta in (
+                    (ETIQUETA_CEDULA, not hecho.datos.cedula),
+                    (ETIQUETA_NUMERO, not hecho.datos.numero),
+                    # La fecha que el papel no confirmó: la del renglón de «En
+                    # Cartagena, a los …», no la de la resolución (la 603).
+                    (ETIQUETA_FECHA, "la fecha" not in hecho.confirmados),
+                )
                 if falta and (franja := self._franja_de_la_etiqueta(source, por_mirar[indice], campo)) is not None
             ]
-            pedidos = {ETIQUETA_CEDULA: PEDIDO_DEL_RENGLON_DE_LA_CEDULA, ETIQUETA_NUMERO: PEDIDO_DEL_RENGLON_DEL_NUMERO}
+            pedidos = {
+                ETIQUETA_CEDULA: (PEDIDO_DEL_RENGLON_DE_LA_CEDULA, ESQUEMA_DEL_RENGLON),
+                ETIQUETA_NUMERO: (PEDIDO_DEL_RENGLON_DEL_NUMERO, ESQUEMA_DEL_RENGLON),
+                ETIQUETA_FECHA: (PEDIDO_DEL_RENGLON_DE_LA_FECHA, ESQUEMA_DE_LA_FECHA),
+            }
 
             def leer_la_etiqueta(tarea: tuple[int, str, Band]) -> tuple[LoVistoEnElPapel | None, str]:
                 indice, campo, franja = tarea
                 lectura = por_mirar[indice]
                 return (
-                    mirar(lectura, franja, DPI_DEL_CUERPO_DEL_PAPEL, pedidos[campo], ESQUEMA_DEL_RENGLON),
+                    mirar(lectura, franja, DPI_DEL_CUERPO_DEL_PAPEL, *pedidos[campo]),
                     self._ocr_de_la_franja(source, lectura, franja),
                 )
 
@@ -3880,7 +3897,7 @@ class InventariarActa:
             except Exception:  # noqa: BLE001 - se queda sin cédula, y lo dice
                 logger.warning("no se pudo leer la zona de la cédula de la página %s", pagina, exc_info=True)
                 continue
-            cedula = cedula_leida(texto) or _cedula_suelta(texto)
+            cedula = cedula_leida(texto) or _cedula_suelta(texto) or cedula_del_renglon(texto, solo_tras_la_etiqueta=True)
             if cedula:
                 lectura.acta = replace(lectura.acta, cedula=cedula)
                 lectura.razonado.append(
@@ -5916,8 +5933,13 @@ def _cedula_suelta(texto: str) -> str | None:
 
 
 def _banda_de_la_cedula(trozos, ancho: float, alto: float) -> Band | None:
-    """La franja de la cédula en la hoja: del renglón de «portador» al de «juramento»."""
-    arriba = [t.y0 for t in trozos if "portador" in t.texto.lower()]
+    """La franja de la cédula en la hoja: del renglón de «portador», o de su etiqueta, al de «juramento».
+
+    Desde el 2026-12-11 también la etiqueta del catálogo («Cédula de
+    Ciudadanía No.», ``etiquetas_del_formato``): el formato que la imprime sin
+    «portador» delante quedaba sin zona y sin cédula.
+    """
+    arriba = [t.y0 for t in trozos if "portador" in t.texto.lower() or trae_la_etiqueta(t.texto, ETIQUETA_CEDULA)]
     if not arriba or not alto:
         return None
     desde = min(arriba)

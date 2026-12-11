@@ -50,6 +50,12 @@ ETIQUETAS: dict[str, tuple[str, ...]] = {
     FECHA_DE_LA_DILIGENCIA: ("En Cartagena, a los", "días del mes de"),
 }
 
+#: Las palabras sueltas que también delatan la etiqueta, para la capa que la
+#: trae partida en trozos («Cédula» en uno y «de Ciudadanía» en otro).
+PALABRAS_DE_LA_ETIQUETA: dict[str, tuple[str, ...]] = {
+    CEDULA: ("CEDULA", "CIUDADANIA"),
+}
+
 #: Cuánto de la hoja se toma por encima y por debajo del borde superior del
 #: renglón de la etiqueta: la cifra a mano sube sobre la raya y baja de ella.
 ARRIBA_DEL_RENGLON = 0.02
@@ -79,6 +85,16 @@ def altura_de_la_etiqueta(renglones: Sequence[tuple[str, float]], campo: str) ->
     return None
 
 
+def trae_la_etiqueta(texto: str | None, campo: str) -> bool:
+    """Si el trozo de la capa trae la etiqueta del ``campo``, entera o una de sus palabras sueltas."""
+    compacto = _compacto(texto)
+    if not compacto:
+        return False
+    return any(_compacto(etiqueta) in compacto for etiqueta in ETIQUETAS.get(campo, ())) or any(
+        palabra in compacto for palabra in PALABRAS_DE_LA_ETIQUETA.get(campo, ())
+    )
+
+
 def franja_de_la_etiqueta(renglones: Sequence[tuple[str, float]], campo: str) -> tuple[float, float] | None:
     """De qué alto a qué alto de la hoja se lee el dato de la etiqueta del ``campo``: su renglón, con holgura."""
     arriba = altura_de_la_etiqueta(renglones, campo)
@@ -96,11 +112,20 @@ _CIFRAS = re.compile(r"(?:\d[\s.,']{0,2}){5,12}")
 CIFRAS_DE_UNA_CEDULA = (5, 11)
 
 
-def cedula_del_renglon(texto: str | None) -> str | None:
-    """Las cifras de la cédula en lo leído del renglón de su etiqueta; ``None`` si no hay un número con largo de cédula."""
+def cedula_del_renglon(texto: str | None, *, solo_tras_la_etiqueta: bool = False) -> str | None:
+    """Las cifras de la cédula en lo leído del renglón de su etiqueta; ``None`` si no hay un número con largo de cédula.
+
+    ``solo_tras_la_etiqueta``: sin la etiqueta en lo leído no se toma ningún
+    número -- para la zona ancha, donde hay otras cifras --.
+    """
     plano = unicodedata.normalize("NFD", texto or "").encode("ascii", "ignore").decode().upper()
     hallado = _TRAS_LA_CEDULA.search(plano)
-    candidatas = [hallado.group(1)] if hallado else sorted(_CIFRAS.findall(plano), key=len, reverse=True)
+    if hallado:
+        candidatas = [hallado.group(1)]
+    elif solo_tras_la_etiqueta:
+        return None
+    else:
+        candidatas = sorted(_CIFRAS.findall(plano), key=len, reverse=True)
     for candidata in candidatas:
         cifras = re.sub(r"\D", "", candidata)
         if CIFRAS_DE_UNA_CEDULA[0] <= len(cifras) <= CIFRAS_DE_UNA_CEDULA[1]:

@@ -30,7 +30,7 @@ from __future__ import annotations
 import difflib
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -46,6 +46,7 @@ from .acta_grado import (
 from .esqueleto_de_nombres import es_cargo_con_sentido, quitar_como_fue_nombrado
 from .etiquetas_del_formato import (
     CEDULA,
+    FECHA_DE_LA_DILIGENCIA,
     NUMERO_DE_LA_DILIGENCIA,
     cedula_del_renglon,
     numero_del_renglon,
@@ -109,6 +110,51 @@ def es_respuesta_del_renglon(texto: str) -> bool:
     except (TypeError, ValueError):
         return False
     return isinstance(datos, dict) and all(isinstance(datos.get(llave), str) for llave in ("cedula", "numero"))
+
+
+#: El renglón de la fecha de la diligencia, «En Cartagena, a los __ días del mes
+#: de __ de 19__»: no la de la resolución que lo nombró («de fecha …»), que va
+#: más abajo y es la que el OCR leía (UPD3859677, la 603, 2026-12-11).
+PEDIDO_DEL_RENGLON_DE_LA_FECHA = (
+    "En esta franja de la diligencia, copia la fecha escrita tras «En Cartagena, a los»: en \"dia\" el día "
+    "como está escrito, en \"mes\" el mes y en \"anio\" el año entero (el «19» impreso con las cifras a mano). "
+    "No copies la fecha de la resolución («de fecha»)."
+)
+ESQUEMA_DE_LA_FECHA = {
+    "type": "object",
+    "properties": {"dia": {"type": "string"}, "mes": {"type": "string"}, "anio": {"type": "string"}},
+    "required": ["dia", "mes", "anio"],
+    "additionalProperties": False,
+}
+
+
+def responde_al_esquema(esquema: Mapping) -> Callable[[str], bool]:
+    """Si la respuesta es un objeto con cada llave que ``esquema`` exige, en texto: lo demás no va a la caché."""
+    requeridas = tuple(esquema.get("required", ()))
+
+    def valida(texto: str) -> bool:
+        try:
+            datos = json.loads(texto)
+        except (TypeError, ValueError):
+            return False
+        return isinstance(datos, dict) and all(isinstance(datos.get(llave), str) for llave in requeridas)
+
+    return valida
+
+
+#: «por Resolución No. 8 de fecha 18 de junio de 1951»: la fecha que sigue.
+_DE_FECHA = re.compile(r"DE\W{1,3}FECHA\W+(.{4,60})")
+
+
+def fechas_de_la_resolucion(textos: Sequence[str]) -> list[date]:
+    """La fecha de la resolución que nombró al posesionado, en cada lectura de la hoja que la trae."""
+    halladas: list[date] = []
+    for texto in textos:
+        for encontrado in _DE_FECHA.finditer(_plano(texto or "")):
+            fecha = fecha_en_toda_la_hoja(encontrado.group(1))
+            if fecha is not None:
+                halladas.append(fecha[0])
+    return halladas
 
 
 #: Las clases de lector que son la IA: la hoja, el cuerpo de cerca y el renglón de la etiqueta.
@@ -872,23 +918,65 @@ def comprobar_la_diligencia(
         ),
     )
     fecha = leido.fecha
-    if visto.fecha is not None:
-        antes = f"se leyó {leido.fecha:%d-%m-%Y} y " if leido.fecha else ""
-        if leido.fecha == visto.fecha or (leido.fecha and otra.fecha == leido.fecha):
-            confirmados.add("la fecha")
-        elif otra.fecha == visto.fecha:
-            confirmados.add("la fecha")
-            notas.append(f"la fecha: {antes}el papel dice «{visto.fecha_escrita}», dos veces")
-            fecha = visto.fecha
-        elif leido.fecha is None:
+    # Las miradas al renglón de su etiqueta, «En Cartagena, a los …»: la IA y el OCR.
+    de_la_fecha = por_etiqueta.get(FECHA_DE_LA_DILIGENCIA)
+    del_renglon = de_la_fecha.fecha if de_la_fecha is not None else None
+    del_ocr_del_renglon = [
+        hallada[0]
+        for texto in ocr_por_etiqueta.get(FECHA_DE_LA_DILIGENCIA, ())
+        if (hallada := fecha_en_toda_la_hoja(_plano(texto))) is not None
+    ]
+    miradas = [f for f in (otra.fecha, del_renglon, *del_ocr_del_renglon) if f is not None]
+    # Lo leído que es la fecha de la resolución que lo nombró, y que ninguna
+    # mirada al papel repite, no es la fecha de la diligencia: el OCR toma la
+    # primera fecha entera de la hoja y la de la diligencia va en letras a mano
+    # (la 603: «a los veintiún días del mes de junio» y «de fecha 18 de junio»).
+    def dia_y_mes(f: date) -> tuple[int, int]:
+        return f.day, f.month
+
+    base = leido.fecha
+    de_la_resolucion = None
+    if (
+        base is not None
+        and dia_y_mes(base) in {dia_y_mes(f) for f in fechas_de_la_resolucion(textos)}
+        and all(dia_y_mes(f) != dia_y_mes(base) for f in (visto.fecha, *miradas) if f is not None)
+    ):
+        de_la_resolucion = (
+            f"la fecha: se leyó {base:%d-%m-%Y}, que es la de la resolución que lo nombró y no la de la diligencia"
+        )
+        base = None
+    escrita = visto.fecha_escrita or (de_la_fecha.fecha_escrita if de_la_fecha is not None else None)
+    antes = f"se leyó {leido.fecha:%d-%m-%Y} y " if leido.fecha else ""
+    repetida = next((f for i, f in enumerate(miradas) if f in miradas[i + 1 :]), None)
+    if base is not None and (base == visto.fecha or base in miradas):
+        confirmados.add("la fecha")
+    elif visto.fecha is not None and visto.fecha in miradas:
+        confirmados.add("la fecha")
+        notas.append(f"la fecha: {antes}el papel dice «{escrita}», dos veces")
+        fecha = visto.fecha
+    elif repetida is not None:
+        confirmados.add("la fecha")
+        notas.append(f"la fecha: {antes}el renglón de la fecha dice {repetida:%d-%m-%Y}, dos veces")
+        fecha = repetida
+    elif visto.fecha is not None:
+        if base is None:
             dudas.append(f"la fecha: el papel dice «{visto.fecha_escrita}»; se dejó lo del papel: revíselo en el papel")
             fecha = visto.fecha
         else:
             dudas.append(
                 f"la fecha: {antes}el papel parece decir «{visto.fecha_escrita}» (una sola vez): queda lo leído, revíselo en el papel"
             )
+    elif base is None and del_renglon is not None:
+        dudas.append(f"la fecha: el renglón de la fecha dice «{escrita}»; se dejó lo del papel: revíselo en el papel")
+        fecha = del_renglon
     elif visto.fecha_escrita and ILEGIBLE in visto.fecha_escrita:
         dudas.append(f"la fecha: en el papel no se entiende entera («{visto.fecha_escrita}»): revíselo en el papel")
+    if de_la_resolucion is not None:
+        # Con la del papel confirmada basta decirlo; sin ella, a Revisión.
+        if "la fecha" in confirmados:
+            notas.append(de_la_resolucion)
+        else:
+            dudas.append(f"{de_la_resolucion}: revísela en el papel")
 
     # Un formulario con tinta nunca está «sin diligenciar» (UPD3859677, el 189:
     # tres lecturas del OCR ganaron a la IA porque ninguna ve la letra a mano).

@@ -104,3 +104,67 @@ def test_el_renglon_de_la_etiqueta_contesta_en_su_esquema():
     assert not es_respuesta_del_renglon("La cédula es 1234567")
     assert not es_respuesta_del_renglon('{"cedula": "1234567"}')
     assert leer_lo_visto('{"cedula": "1234567", "numero": ""}').cedula == "1234567"
+
+
+def _hoja_con_resolucion() -> str:
+    """El OCR de una diligencia: la fecha de la diligencia en letras a mano, ilegible; la de la resolución, en cifras."""
+    return (
+        "En Cartagena, a los ~~~ dias del mes de ~~~ de 19~~\n"
+        "por Resolucion No. 8 de fecha 18 de junio de\n1951 Cedula de Ciudadania No. ~~~ Expedida en"
+    )
+
+
+def test_la_fecha_de_la_resolucion_no_es_la_de_la_diligencia():
+    from resolutions.domain.diligencia_en_el_papel import fechas_de_la_resolucion
+
+    assert fechas_de_la_resolucion([_hoja_con_resolucion()]) == [date(1951, 6, 18)]
+    leido = DatosDeLaDiligencia("DILIGENCIA DE POSESION", "HUGO PARDO RUIZ", "61", date(1951, 6, 18), None)
+    visto = LoVistoEnElPapel(
+        numero="61", nombre="Hugo Pardo Ruiz", fecha=date(1951, 6, 21), fecha_escrita="veintiún de junio de 1951"
+    )
+    hecho = comprobar_la_diligencia(leido, visto, [_hoja_con_resolucion()])
+    # Una sola mirada del papel, pero lo leído era la resolución: queda la del papel, a Revisión.
+    assert hecho.datos.fecha == date(1951, 6, 21)
+    assert any("resolución" in duda for duda in hecho.dudas)
+
+
+def test_el_renglon_de_la_fecha_la_confirma():
+    from resolutions.domain.etiquetas_del_formato import FECHA_DE_LA_DILIGENCIA
+
+    leido = DatosDeLaDiligencia("DILIGENCIA DE POSESION", "HUGO PARDO RUIZ", "61", date(1951, 6, 18), None)
+    visto = LoVistoEnElPapel(numero="61", fecha=date(1951, 6, 21), fecha_escrita="veintiún de junio de 1951")
+    hecho = comprobar_la_diligencia(
+        leido,
+        visto,
+        [_hoja_con_resolucion()],
+        por_etiqueta={FECHA_DE_LA_DILIGENCIA: LoVistoEnElPapel(fecha=date(1951, 6, 21), fecha_escrita="veintiún")},
+    )
+    assert hecho.datos.fecha == date(1951, 6, 21)
+    assert "la fecha" in hecho.confirmados
+    assert not any("fecha" in duda for duda in hecho.dudas)
+
+
+def test_la_misma_fecha_de_la_resolucion_y_la_diligencia_se_confirma():
+    leido = DatosDeLaDiligencia("DILIGENCIA DE POSESION", "HUGO PARDO RUIZ", "61", date(1951, 6, 18), None)
+    visto = LoVistoEnElPapel(numero="61", fecha=date(1951, 6, 18), fecha_escrita="diez y ocho de junio de 1951")
+    hecho = comprobar_la_diligencia(leido, visto, [_hoja_con_resolucion()])
+    assert hecho.datos.fecha == date(1951, 6, 18) and "la fecha" in hecho.confirmados
+
+
+def test_la_zona_de_la_cedula_del_acta_de_grado_por_su_etiqueta():
+    from types import SimpleNamespace
+
+    from resolutions.application.acta_consejo import _banda_de_la_cedula
+    from resolutions.domain.etiquetas_del_formato import trae_la_etiqueta
+
+    assert trae_la_etiqueta("Cédula", CEDULA) and trae_la_etiqueta("de Ciudadanía No.", CEDULA)
+    assert not trae_la_etiqueta("practicar el examen", CEDULA)
+    trozos = [
+        SimpleNamespace(texto="del Alumno", y0=300.0, y1=312.0),
+        SimpleNamespace(texto="Cédula de Ciudadanía No.", y0=400.0, y1=412.0),
+        SimpleNamespace(texto="Expedida en", y0=400.0, y1=412.0),
+    ]
+    banda = _banda_de_la_cedula(trozos, 600.0, 1000.0)
+    assert banda is not None and banda.y0 < 0.4 < banda.y1 < 0.45
+    assert _banda_de_la_cedula(trozos[:1], 600.0, 1000.0) is None
+    assert cedula_del_renglon("examen del 25 de marzo de 1958, 120345", solo_tras_la_etiqueta=True) is None
