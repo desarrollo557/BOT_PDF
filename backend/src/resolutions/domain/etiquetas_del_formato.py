@@ -4,7 +4,7 @@ El operador, 2026-12-11: «asegúrate que cada formato, cada documento, extraiga
 obligue a extraer los parámetros si existen en la página, que busque por
 etiquetas» y «establece las etiquetas para que sea más fácil». En un formulario
 impreso el dato a mano va al lado de su etiqueta: «Cédula de Ciudadanía No.
-2580976 Expedida en Cgna.». La lectura de la hoja entera destroza esas cifras;
+_______ Expedida en ____», con las cifras escritas a mano en la raya. La lectura de la hoja entera destroza esas cifras;
 recortar el renglón de la etiqueta y leer sólo eso es obligar a leer el dato
 donde el formato dice que está (UPD3859677: 327 de 430 diligencias sin cédula).
 

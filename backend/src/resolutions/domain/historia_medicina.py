@@ -447,9 +447,10 @@ def comparte_los_apellidos(leido: str | None, otro: str | None) -> bool:
     if len(suyas) < 2:
         return False
     # Sus apellidos contra los apellidos del otro, nunca contra su nombre de
-    # pila: «BALASANRI JAMES» no comparte apellidos con JAIME VILLA VASQUEZ
-    # por parecerse «JAMES» a «JAIME», y el bot le puso ese nombre a un acta
-    # que dice «Calasanz Fantes» (UPD3859688 hoja 92, 2026-12-11).
+    # pila: un apellido mal leído que se parece al nombre de pila de otro
+    # alumno del padrón («JAMES» a «JAIME») no es un apellido compartido, y el
+    # bot le ponía a un acta el nombre de otra persona (UPD3859688, 2026-12-11;
+    # nombres de ejemplo inventados).
     libres: list[str | None] = list(suyas[1:])
     for palabra in apellidos:
         pareja = next((i for i, otra in enumerate(libres) if otra and _parecidas(palabra, otra)), None)

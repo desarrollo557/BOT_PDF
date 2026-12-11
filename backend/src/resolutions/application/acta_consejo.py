@@ -36,6 +36,7 @@ faltó y por qué.
 from __future__ import annotations
 
 import difflib
+import json
 import logging
 import math
 import re
@@ -174,13 +175,17 @@ from ..domain.aprendizaje import libro_de
 from ..domain.certeza_de_campos import Campo
 from ..domain.certeza_de_campos import mismo_valor as mismo_valor_del_dato
 from ..domain.diligencia_en_el_papel import (
+    ELECCIONES_IGUALES_DEL_JUEZ,
     ESQUEMA_DE_LA_FECHA,
+    ESQUEMA_DEL_JUEZ,
     ESQUEMA_DEL_RENGLON,
+    MIRADAS_DEL_JUEZ,
     PEDIDO_DE_LA_DILIGENCIA,
     PEDIDO_DEL_RENGLON_DE_LA_CEDULA,
     PEDIDO_DEL_RENGLON_DE_LA_FECHA,
     PEDIDO_DEL_RENGLON_DEL_CARGO,
     PEDIDO_DEL_RENGLON_DEL_NUMERO,
+    Comprobacion,
     DatosDeLaDiligencia,
     LoVistoEnElPapel,
     cedulas_que_no_casan,
@@ -189,19 +194,21 @@ from ..domain.diligencia_en_el_papel import (
     hace_falta_otra_mirada,
     leer_lo_visto,
     numeros_por_la_serie,
+    pedido_del_juez_de_la_cifra,
     responde_al_esquema,
 )
 from ..domain.doble_lectura import decidir_con_la_ia
 from ..domain.estandar_de_nombres import titulo_canonico
 from ..domain.etiquetas_del_formato import CARGO as ETIQUETA_CARGO
 from ..domain.etiquetas_del_formato import CEDULA as ETIQUETA_CEDULA
-from ..domain.etiquetas_del_formato import FECHA_DE_LA_DILIGENCIA as ETIQUETA_FECHA
-from ..domain.etiquetas_del_formato import NUMERO_DE_LA_DILIGENCIA as ETIQUETA_NUMERO
 from ..domain.etiquetas_del_formato import (
+    ETIQUETAS,
     cedula_del_renglon,
     franja_de_la_etiqueta,
     trae_la_etiqueta,
 )
+from ..domain.etiquetas_del_formato import FECHA_DE_LA_DILIGENCIA as ETIQUETA_FECHA
+from ..domain.etiquetas_del_formato import NUMERO_DE_LA_DILIGENCIA as ETIQUETA_NUMERO
 from ..domain.fechas import fechas_de
 from ..domain.ficha_de_la_hoja import (
     ABRE,
@@ -390,6 +397,12 @@ DPI_DE_LA_HOJA_DEL_PAPEL = 180
 #: ampliado, donde la primera no dejó dos fuentes.
 FRANJA_DEL_CUERPO_DE_LA_DILIGENCIA = Band(0.0, 0.18, 1.0, 0.75)
 DPI_DEL_CUERPO_DEL_PAPEL = 300
+#: El juez de la cifra mira sólo la parte del renglón donde va el número
+#: escrito (desde este ancho hasta el borde), más ampliada, y algo más suelto
+#: en las miradas siguientes a la primera (2026-12-11).
+DPI_DEL_JUEZ_DE_LA_CIFRA = 400
+PARTE_DEL_NUMERO_EN_EL_RENGLON = 0.3
+TEMPERATURA_DEL_JUEZ = 0.5
 #: La tercera mirada: sólo el renglón del cargo -- con el del nombre encima y el
 #: de «nombrado en» debajo, que el escáner corre la hoja --, donde el OCR
 #: contradice el cargo de la IA (UPD3859677, 2026-12-11).
@@ -2961,6 +2974,16 @@ class InventariarActa:
                 por_etiqueta.get(indice),
                 ocr_por_etiqueta.get(indice),
             )
+        self._juzgar_las_cifras(source, por_mirar, hechos, lambda indice, del_juez: comprobar_la_diligencia(
+            leido_de(por_mirar[indice]),
+            vistos[indice],
+            textos_de(por_mirar[indice]),
+            segundas.get(indice),
+            renglones.get(indice),
+            por_etiqueta.get(indice),
+            ocr_por_etiqueta.get(indice),
+            del_juez,
+        ))
         confirmados = corregidos = en_duda = sin_mirar = 0
         for indice, (lectura, visto) in enumerate(zip(por_mirar, vistos, strict=True)):
             if visto is None:
@@ -2999,6 +3022,89 @@ class InventariarActa:
                 ),
             )
         )
+
+    def _juzgar_las_cifras(
+        self,
+        source: PageSource,
+        por_mirar: list[_Lectura],
+        hechos: dict[int, Comprobacion],
+        recomprobar: Callable[[int, Mapping[str, Sequence[str]]], Comprobacion],
+    ) -> None:
+        """La cédula o el número que sigue sin evidencia y tiene lecturas, juzgados en su renglón ampliado (2026-12-11).
+
+        El operador: «pon al bot a que se esfuerce… si el documento tiene
+        cédula, el bot esté obligado a extraerla». Los lectores casi siempre
+        traen la buena entre sus lecturas, que difieren en una cifra. El juez
+        mira el renglón de la etiqueta a ``DPI_DEL_JUEZ_DE_LA_CIFRA``, sólo la
+        parte donde va el número, y elige entre ellas hasta ``MIRADAS_DEL_JUEZ``
+        veces, cada una con las lecturas en otro orden. Para en cuanto dos
+        miradas coinciden. Lo que decide ``decidir_la_cifra`` (``_por_el_juez``).
+        """
+        del_juez: dict[int, dict[str, list[str]]] = {}
+        preguntar = getattr(self._lector_del_papel, "preguntar", None)
+        if preguntar is None:
+            return
+        por_juzgar = [
+            (indice, campo, franja, leidas)
+            for indice, hecho in hechos.items()
+            if "en_blanco" not in hecho.confirmados
+            for campo, falta, leidas in (
+                (ETIQUETA_CEDULA, not hecho.datos.cedula, hecho.cedulas_leidas),
+                (ETIQUETA_NUMERO, not hecho.datos.numero, hecho.numeros_leidos),
+            )
+            if falta and leidas and (franja := self._franja_de_la_etiqueta(source, por_mirar[indice], campo)) is not None
+        ]
+        if not por_juzgar:
+            return
+
+        def juzgar(tarea: tuple[int, str, Band, tuple[str, ...]]) -> list[str]:
+            indice, campo, franja, leidas = tarea
+            pagina = por_mirar[indice].tramo.desde + (por_mirar[indice].acta.pagina or 1) - 1
+            # Sólo la parte del renglón donde va el número escrito: ampliada,
+            # sin el año ni la resolución del margen izquierdo.
+            banda = Band(PARTE_DEL_NUMERO_EN_EL_RENGLON, franja.y0, 0.98, franja.y1)
+            try:
+                try:
+                    imagen = source.render(pagina, banda, DPI_DEL_JUEZ_DE_LA_CIFRA, formato="jpeg")
+                except TypeError:
+                    imagen = source.render(pagina, banda, DPI_DEL_JUEZ_DE_LA_CIFRA)
+            except Cancelled:
+                raise
+            except Exception:  # noqa: BLE001 - sin imagen, sin juez
+                logger.debug("no se pudo recortar la cifra de la hoja %s", pagina, exc_info=True)
+                return []
+            etiqueta = ETIQUETAS[campo][0]
+            elegidas: list[str] = []
+            for vuelta in range(MIRADAS_DEL_JUEZ):
+                self._control.check()
+                try:
+                    respuesta = preguntar(
+                        pedido_del_juez_de_la_cifra(etiqueta, leidas, vuelta),
+                        imagenes=(imagen,),
+                        esquema=ESQUEMA_DEL_JUEZ,
+                        validar=responde_al_esquema(ESQUEMA_DEL_JUEZ),
+                        temperatura=None if vuelta == 0 else TEMPERATURA_DEL_JUEZ,
+                        muestra=vuelta,
+                    )
+                    elegidas.append(str(json.loads(respuesta).get("cifras") or ""))
+                except Cancelled:
+                    raise
+                except Exception:  # noqa: BLE001 - una mirada que falla no tumba el libro
+                    logger.debug("el juez de la cifra no contestó en la hoja %s", pagina, exc_info=True)
+                    break
+                limpias = [re.sub(r"\D", "", e) for e in elegidas if re.sub(r"\D", "", e)]
+                if len(limpias) >= ELECCIONES_IGUALES_DEL_JUEZ and len(set(limpias)) < len(limpias):
+                    break
+            return elegidas
+
+        with hilos(hilos_que_esperan_turno(self._workers)) as pool:
+            for (indice, campo, _franja, _leidas), elegidas in zip(
+                por_juzgar, mapear(pool, juzgar, por_juzgar, self._control), strict=True
+            ):
+                if elegidas:
+                    del_juez.setdefault(indice, {})[campo] = elegidas
+        for indice, suyo in del_juez.items():
+            hechos[indice] = recomprobar(indice, suyo)
 
     @staticmethod
     def _franja_de_la_etiqueta(source: PageSource, lectura: _Lectura, campo: str) -> Band | None:

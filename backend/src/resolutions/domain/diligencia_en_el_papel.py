@@ -30,6 +30,7 @@ from __future__ import annotations
 import difflib
 import json
 import re
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
@@ -504,6 +505,19 @@ class CedulaQueNoCasa:
     nota: str
 
 
+def _el_mismo_nombre_de_pila(una: str, otra: str) -> bool:
+    """Si las dos personas tienen el mismo nombre de pila: con la misma cédula, es la misma con el apellido mal leído.
+
+    En UPD3859677 (2026-12-11) dos diligencias con el mismo nombre de pila y
+    los apellidos leídos distinto llevaban la misma cédula: el mismo
+    practicante, posesionado dos veces, con el apellido a mano mal leído en
+    una. Retirarle la
+    cédula a las dos era perder un dato que dos lectores confirmaron.
+    """
+    nombres_de_una, nombres_de_otra = una.split(), otra.split()
+    return bool(nombres_de_una and nombres_de_otra) and nombres_de_una[0] == nombres_de_otra[0] and len(nombres_de_una[0]) > 2
+
+
 def cedulas_que_no_casan(registros: Sequence[tuple[str | None, str | None, int]]) -> list[CedulaQueNoCasa]:
     """Las cédulas del libro que no pueden ser verdad a la vez (el operador, 2026-12-11: «asegúrate que la evidencia sea verdad»).
 
@@ -537,7 +551,12 @@ def cedulas_que_no_casan(registros: Sequence[tuple[str | None, str | None, int]]
                 else:
                     for k, suya, ajena, donde in ((i, cedula, otra_cedula, otra_pagina), (j, otra_cedula, cedula, pagina)):
                         retiradas.setdefault(k, f"la cédula: «{suya}» y «{ajena}» (la misma persona, pág. {donde}) difieren en alguna cifra: queda en N/A, revísela en el papel")
-            elif cedula == otra_cedula and persona != otra_persona and parecido(persona, otra_persona) < PARECIDO_DE_LA_MISMA_PERSONA:
+            elif (
+                cedula == otra_cedula
+                and persona != otra_persona
+                and parecido(persona, otra_persona) < PARECIDO_DE_LA_MISMA_PERSONA
+                and not _el_mismo_nombre_de_pila(persona, otra_persona)
+            ):
                 for k, otro, donde in ((i, otra_persona, otra_pagina), (j, persona, pagina)):
                     retiradas.setdefault(k, f"la cédula «{cedula}» la lleva también {otro} en la pág. {donde}: no puede ser de los dos; queda en N/A, revísela en el papel")
     return [CedulaQueNoCasa(indice, nota) for indice, nota in sorted(retiradas.items())]
@@ -551,6 +570,7 @@ def decidir_la_cifra(
     *,
     otra: str | None = None,
     en_su_renglon: str | None = None,
+    del_juez: Sequence[str] = (),
     sin_ceros: bool = False,
 ) -> Decision:
     """Un número -- el de la diligencia, la cédula -- sólo con evidencia que sea verdad (el operador, 2026-12-11).
@@ -602,9 +622,9 @@ def decidir_la_cifra(
     con_evidencia = [valor for valor, quienes in clases.items() if len(quienes) >= 2]
     dicho = "; ".join(f"{' y '.join(sorted(quienes))} «{valor}»" for valor, quienes in sorted(clases.items()))
     if len(con_evidencia) == 2:
-        # Dos pares de lectores, y uno perdió una cifra de la del otro: «660425»
-        # del OCR y la IA frente a «2660425» del OCR y la IA de cerca (UPD3859677
-        # diligencia 48, 2026-12-11). Es la misma cédula: queda la entera.
+        # Dos pares de lectores, y uno perdió una cifra de la del otro: «234567»
+        # del OCR y la IA frente a «1234567» del OCR y la IA de cerca (cifras de
+        # ejemplo; UPD3859677, 2026-12-11). Es la misma cédula: queda la entera.
         corta, larga = sorted(con_evidencia, key=len)
         if le_falta_una_cifra(corta, larga):
             con_evidencia = [larga]
@@ -649,20 +669,79 @@ def decidir_la_cifra(
             quienes = " y ".join(sorted(clases[valor]))
             nota = None if leido == valor else f"{campo}: se leyó «{extraido or 'nada'}» y el papel dice «{valor}» ({quienes})"
             return Decision(_cifras(original), True, nota, leidos=leidos)
-        return Decision(
+        return _por_el_juez(campo, clases, [cifras(v) for v in del_juez], dicho, leidos) or Decision(
             None,
             False,
             f"{campo}: {dicho}: hay cifras en disputa y ninguna evidencia es segura: queda en N/A, revíselo en el papel",
             True,
             leidos,
         )
-    return Decision(
+    return _por_el_juez(campo, clases, [cifras(v) for v in del_juez], dicho, leidos) or Decision(
         None,
         False,
         f"{campo}: {dicho}: ninguna lectura la confirma otra: queda en N/A, revíselo en el papel",
         True,
         leidos,
     )
+
+
+#: Cuántas veces mira el juez de la cifra, y cuántas tiene que elegir lo mismo.
+MIRADAS_DEL_JUEZ = 3
+ELECCIONES_IGUALES_DEL_JUEZ = 2
+
+
+def _por_el_juez(
+    campo: str, clases: dict[str, set[str]], elegidas: Sequence[str], dicho: str, leidos: tuple[str, ...]
+) -> Decision | None:
+    """La cifra que el juez eligió, mirando su renglón ampliado, entre lo que leyeron los lectores (2026-12-11).
+
+    El operador: «pon al bot a que se esfuerce… si el documento tiene cédula,
+    el bot esté obligado a extraerla». En el papel, la buena casi siempre está
+    entre las lecturas y difieren en una cifra -- «1234565» (el OCR), «1234561»
+    (la IA) y «123456» (la IA de cerca), cifras de ejemplo --. Nadie desempataba. El juez
+    mira el renglón de la etiqueta ampliado y elige entre ellas, varias veces.
+    Queda sólo si eligió **lo mismo al menos ``ELECCIONES_IGUALES_DEL_JUEZ``
+    veces** y lo elegido lo **leyó además otro lector**: el juez solo no
+    inventa una cifra. Va a Revisión con la nota.
+    """
+    validas = [e for e in elegidas if e]
+    if not validas:
+        return None
+    (elegida, veces), *_ = Counter(validas).most_common(1)
+    if veces < ELECCIONES_IGUALES_DEL_JUEZ or elegida not in clases:
+        return None
+    quienes = " y ".join(sorted(clases[elegida]))
+    return Decision(
+        elegida,
+        True,
+        f"{campo}: {dicho}: el juez de la cifra, mirando su renglón ampliado, eligió «{elegida}» "
+        f"{veces} de {len(validas)} veces, como {quienes}: revísela en el papel",
+        True,
+        leidos,
+    )
+
+
+def pedido_del_juez_de_la_cifra(etiqueta: str, candidatas: Sequence[str], vuelta: int = 0) -> str:
+    """Lo que se le pide al juez: cuál de las lecturas está escrita, en otro orden en cada vuelta para no sesgarlo."""
+    lista = list(candidatas)
+    if lista:
+        corrida = vuelta % len(lista)
+        lista = lista[corrida:] + lista[:corrida]
+    opciones = "; ".join(f"«{c}»" for c in lista)
+    return (
+        f"Esta franja ampliada es el renglón de «{etiqueta}» de un formulario. El número va escrito a mano tras "
+        f"la etiqueta, a veces por encima de la raya. Otros lectores leyeron: {opciones}. Mira cada cifra en la "
+        "imagen y escribe en \"cifras\" la lectura que está escrita, cifra por cifra. Si ninguna lo está, copia "
+        "en \"cifras\" lo que ves; si no se entiende, deja \"cifras\" vacío. No inventes cifras."
+    )
+
+
+ESQUEMA_DEL_JUEZ = {
+    "type": "object",
+    "properties": {"cifras": {"type": "string"}},
+    "required": ["cifras"],
+    "additionalProperties": False,
+}
 
 
 def _nombre_del_papel(nombre: str | None) -> str | None:
@@ -704,6 +783,8 @@ class Comprobacion:
     dudas: tuple[str, ...] = field(default_factory=tuple)
     #: Las cifras que cada lector dijo del número de la diligencia (``Decision.leidos``).
     numeros_leidos: tuple[str, ...] = ()
+    #: Y las de la cédula: con ellas juzga el juez de la cifra (2026-12-11).
+    cedulas_leidas: tuple[str, ...] = ()
     #: El renglón del cargo que leyó el OCR, si contradice el cargo de la IA:
     #: entonces se mira sólo ese renglón, ampliado (``cargo_por_el_renglon``).
     cargo_en_disputa: str | None = None
@@ -808,6 +889,7 @@ def comprobar_la_diligencia(
     renglon: LoVistoEnElPapel | None = None,
     por_etiqueta: Mapping[str, LoVistoEnElPapel] | None = None,
     ocr_por_etiqueta: Mapping[str, Sequence[str]] | None = None,
+    del_juez: Mapping[str, Sequence[str]] | None = None,
 ) -> Comprobacion:
     """Cada parámetro de la diligencia contra lo que la IA copió del papel, y contra la ``segunda`` mirada si la hubo.
 
@@ -820,6 +902,7 @@ def comprobar_la_diligencia(
     """
     por_etiqueta = por_etiqueta or {}
     ocr_por_etiqueta = ocr_por_etiqueta or {}
+    del_juez = del_juez or {}
     de_la_cedula = por_etiqueta.get(CEDULA)
     del_numero_en_su_renglon = por_etiqueta.get(NUMERO_DE_LA_DILIGENCIA)
     otra = segunda or LoVistoEnElPapel()
@@ -900,23 +983,23 @@ def comprobar_la_diligencia(
         ],
         otra=otra.numero,
         en_su_renglon=del_numero_en_su_renglon.numero if del_numero_en_su_renglon is not None else None,
+        del_juez=del_juez.get(NUMERO_DE_LA_DILIGENCIA, ()),
         sin_ceros=True,
     )
     numero = anotar("el número", del_numero)
-    cedula = anotar(
+    de_la_cedula_decidida = decidir_la_cifra(
         "la cédula",
-        decidir_la_cifra(
-            "la cédula",
-            leido.cedula,
-            visto.cedula,
-            [
-                *(a.cedula for a in anclados if a is not None),
-                *(c for c in (cedula_del_renglon(t) for t in ocr_por_etiqueta.get(CEDULA, ())) if c),
-            ],
-            otra=otra.cedula,
-            en_su_renglon=de_la_cedula.cedula if de_la_cedula is not None else None,
-        ),
+        leido.cedula,
+        visto.cedula,
+        [
+            *(a.cedula for a in anclados if a is not None),
+            *(c for c in (cedula_del_renglon(t) for t in ocr_por_etiqueta.get(CEDULA, ())) if c),
+        ],
+        otra=otra.cedula,
+        en_su_renglon=de_la_cedula.cedula if de_la_cedula is not None else None,
+        del_juez=del_juez.get(CEDULA, ()),
     )
+    cedula = anotar("la cédula", de_la_cedula_decidida)
     fecha = leido.fecha
     # Las miradas al renglón de su etiqueta, «En Cartagena, a los …»: la IA y el OCR.
     de_la_fecha = por_etiqueta.get(FECHA_DE_LA_DILIGENCIA)
@@ -995,5 +1078,6 @@ def comprobar_la_diligencia(
         tuple(notas),
         tuple(dudas),
         numeros_leidos=del_numero.leidos,
+        cedulas_leidas=de_la_cedula_decidida.leidos,
         cargo_en_disputa=disputa or None,
     )
