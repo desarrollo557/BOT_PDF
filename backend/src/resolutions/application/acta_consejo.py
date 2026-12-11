@@ -36,6 +36,7 @@ faltó y por qué.
 from __future__ import annotations
 
 import difflib
+import json
 import logging
 import math
 import re
@@ -174,8 +175,17 @@ from ..domain.aprendizaje import libro_de
 from ..domain.certeza_de_campos import Campo
 from ..domain.certeza_de_campos import mismo_valor as mismo_valor_del_dato
 from ..domain.diligencia_en_el_papel import (
+    ELECCIONES_IGUALES_DEL_JUEZ,
+    ESQUEMA_DE_LA_FECHA,
+    ESQUEMA_DEL_JUEZ,
+    ESQUEMA_DEL_RENGLON,
+    MIRADAS_DEL_JUEZ,
     PEDIDO_DE_LA_DILIGENCIA,
+    PEDIDO_DEL_RENGLON_DE_LA_CEDULA,
+    PEDIDO_DEL_RENGLON_DE_LA_FECHA,
     PEDIDO_DEL_RENGLON_DEL_CARGO,
+    PEDIDO_DEL_RENGLON_DEL_NUMERO,
+    Comprobacion,
     DatosDeLaDiligencia,
     LoVistoEnElPapel,
     cedulas_que_no_casan,
@@ -184,9 +194,21 @@ from ..domain.diligencia_en_el_papel import (
     hace_falta_otra_mirada,
     leer_lo_visto,
     numeros_por_la_serie,
+    pedido_del_juez_de_la_cifra,
+    responde_al_esquema,
 )
 from ..domain.doble_lectura import decidir_con_la_ia
 from ..domain.estandar_de_nombres import titulo_canonico
+from ..domain.etiquetas_del_formato import CARGO as ETIQUETA_CARGO
+from ..domain.etiquetas_del_formato import CEDULA as ETIQUETA_CEDULA
+from ..domain.etiquetas_del_formato import (
+    ETIQUETAS,
+    cedula_del_renglon,
+    franja_de_la_etiqueta,
+    trae_la_etiqueta,
+)
+from ..domain.etiquetas_del_formato import FECHA_DE_LA_DILIGENCIA as ETIQUETA_FECHA
+from ..domain.etiquetas_del_formato import NUMERO_DE_LA_DILIGENCIA as ETIQUETA_NUMERO
 from ..domain.fechas import fechas_de
 from ..domain.ficha_de_la_hoja import (
     ABRE,
@@ -375,6 +397,12 @@ DPI_DE_LA_HOJA_DEL_PAPEL = 180
 #: ampliado, donde la primera no dejó dos fuentes.
 FRANJA_DEL_CUERPO_DE_LA_DILIGENCIA = Band(0.0, 0.18, 1.0, 0.75)
 DPI_DEL_CUERPO_DEL_PAPEL = 300
+#: El juez de la cifra mira sólo la parte del renglón donde va el número
+#: escrito (desde este ancho hasta el borde), más ampliada, y algo más suelto
+#: en las miradas siguientes a la primera (2026-12-11).
+DPI_DEL_JUEZ_DE_LA_CIFRA = 400
+PARTE_DEL_NUMERO_EN_EL_RENGLON = 0.3
+TEMPERATURA_DEL_JUEZ = 0.5
 #: La tercera mirada: sólo el renglón del cargo -- con el del nombre encima y el
 #: de «nombrado en» debajo, que el escáner corre la hoja --, donde el OCR
 #: contradice el cargo de la IA (UPD3859677, 2026-12-11).
@@ -2806,6 +2834,7 @@ class InventariarActa:
             franja: Band | None = None,
             dpi: int = DPI_DE_LA_HOJA_DEL_PAPEL,
             pedido: str = PEDIDO_DE_LA_DILIGENCIA,
+            esquema: dict | None = None,
         ) -> LoVistoEnElPapel | None:
             self._control.check()
             pagina = lectura.tramo.desde + (lectura.acta.pagina or 1) - 1
@@ -2819,6 +2848,13 @@ class InventariarActa:
                 logger.debug("no se pudo renderizar la hoja %s para comprobarla", pagina, exc_info=True)
                 return None
             try:
+                # El renglón de una etiqueta se pide con su esquema: la
+                # respuesta llega siempre como {"cedula", "numero"} (2026-12-11).
+                preguntar = getattr(self._lector_del_papel, "preguntar", None) if esquema else None
+                if preguntar is not None:
+                    return leer_lo_visto(
+                        preguntar(pedido, imagenes=(imagen,), esquema=esquema, validar=responde_al_esquema(esquema))
+                    )
                 return leer_lo_visto(self._lector_del_papel.resumir(pedido, imagen=imagen))
             except Cancelled:
                 raise
@@ -2874,7 +2910,10 @@ class InventariarActa:
                         pool,
                         lambda indice: mirar(
                             por_mirar[indice],
-                            FRANJA_DEL_RENGLON_DEL_CARGO,
+                            # El renglón de su etiqueta, «posesión del cargo de»;
+                            # sin capa que la diga, la franja de siempre.
+                            self._franja_de_la_etiqueta(source, por_mirar[indice], ETIQUETA_CARGO)
+                            or FRANJA_DEL_RENGLON_DEL_CARGO,
                             DPI_DEL_CUERPO_DEL_PAPEL,
                             PEDIDO_DEL_RENGLON_DEL_CARGO,
                         ),
@@ -2884,12 +2923,67 @@ class InventariarActa:
                     strict=True,
                 )
             )
-        for indice, renglon in renglones.items():
-            if renglon is not None:
-                lectura = por_mirar[indice]
-                hechos[indice] = comprobar_la_diligencia(
-                    leido_de(lectura), vistos[indice], textos_de(lectura), segundas.get(indice), renglon
+            # Cada parámetro que la hoja entera no dejó con evidencia se busca
+            # por su etiqueta (el operador, 2026-12-11: «que busque por
+            # etiquetas»): el renglón de «Cédula de Ciudadanía No.» o de
+            # «Diligencia de Posesión No.», recortado, lo leen el OCR y la IA.
+            por_leer = [
+                (indice, campo, franja)
+                for indice, hecho in hechos.items()
+                if "en_blanco" not in hecho.confirmados
+                for campo, falta in (
+                    (ETIQUETA_CEDULA, not hecho.datos.cedula),
+                    (ETIQUETA_NUMERO, not hecho.datos.numero),
+                    # La fecha que el papel no confirmó: la del renglón de «En
+                    # Cartagena, a los …», no la de la resolución (la 603).
+                    (ETIQUETA_FECHA, "la fecha" not in hecho.confirmados),
                 )
+                if falta and (franja := self._franja_de_la_etiqueta(source, por_mirar[indice], campo)) is not None
+            ]
+            pedidos = {
+                ETIQUETA_CEDULA: (PEDIDO_DEL_RENGLON_DE_LA_CEDULA, ESQUEMA_DEL_RENGLON),
+                ETIQUETA_NUMERO: (PEDIDO_DEL_RENGLON_DEL_NUMERO, ESQUEMA_DEL_RENGLON),
+                ETIQUETA_FECHA: (PEDIDO_DEL_RENGLON_DE_LA_FECHA, ESQUEMA_DE_LA_FECHA),
+            }
+
+            def leer_la_etiqueta(tarea: tuple[int, str, Band]) -> tuple[LoVistoEnElPapel | None, str]:
+                indice, campo, franja = tarea
+                lectura = por_mirar[indice]
+                return (
+                    mirar(lectura, franja, DPI_DEL_CUERPO_DEL_PAPEL, *pedidos[campo]),
+                    self._ocr_de_la_franja(source, lectura, franja),
+                )
+
+            por_etiqueta: dict[int, dict[str, LoVistoEnElPapel]] = {}
+            ocr_por_etiqueta: dict[int, dict[str, list[str]]] = {}
+            for (indice, campo, _franja), (visto_alli, ocr_alli) in zip(
+                por_leer, mapear(pool, leer_la_etiqueta, por_leer, self._control), strict=True
+            ):
+                if visto_alli is not None:
+                    por_etiqueta.setdefault(indice, {})[campo] = visto_alli
+                if ocr_alli:
+                    ocr_por_etiqueta.setdefault(indice, {})[campo] = [ocr_alli]
+        for indice in {*renglones, *por_etiqueta, *ocr_por_etiqueta}:
+            lectura = por_mirar[indice]
+            hechos[indice] = comprobar_la_diligencia(
+                leido_de(lectura),
+                vistos[indice],
+                textos_de(lectura),
+                segundas.get(indice),
+                renglones.get(indice),
+                por_etiqueta.get(indice),
+                ocr_por_etiqueta.get(indice),
+            )
+        self._juzgar_las_cifras(source, por_mirar, hechos, lambda indice, del_juez: comprobar_la_diligencia(
+            leido_de(por_mirar[indice]),
+            vistos[indice],
+            textos_de(por_mirar[indice]),
+            segundas.get(indice),
+            renglones.get(indice),
+            por_etiqueta.get(indice),
+            ocr_por_etiqueta.get(indice),
+            del_juez,
+        ))
         confirmados = corregidos = en_duda = sin_mirar = 0
         for indice, (lectura, visto) in enumerate(zip(por_mirar, vistos, strict=True)):
             if visto is None:
@@ -2928,6 +3022,115 @@ class InventariarActa:
                 ),
             )
         )
+
+    def _juzgar_las_cifras(
+        self,
+        source: PageSource,
+        por_mirar: list[_Lectura],
+        hechos: dict[int, Comprobacion],
+        recomprobar: Callable[[int, Mapping[str, Sequence[str]]], Comprobacion],
+    ) -> None:
+        """La cédula o el número que sigue sin evidencia y tiene lecturas, juzgados en su renglón ampliado (2026-12-11).
+
+        El operador: «pon al bot a que se esfuerce… si el documento tiene
+        cédula, el bot esté obligado a extraerla». Los lectores casi siempre
+        traen la buena entre sus lecturas, que difieren en una cifra. El juez
+        mira el renglón de la etiqueta a ``DPI_DEL_JUEZ_DE_LA_CIFRA``, sólo la
+        parte donde va el número, y elige entre ellas hasta ``MIRADAS_DEL_JUEZ``
+        veces, cada una con las lecturas en otro orden. Para en cuanto dos
+        miradas coinciden. Lo que decide ``decidir_la_cifra`` (``_por_el_juez``).
+        """
+        del_juez: dict[int, dict[str, list[str]]] = {}
+        preguntar = getattr(self._lector_del_papel, "preguntar", None)
+        if preguntar is None:
+            return
+        por_juzgar = [
+            (indice, campo, franja, leidas)
+            for indice, hecho in hechos.items()
+            if "en_blanco" not in hecho.confirmados
+            for campo, falta, leidas in (
+                (ETIQUETA_CEDULA, not hecho.datos.cedula, hecho.cedulas_leidas),
+                (ETIQUETA_NUMERO, not hecho.datos.numero, hecho.numeros_leidos),
+            )
+            if falta and leidas and (franja := self._franja_de_la_etiqueta(source, por_mirar[indice], campo)) is not None
+        ]
+        if not por_juzgar:
+            return
+
+        def juzgar(tarea: tuple[int, str, Band, tuple[str, ...]]) -> list[str]:
+            indice, campo, franja, leidas = tarea
+            pagina = por_mirar[indice].tramo.desde + (por_mirar[indice].acta.pagina or 1) - 1
+            # Sólo la parte del renglón donde va el número escrito: ampliada,
+            # sin el año ni la resolución del margen izquierdo.
+            banda = Band(PARTE_DEL_NUMERO_EN_EL_RENGLON, franja.y0, 0.98, franja.y1)
+            try:
+                try:
+                    imagen = source.render(pagina, banda, DPI_DEL_JUEZ_DE_LA_CIFRA, formato="jpeg")
+                except TypeError:
+                    imagen = source.render(pagina, banda, DPI_DEL_JUEZ_DE_LA_CIFRA)
+            except Cancelled:
+                raise
+            except Exception:  # noqa: BLE001 - sin imagen, sin juez
+                logger.debug("no se pudo recortar la cifra de la hoja %s", pagina, exc_info=True)
+                return []
+            etiqueta = ETIQUETAS[campo][0]
+            elegidas: list[str] = []
+            for vuelta in range(MIRADAS_DEL_JUEZ):
+                self._control.check()
+                try:
+                    respuesta = preguntar(
+                        pedido_del_juez_de_la_cifra(etiqueta, leidas, vuelta),
+                        imagenes=(imagen,),
+                        esquema=ESQUEMA_DEL_JUEZ,
+                        validar=responde_al_esquema(ESQUEMA_DEL_JUEZ),
+                        temperatura=None if vuelta == 0 else TEMPERATURA_DEL_JUEZ,
+                        muestra=vuelta,
+                    )
+                    elegidas.append(str(json.loads(respuesta).get("cifras") or ""))
+                except Cancelled:
+                    raise
+                except Exception:  # noqa: BLE001 - una mirada que falla no tumba el libro
+                    logger.debug("el juez de la cifra no contestó en la hoja %s", pagina, exc_info=True)
+                    break
+                limpias = [re.sub(r"\D", "", e) for e in elegidas if re.sub(r"\D", "", e)]
+                if len(limpias) >= ELECCIONES_IGUALES_DEL_JUEZ and len(set(limpias)) < len(limpias):
+                    break
+            return elegidas
+
+        with hilos(hilos_que_esperan_turno(self._workers)) as pool:
+            for (indice, campo, _franja, _leidas), elegidas in zip(
+                por_juzgar, mapear(pool, juzgar, por_juzgar, self._control), strict=True
+            ):
+                if elegidas:
+                    del_juez.setdefault(indice, {})[campo] = elegidas
+        for indice, suyo in del_juez.items():
+            hechos[indice] = recomprobar(indice, suyo)
+
+    @staticmethod
+    def _franja_de_la_etiqueta(source: PageSource, lectura: _Lectura, campo: str) -> Band | None:
+        """El renglón de la hoja donde está la etiqueta impresa del ``campo`` (``etiquetas_del_formato``); ``None`` sin capa que la diga."""
+        pagina = lectura.tramo.desde + (lectura.acta.pagina or 1) - 1
+        try:
+            renglones = [(caja.text, caja.top) for caja in source.boxes_of(pagina)]
+        except Exception:  # noqa: BLE001 - sin capa, sin etiqueta
+            return None
+        alto = franja_de_la_etiqueta(renglones, campo)
+        return Band(0.0, alto[0], 1.0, alto[1]) if alto is not None else None
+
+    def _ocr_de_la_franja(self, source: PageSource, lectura: _Lectura, franja: Band) -> str:
+        """Lo que el OCR local lee en la franja ampliada de la hoja; vacío si no hay lector o falla."""
+        lector = self._lector_de_franja
+        leer = getattr(lector, "read", None)
+        if leer is None:
+            return ""
+        pagina = lectura.tramo.desde + (lectura.acta.pagina or 1) - 1
+        try:
+            return str(getattr(leer(source.render(pagina, franja, DPI_DEL_CUERPO_DEL_PAPEL)), "text", "") or "")
+        except Cancelled:
+            raise
+        except Exception:  # noqa: BLE001 - una franja que no se lee no tumba el libro
+            logger.debug("no se pudo leer la franja de la etiqueta en la hoja %s", pagina, exc_info=True)
+            return ""
 
     def _apellidos_reparados(self, lecturas: list[_Lectura]) -> None:
         """El nombre de cada acta con el apellido deformado en su «z» final reparado (``con_los_apellidos_reparados``).
@@ -3800,7 +4003,7 @@ class InventariarActa:
             except Exception:  # noqa: BLE001 - se queda sin cédula, y lo dice
                 logger.warning("no se pudo leer la zona de la cédula de la página %s", pagina, exc_info=True)
                 continue
-            cedula = cedula_leida(texto) or _cedula_suelta(texto)
+            cedula = cedula_leida(texto) or _cedula_suelta(texto) or cedula_del_renglon(texto, solo_tras_la_etiqueta=True)
             if cedula:
                 lectura.acta = replace(lectura.acta, cedula=cedula)
                 lectura.razonado.append(
@@ -5836,8 +6039,13 @@ def _cedula_suelta(texto: str) -> str | None:
 
 
 def _banda_de_la_cedula(trozos, ancho: float, alto: float) -> Band | None:
-    """La franja de la cédula en la hoja: del renglón de «portador» al de «juramento»."""
-    arriba = [t.y0 for t in trozos if "portador" in t.texto.lower()]
+    """La franja de la cédula en la hoja: del renglón de «portador», o de su etiqueta, al de «juramento».
+
+    Desde el 2026-12-11 también la etiqueta del catálogo («Cédula de
+    Ciudadanía No.», ``etiquetas_del_formato``): el formato que la imprime sin
+    «portador» delante quedaba sin zona y sin cédula.
+    """
+    arriba = [t.y0 for t in trozos if "portador" in t.texto.lower() or trae_la_etiqueta(t.texto, ETIQUETA_CEDULA)]
     if not arriba or not alto:
         return None
     desde = min(arriba)

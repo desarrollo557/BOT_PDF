@@ -443,9 +443,15 @@ def comparte_los_apellidos(leido: str | None, otro: str | None) -> bool:
     apellidos = _palabras(leido)[1:]
     if not apellidos or max(len(palabra) for palabra in apellidos) < LETRAS_DEL_APELLIDO_QUE_BUSCA:
         return False
-    libres: list[str | None] = list(_palabras(otro))
-    if len(libres) < 2:
+    suyas = _palabras(otro)
+    if len(suyas) < 2:
         return False
+    # Sus apellidos contra los apellidos del otro, nunca contra su nombre de
+    # pila: un apellido mal leído que se parece al nombre de pila de otro
+    # alumno del padrón («JAMES» a «JAIME») no es un apellido compartido, y el
+    # bot le ponía a un acta el nombre de otra persona (UPD3859688, 2026-12-11;
+    # nombres de ejemplo inventados).
+    libres: list[str | None] = list(suyas[1:])
     for palabra in apellidos:
         pareja = next((i for i, otra in enumerate(libres) if otra and _parecidas(palabra, otra)), None)
         if pareja is None:
