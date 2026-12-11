@@ -269,6 +269,13 @@ def con_el_nombre_cambiado(texto: str | None, viejo: str | None, nuevo: str | No
     return None
 
 
+#: La persona en «ACTA DE GRADO [No. N] NOMBRE [ANULADA]» y «POSESION NOMBRE CARGO …».
+_DEL_ASUNTO_DE_UNA_PERSONA = re.compile(
+    r"^(?:ACTA DE GRADO(?: No\. \S+)? (?P<persona>[^-]+?)(?: ANULADA)?"
+    r"|POSESION (?P<poseido>[^-]+?) CARGO .*)$"
+)
+
+
 def nombre_del_asunto(asunto: str | None) -> str | None:
     """El nombre de la persona en el asunto «NOMBRE - TÍTULO» de un diploma o una matrícula; ``None`` si no lo trae.
 
@@ -277,10 +284,18 @@ def nombre_del_asunto(asunto: str | None) -> str | None:
     («ANGELICA MARIA CUELLO SALCEDO - ESPECIALISTA EN GERENCIA EN SALUD»). Sólo
     si trae las dos partes y la primera tiene forma de nombre, sin cifras: un
     asunto con el título solo -- el diploma sin nombre leído -- no es un nombre.
+
+    Y las formas del FUID que dictó el operador el 2026-12-11: «ACTA DE GRADO
+    No. 2 NOMBRE» y «POSESION NOMBRE CARGO …».
     """
-    if not asunto or " - " not in asunto:
+    if not asunto:
         return None
-    primera = asunto.split(" - ", 1)[0].strip()
+    if una_persona := _DEL_ASUNTO_DE_UNA_PERSONA.match(asunto.strip()):
+        primera = (una_persona.group("persona") or una_persona.group("poseido")).strip()
+    elif " - " not in asunto:
+        return None
+    else:
+        primera = asunto.split(" - ", 1)[0].strip()
     if re.search(r"\d", primera):
         return None
     from .padron import nombre_de_persona

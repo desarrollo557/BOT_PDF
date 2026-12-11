@@ -227,7 +227,7 @@ class TestActas:
         }
         assert asunto_del_acta_de_grado(fila) == "PEDRO PEREZ GOMEZ - ODONTOLOGO - ANULADA"
         hecha = fila_del_fuid(fila)
-        assert hecha.asunto == "PEDRO PEREZ GOMEZ - ODONTOLOGO - ANULADA"
+        assert hecha.asunto == "ACTA DE GRADO No. 5 PEDRO PEREZ GOMEZ ANULADA"
         assert (hecha.consecutivo_inicial, hecha.consecutivo_final) == ("5", "73111222")
 
     def test_la_portada_con_su_libro_no_lleva_paginas(self):

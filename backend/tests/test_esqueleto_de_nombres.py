@@ -10,6 +10,7 @@ from resolutions.domain.esqueleto_de_nombres import (
     CARGO_ILEGIBLE,
     NOMBRE_ILEGIBLE,
     SIN_FECHA,
+    asunto_de_la_posesion,
     cargo_corto,
     es_nombre_de_posesion,
     nombre_de_la_posesion,
@@ -83,6 +84,46 @@ class TestElNombreDeLaPosesion:
         assert es_nombre_de_posesion("SIN DILIGENCIAR - POSESION No. 5 - MIEMBRO DEL JURADO - SIN FECHA")
         assert es_nombre_de_posesion("HUGO PARDO - POSESION No. 168 - PRACTICANTE EXTERNO")
         assert not es_nombre_de_posesion("HUGO PARDO - POSESION DEL CARGO DE PROFESOR")
+
+
+class TestElAsuntoDeLaPosesionEnElFuid:
+    """El operador, 2026-12-11: «Asunto: POSESION <persona> CARGO <cargo>; desde: No. de diligencia; hasta: cédula»."""
+
+    def test_el_asunto_sale_del_nombre_de_su_pdf(self) -> None:
+        nombre = "PEDRO PEREZ - POSESION No. 1 - PREPARADOR DE BACTERIOLOGIA"
+        assert asunto_de_la_posesion(nombre) == "POSESION PEDRO PEREZ CARGO PREPARADOR DE BACTERIOLOGIA"
+        assert asunto_de_la_posesion(f"{NOMBRE_ILEGIBLE} - POSESION - {CARGO_ILEGIBLE}") == (
+            f"POSESION {NOMBRE_ILEGIBLE} CARGO {CARGO_ILEGIBLE}"
+        )
+        assert asunto_de_la_posesion("SIN DILIGENCIAR - POSESION No. 5 - MIEMBRO DEL JURADO") == "POSESION SIN DILIGENCIAR"
+        assert asunto_de_la_posesion("PEDRO PEREZ - POSESION No. 2 - PORTERO - ANULADA") == (
+            "POSESION PEDRO PEREZ CARGO PORTERO ANULADA"
+        )
+
+    def test_la_fila_del_fuid_lleva_la_diligencia_y_la_cedula(self) -> None:
+        from resolutions.adapters.fuid_actas_de_grado import fila_del_fuid
+
+        # Persona y cédula inventadas.
+        fila = _fila(
+            nombre="PEDRO PEREZ",
+            titulo="POSESION DEL CARGO DE PREPARADOR DE BACTERIOLOGIA",
+            numero="1",
+            cedula="1234567",
+            fecha="22-04-1947",
+            archivo_generado="01_PEDRO PEREZ - POSESION No. 1 - PREPARADOR DE BACTERIOLOGIA.pdf",
+        )
+        en_el_fuid = fila_del_fuid(fila)
+        assert en_el_fuid.asunto == "POSESION PEDRO PEREZ CARGO PREPARADOR DE BACTERIOLOGIA"
+        assert (en_el_fuid.consecutivo_inicial, en_el_fuid.consecutivo_final) == ("1", "1234567")
+        assert en_el_fuid.fecha_inicial == en_el_fuid.fecha_final == "22/04/1947"
+        # Lo que el papel no trae, vacío: ningún número inventado (la entrega lo escribe «N/A»).
+        sin_datos = fila_del_fuid({**fila, "numero": None, "cedula": None})
+        assert (sin_datos.consecutivo_inicial, sin_datos.consecutivo_final) == ("", "")
+        # La entrega no le pone delante ni detrás nada: no es un nombre de PDF.
+        from resolutions.adapters.fuid_de_la_entrega import filas_del_fuid
+
+        (entregada,) = filas_del_fuid([{**fila, "tipo": "ACTA DE GRADO"}])
+        assert entregada.asunto == "POSESION PEDRO PEREZ CARGO PREPARADOR DE BACTERIOLOGIA"
 
 
 class TestElEstandarMideElEsqueleto:

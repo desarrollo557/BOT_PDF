@@ -449,6 +449,10 @@ class TestUnaPersona:
 
         assert nombre_del_asunto("MARIA FERNANDA PEREZ GOMEZ - ODONTOLOGO") == "MARIA FERNANDA PEREZ GOMEZ"
         assert nombre_del_asunto("ODONTOLOGO") is None
+        # Los asuntos del FUID del 2026-12-11 (personas inventadas).
+        assert nombre_del_asunto("ACTA DE GRADO No. 2 MARIA FERNANDA PEREZ GOMEZ") == "MARIA FERNANDA PEREZ GOMEZ"
+        assert nombre_del_asunto("ACTA DE GRADO MARIA FERNANDA PEREZ GOMEZ ANULADA") == "MARIA FERNANDA PEREZ GOMEZ"
+        assert nombre_del_asunto("POSESION PEDRO PEREZ CARGO PREPARADOR DE QUIMICA") == "PEDRO PEREZ"
         assert nombre_del_asunto("RESOLUCION 123 - RESUELVE") is None
         diploma = {"tipo": "FILA DEL FUID", "fuid": {"asunto": "MARIA FERNANDA PEREZ GOMEZ - ODONTOLOGO", "consecutivo_inicial": "45466499"}}
         de_diplomas = auditar_una_fila("fila 1", diploma, [FICHA], habilidad="diplomas")

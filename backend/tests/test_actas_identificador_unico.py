@@ -307,7 +307,7 @@ class TestElIdentificador:
         fila = {**self.BASE, "acta": "ACTA DE EXAMEN FINAL DE GRADO ANULADA", "numero": "130", "nombre": "PEDRO PEREZ GOMEZ",
                 "titulo": DOCTOR_EN_ODONTOLOGIA, "fecha": "16-03-1960"}
         assert asunto_del_acta_de_grado(fila) == "PEDRO PEREZ GOMEZ - DOCTOR EN ODONTOLOGIA - ANULADA"
-        assert fila_del_fuid(fila).asunto == "PEDRO PEREZ GOMEZ - DOCTOR EN ODONTOLOGIA - ANULADA"
+        assert fila_del_fuid(fila).asunto == "ACTA DE GRADO No. 130 PEDRO PEREZ GOMEZ ANULADA"
         con_tilde = {**self.BASE, "acta": "ACTA DE GRADO No. 3", "numero": "3", "nombre": "HERNÁN ALONSO PÓRTO DÍAZ",
                      "titulo": "ODONTÓLOGO", "fecha": "10-12-1997"}
         assert asunto_del_acta_de_grado(con_tilde) == "HERNAN ALONSO PORTO DIAZ - ODONTOLOGO"
@@ -476,10 +476,18 @@ class TestDePuntaAPunta:
         assert segunda.nombre == "ZOILO QUEMBA TUIRAN" and segunda.nombre_seguro
         assert segunda.revision_del_nombre["estado"] == "duda"
         assert "no está confirmado" in segunda.observaciones
-        # El FUID dice lo mismo que el PDF, con el número del acta en desde.
-        for fila, nombre in zip(out.filas, nombres, strict=True):
-            datos = asdict(fila)
-            convertida = fila_del_fuid(datos) if fila.tipo == "ACTA DE GRADO" else fila_de_la_ceremonia(datos)
-            assert convertida.asunto == nombre
+        # El FUID: el acta de grado de cada persona, «ACTA DE GRADO No. N NOMBRE»
+        # (el operador, 2026-12-11), con el número del acta en desde; lo que no
+        # es un acta de grado, lo mismo que su PDF.
+        asuntos = [
+            (fila_del_fuid(asdict(f)) if f.tipo == "ACTA DE GRADO" else fila_de_la_ceremonia(asdict(f))).asunto
+            for f in out.filas
+        ]
+        assert asuntos == [
+            "ACTA DE GRADO No. 1 PEDRO PEREZ GOMEZ",
+            "ACTA DE GRADO No. 2 ZOILO QUEMBA TUIRAN",
+            "CONSTANCIA DE ESTUDIOS - ANSELMO QUINTANA BELTRAN",
+            "ACTA DE GRADO No. 3 JORGE HERRERA SIERRA ANULADA",
+        ]
         assert fila_del_fuid(asdict(out.filas[1])).consecutivo_inicial == "2"
         assert out.filas[0].fecha == date(1953, 5, 20).strftime("%d-%m-%Y")

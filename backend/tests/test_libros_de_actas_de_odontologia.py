@@ -454,7 +454,8 @@ class TestLosManuscritos:
         nombres = [sesion.nombre for sesion in outcome.sesiones]
         assert "FRANCISCO LAGUNA PEREZ - DOCTOR EN ODONTOLOGIA" in nombres
         asuntos = {fila.asunto: (fila.consecutivo_inicial, fila.fecha_inicial) for fila in filas_del_fuid([asdict(f) for f in outcome.filas])}
-        assert asuntos["RODRIGO ANDRES PALACIO RUIZ - DOCTOR EN ODONTOLOGIA"] == ("132", "20/11/1962")
+        # El asunto del acta de grado: «ACTA DE GRADO No. N NOMBRE» (el operador, 2026-12-11).
+        assert asuntos["ACTA DE GRADO No. 132 RODRIGO ANDRES PALACIO RUIZ"] == ("132", "20/11/1962")
 
     def test_sin_ia_el_libro_se_entrega_entero_con_su_fila_y_el_aviso(self):
         assert PDF_ENTERO == PDF_ENTERO_DEL_FUID

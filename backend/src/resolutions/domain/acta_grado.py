@@ -5078,6 +5078,33 @@ def nombre_de_lo_que_no_es_un_graduado(fila: Mapping[str, object]) -> str:
     return con_identificador(nombre, fecha=fecha, paginas=(fila.get("pagina_inicial"), fila.get("pagina_final")))
 
 
+def asunto_del_graduado_en_el_fuid(asunto: str, numero: str | None = None) -> str:
+    """El asunto del acta de grado de una persona en el FUID: «ACTA DE GRADO No. 2 PEDRO PEREZ».
+
+    El operador, 2026-12-11: «cuando exista un acta de grado y esa acta tenga
+    número… 'ACTA DE GRADO + # + NOMBRE'; cuando no tenga número, simplemente
+    'ACTA DE GRADO + NOMBRE'; eso es en el asunto». Sale del asunto de siempre,
+    el nombre de su PDF -- «PEDRO PEREZ - DOCTOR EN MEDICINA» --, que no
+    cambia: la persona es la misma que ve el operador en la carpeta. El número
+    es el impreso (``numero``, el de «desde»); nunca uno deducido. Sin persona
+    legible el asunto sigue siendo lo que identifica el acta, tal cual. La
+    anulada lo dice al final.
+    """
+    partes = [parte.strip() for parte in asunto.split(" - ")]
+    persona = partes[0]
+    if (
+        not persona
+        or re.search(r"\d", persona)
+        or persona.upper().startswith(("ACTA", "COPIA", "EXAMEN"))
+        or not es_nombre_de_persona(persona)
+    ):
+        return asunto
+    anulada = len(partes) > 1 and partes[-1].upper() == ANULADA
+    numero = re.sub(rf"\s*{ANULADA}$", "", (numero or "").strip(), flags=re.IGNORECASE)
+    cabeza = f"ACTA DE GRADO No. {numero}" if numero else "ACTA DE GRADO"
+    return f"{cabeza} {persona} {ANULADA}" if anulada else f"{cabeza} {persona}"
+
+
 def asunto_del_acta_de_grado(fila: Mapping[str, object]) -> str:
     """El nombre del PDF de un graduado o de un examen y su asunto en el FUID, de lo que dice su fila.
 
