@@ -174,19 +174,27 @@ from ..domain.aprendizaje import libro_de
 from ..domain.certeza_de_campos import Campo
 from ..domain.certeza_de_campos import mismo_valor as mismo_valor_del_dato
 from ..domain.diligencia_en_el_papel import (
+    ESQUEMA_DEL_RENGLON,
     PEDIDO_DE_LA_DILIGENCIA,
+    PEDIDO_DEL_RENGLON_DE_LA_CEDULA,
     PEDIDO_DEL_RENGLON_DEL_CARGO,
+    PEDIDO_DEL_RENGLON_DEL_NUMERO,
     DatosDeLaDiligencia,
     LoVistoEnElPapel,
     cedulas_que_no_casan,
     comprobar_la_diligencia,
     es_diligencia,
+    es_respuesta_del_renglon,
     hace_falta_otra_mirada,
     leer_lo_visto,
     numeros_por_la_serie,
 )
 from ..domain.doble_lectura import decidir_con_la_ia
 from ..domain.estandar_de_nombres import titulo_canonico
+from ..domain.etiquetas_del_formato import CARGO as ETIQUETA_CARGO
+from ..domain.etiquetas_del_formato import CEDULA as ETIQUETA_CEDULA
+from ..domain.etiquetas_del_formato import NUMERO_DE_LA_DILIGENCIA as ETIQUETA_NUMERO
+from ..domain.etiquetas_del_formato import franja_de_la_etiqueta
 from ..domain.fechas import fechas_de
 from ..domain.ficha_de_la_hoja import (
     ABRE,
@@ -2806,6 +2814,7 @@ class InventariarActa:
             franja: Band | None = None,
             dpi: int = DPI_DE_LA_HOJA_DEL_PAPEL,
             pedido: str = PEDIDO_DE_LA_DILIGENCIA,
+            esquema: dict | None = None,
         ) -> LoVistoEnElPapel | None:
             self._control.check()
             pagina = lectura.tramo.desde + (lectura.acta.pagina or 1) - 1
@@ -2819,6 +2828,13 @@ class InventariarActa:
                 logger.debug("no se pudo renderizar la hoja %s para comprobarla", pagina, exc_info=True)
                 return None
             try:
+                # El renglón de una etiqueta se pide con su esquema: la
+                # respuesta llega siempre como {"cedula", "numero"} (2026-12-11).
+                preguntar = getattr(self._lector_del_papel, "preguntar", None) if esquema else None
+                if preguntar is not None:
+                    return leer_lo_visto(
+                        preguntar(pedido, imagenes=(imagen,), esquema=esquema, validar=es_respuesta_del_renglon)
+                    )
                 return leer_lo_visto(self._lector_del_papel.resumir(pedido, imagen=imagen))
             except Cancelled:
                 raise
@@ -2874,7 +2890,10 @@ class InventariarActa:
                         pool,
                         lambda indice: mirar(
                             por_mirar[indice],
-                            FRANJA_DEL_RENGLON_DEL_CARGO,
+                            # El renglón de su etiqueta, «posesión del cargo de»;
+                            # sin capa que la diga, la franja de siempre.
+                            self._franja_de_la_etiqueta(source, por_mirar[indice], ETIQUETA_CARGO)
+                            or FRANJA_DEL_RENGLON_DEL_CARGO,
                             DPI_DEL_CUERPO_DEL_PAPEL,
                             PEDIDO_DEL_RENGLON_DEL_CARGO,
                         ),
@@ -2884,12 +2903,47 @@ class InventariarActa:
                     strict=True,
                 )
             )
-        for indice, renglon in renglones.items():
-            if renglon is not None:
+            # Cada parámetro que la hoja entera no dejó con evidencia se busca
+            # por su etiqueta (el operador, 2026-12-11: «que busque por
+            # etiquetas»): el renglón de «Cédula de Ciudadanía No.» o de
+            # «Diligencia de Posesión No.», recortado, lo leen el OCR y la IA.
+            por_leer = [
+                (indice, campo, franja)
+                for indice, hecho in hechos.items()
+                if "en_blanco" not in hecho.confirmados
+                for campo, falta in ((ETIQUETA_CEDULA, not hecho.datos.cedula), (ETIQUETA_NUMERO, not hecho.datos.numero))
+                if falta and (franja := self._franja_de_la_etiqueta(source, por_mirar[indice], campo)) is not None
+            ]
+            pedidos = {ETIQUETA_CEDULA: PEDIDO_DEL_RENGLON_DE_LA_CEDULA, ETIQUETA_NUMERO: PEDIDO_DEL_RENGLON_DEL_NUMERO}
+
+            def leer_la_etiqueta(tarea: tuple[int, str, Band]) -> tuple[LoVistoEnElPapel | None, str]:
+                indice, campo, franja = tarea
                 lectura = por_mirar[indice]
-                hechos[indice] = comprobar_la_diligencia(
-                    leido_de(lectura), vistos[indice], textos_de(lectura), segundas.get(indice), renglon
+                return (
+                    mirar(lectura, franja, DPI_DEL_CUERPO_DEL_PAPEL, pedidos[campo], ESQUEMA_DEL_RENGLON),
+                    self._ocr_de_la_franja(source, lectura, franja),
                 )
+
+            por_etiqueta: dict[int, dict[str, LoVistoEnElPapel]] = {}
+            ocr_por_etiqueta: dict[int, dict[str, list[str]]] = {}
+            for (indice, campo, _franja), (visto_alli, ocr_alli) in zip(
+                por_leer, mapear(pool, leer_la_etiqueta, por_leer, self._control), strict=True
+            ):
+                if visto_alli is not None:
+                    por_etiqueta.setdefault(indice, {})[campo] = visto_alli
+                if ocr_alli:
+                    ocr_por_etiqueta.setdefault(indice, {})[campo] = [ocr_alli]
+        for indice in {*renglones, *por_etiqueta, *ocr_por_etiqueta}:
+            lectura = por_mirar[indice]
+            hechos[indice] = comprobar_la_diligencia(
+                leido_de(lectura),
+                vistos[indice],
+                textos_de(lectura),
+                segundas.get(indice),
+                renglones.get(indice),
+                por_etiqueta.get(indice),
+                ocr_por_etiqueta.get(indice),
+            )
         confirmados = corregidos = en_duda = sin_mirar = 0
         for indice, (lectura, visto) in enumerate(zip(por_mirar, vistos, strict=True)):
             if visto is None:
@@ -2928,6 +2982,32 @@ class InventariarActa:
                 ),
             )
         )
+
+    @staticmethod
+    def _franja_de_la_etiqueta(source: PageSource, lectura: _Lectura, campo: str) -> Band | None:
+        """El renglón de la hoja donde está la etiqueta impresa del ``campo`` (``etiquetas_del_formato``); ``None`` sin capa que la diga."""
+        pagina = lectura.tramo.desde + (lectura.acta.pagina or 1) - 1
+        try:
+            renglones = [(caja.text, caja.top) for caja in source.boxes_of(pagina)]
+        except Exception:  # noqa: BLE001 - sin capa, sin etiqueta
+            return None
+        alto = franja_de_la_etiqueta(renglones, campo)
+        return Band(0.0, alto[0], 1.0, alto[1]) if alto is not None else None
+
+    def _ocr_de_la_franja(self, source: PageSource, lectura: _Lectura, franja: Band) -> str:
+        """Lo que el OCR local lee en la franja ampliada de la hoja; vacío si no hay lector o falla."""
+        lector = self._lector_de_franja
+        leer = getattr(lector, "read", None)
+        if leer is None:
+            return ""
+        pagina = lectura.tramo.desde + (lectura.acta.pagina or 1) - 1
+        try:
+            return str(getattr(leer(source.render(pagina, franja, DPI_DEL_CUERPO_DEL_PAPEL)), "text", "") or "")
+        except Cancelled:
+            raise
+        except Exception:  # noqa: BLE001 - una franja que no se lee no tumba el libro
+            logger.debug("no se pudo leer la franja de la etiqueta en la hoja %s", pagina, exc_info=True)
+            return ""
 
     def _apellidos_reparados(self, lecturas: list[_Lectura]) -> None:
         """El nombre de cada acta con el apellido deformado en su «z» final reparado (``con_los_apellidos_reparados``).

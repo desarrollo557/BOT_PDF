@@ -30,7 +30,7 @@ from __future__ import annotations
 import difflib
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -44,6 +44,12 @@ from .acta_grado import (
     jurado_o_posesion,
 )
 from .esqueleto_de_nombres import es_cargo_con_sentido, quitar_como_fue_nombrado
+from .etiquetas_del_formato import (
+    CEDULA,
+    NUMERO_DE_LA_DILIGENCIA,
+    cedula_del_renglon,
+    numero_del_renglon,
+)
 
 #: Lo que se le pide junto a la imagen: siempre lo mismo, para que la caché sirva.
 PEDIDO_DE_LA_DILIGENCIA = "Transcribe los renglones de la diligencia de posesión de esta hoja."
@@ -73,6 +79,40 @@ PEDIDO_DEL_RENGLON_DEL_CARGO = (
     "En esta franja de la diligencia, copia en \"cargo\" letra por letra lo escrito a mano en el renglón que "
     "sigue a «tomar posesión del cargo de», antes de «con sueldo». Deja vacíos los demás datos."
 )
+
+#: Y el renglón de la etiqueta de cada parámetro, recortado (``etiquetas_del_formato``):
+#: el dato se busca donde el formato dice que está (el operador, 2026-12-11).
+PEDIDO_DEL_RENGLON_DE_LA_CEDULA = (
+    "En esta franja de la diligencia, copia en \"cedula\" cifra por cifra el número escrito a mano tras "
+    "«Cédula de Ciudadanía No.», antes de «Expedida en». Deja vacíos los demás datos."
+)
+PEDIDO_DEL_RENGLON_DEL_NUMERO = (
+    "En esta franja de la diligencia, copia en \"numero\" cifra por cifra el número escrito tras "
+    "«Diligencia de Posesión No.». Deja vacíos los demás datos."
+)
+
+#: La respuesta del renglón de una etiqueta, en JSON obligado por el esquema:
+#: el modelo no puede contestar en prosa ni inventar otras llaves (Mistral,
+#: ``response_format`` con ``json_schema``). Cadena vacía: no hay nada escrito.
+ESQUEMA_DEL_RENGLON = {
+    "type": "object",
+    "properties": {"cedula": {"type": "string"}, "numero": {"type": "string"}},
+    "required": ["cedula", "numero"],
+    "additionalProperties": False,
+}
+
+
+def es_respuesta_del_renglon(texto: str) -> bool:
+    """Si la respuesta es el objeto que pide ``ESQUEMA_DEL_RENGLON``: lo demás no se guarda en la caché."""
+    try:
+        datos = json.loads(texto)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(datos, dict) and all(isinstance(datos.get(llave), str) for llave in ("cedula", "numero"))
+
+
+#: Las clases de lector que son la IA: la hoja, el cuerpo de cerca y el renglón de la etiqueta.
+_LA_IA = frozenset({"la IA", "la IA de cerca", "la IA en su renglón"})
 
 #: Lo que la IA dice cuando hay tinta pero no se entiende.
 ILEGIBLE = "?"
@@ -464,6 +504,7 @@ def decidir_la_cifra(
     de_los_textos: Sequence[str | None] = (),
     *,
     otra: str | None = None,
+    en_su_renglon: str | None = None,
     sin_ceros: bool = False,
 ) -> Decision:
     """Un número -- el de la diligencia, la cédula -- sólo con evidencia que sea verdad (el operador, 2026-12-11).
@@ -498,7 +539,12 @@ def decidir_la_cifra(
     clases: dict[str, set[str]] = {}
     for valor in del_ocr:
         clases.setdefault(valor, set()).add("el OCR")
-    for clase, valor in (("la IA", cifras(visto)), ("la IA de cerca", cifras(otra))):
+    for clase, valor in (
+        ("la IA", cifras(visto)),
+        ("la IA de cerca", cifras(otra)),
+        # La IA mirando sólo el renglón de la etiqueta (2026-12-11).
+        ("la IA en su renglón", cifras(en_su_renglon)),
+    ):
         if valor:
             clases.setdefault(valor, set()).add(clase)
     leido = cifras(extraido)
@@ -509,14 +555,50 @@ def decidir_la_cifra(
         return Decision(None, False, f"{campo}: no se leyó en el papel: queda en N/A, revíselo en el papel", True)
     con_evidencia = [valor for valor, quienes in clases.items() if len(quienes) >= 2]
     dicho = "; ".join(f"{' y '.join(sorted(quienes))} «{valor}»" for valor, quienes in sorted(clases.items()))
+    if len(con_evidencia) == 2:
+        # Dos pares de lectores, y uno perdió una cifra de la del otro: «660425»
+        # del OCR y la IA frente a «2660425» del OCR y la IA de cerca (UPD3859677
+        # diligencia 48, 2026-12-11). Es la misma cédula: queda la entera.
+        corta, larga = sorted(con_evidencia, key=len)
+        if le_falta_una_cifra(corta, larga):
+            con_evidencia = [larga]
     if len(con_evidencia) == 1:
         valor = con_evidencia[0]
         # La lectura que perdió una cifra no disputa a la entera; la que trae una
         # de más, sí: a lo confirmado le puede faltar la cifra tenue.
         disputa = [otro for otro in clases if _en_disputa(valor, otro) and not le_falta_una_cifra(otro, valor)]
-        if not disputa or len(clases[valor]) == 3:
+        # Gana la mayoría (el operador, 2026-12-11: «la mayoría aquí tiene
+        # cédula y no extrajiste el parámetro»): dos clases de lector que dicen
+        # lo mismo no las anula una sola lectura en contra. Pero sólo si detrás
+        # están el OCR y la IA -- la IA sola no confirma lo que el OCR
+        # contradice --, contando nada más los lectores que no dicen también lo
+        # que disputa (el OCR que lee las dos no es evidencia de ninguna), y si
+        # la que disputa no trae una cifra más: a la mayoría le puede faltar la
+        # tenue. Queda, con la nota, a Revisión.
+        en_contra = set().union(*(clases[otro] for otro in disputa))
+        limpias = clases[valor] - en_contra
+        if (
+            disputa
+            and "el OCR" in limpias
+            and limpias & _LA_IA
+            and all(len(clases[otro]) < len(clases[valor]) for otro in disputa)
+            and not any(le_falta_una_cifra(valor, otro) for otro in disputa)
+        ):
+            original = next((v for v in (extraido, visto, otra, en_su_renglon) if v and cifras(v) == valor), valor)
+            quienes = " y ".join(sorted(clases[valor]))
+            contra = "; ".join(f"{' y '.join(sorted(clases[otro]))} «{otro}»" for otro in sorted(disputa))
+            return Decision(
+                _cifras(original),
+                True,
+                f"{campo}: {quienes} leen «{valor}» y {contra} discrepa: queda la de la mayoría, revísela en el papel",
+                True,
+                leidos,
+            )
+        # Tres clases o más que coinciden, con el OCR entre ellas: las tres
+        # miradas de la IA solas no le ganan al OCR.
+        if not disputa or (len(clases[valor]) >= 3 and "el OCR" in clases[valor]):
             original = next(
-                (v for v in (extraido, visto, otra) if v and cifras(v) == valor), valor
+                (v for v in (extraido, visto, otra, en_su_renglon) if v and cifras(v) == valor), valor
             )
             quienes = " y ".join(sorted(clases[valor]))
             nota = None if leido == valor else f"{campo}: se leyó «{extraido or 'nada'}» y el papel dice «{valor}» ({quienes})"
@@ -678,12 +760,22 @@ def comprobar_la_diligencia(
     textos: Sequence[str] = (),
     segunda: LoVistoEnElPapel | None = None,
     renglon: LoVistoEnElPapel | None = None,
+    por_etiqueta: Mapping[str, LoVistoEnElPapel] | None = None,
+    ocr_por_etiqueta: Mapping[str, Sequence[str]] | None = None,
 ) -> Comprobacion:
     """Cada parámetro de la diligencia contra lo que la IA copió del papel, y contra la ``segunda`` mirada si la hubo.
 
     ``renglon``: la tercera mirada, sólo al renglón del cargo, cuando el OCR
     contradice el cargo de la IA (``Comprobacion.cargo_en_disputa``).
+    ``por_etiqueta`` y ``ocr_por_etiqueta``: lo que la IA y el OCR leyeron en
+    el renglón recortado de la etiqueta de cada parámetro --«Cédula de
+    Ciudadanía No.», «Diligencia de Posesión No.»-- (``etiquetas_del_formato``),
+    cuando la hoja entera no lo dejó con evidencia (el operador, 2026-12-11).
     """
+    por_etiqueta = por_etiqueta or {}
+    ocr_por_etiqueta = ocr_por_etiqueta or {}
+    de_la_cedula = por_etiqueta.get(CEDULA)
+    del_numero_en_su_renglon = por_etiqueta.get(NUMERO_DE_LA_DILIGENCIA)
     otra = segunda or LoVistoEnElPapel()
     notas: list[str] = []
     dudas: list[str] = []
@@ -756,15 +848,27 @@ def comprobar_la_diligencia(
         "el número",
         leido.numero,
         visto.numero,
-        [a.numero for a in anclados if a is not None],
+        [
+            *(a.numero for a in anclados if a is not None),
+            *(n for n in (numero_del_renglon(t) for t in ocr_por_etiqueta.get(NUMERO_DE_LA_DILIGENCIA, ())) if n),
+        ],
         otra=otra.numero,
+        en_su_renglon=del_numero_en_su_renglon.numero if del_numero_en_su_renglon is not None else None,
         sin_ceros=True,
     )
     numero = anotar("el número", del_numero)
     cedula = anotar(
         "la cédula",
         decidir_la_cifra(
-            "la cédula", leido.cedula, visto.cedula, [a.cedula for a in anclados if a is not None], otra=otra.cedula
+            "la cédula",
+            leido.cedula,
+            visto.cedula,
+            [
+                *(a.cedula for a in anclados if a is not None),
+                *(c for c in (cedula_del_renglon(t) for t in ocr_por_etiqueta.get(CEDULA, ())) if c),
+            ],
+            otra=otra.cedula,
+            en_su_renglon=de_la_cedula.cedula if de_la_cedula is not None else None,
         ),
     )
     fecha = leido.fecha

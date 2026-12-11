@@ -443,9 +443,14 @@ def comparte_los_apellidos(leido: str | None, otro: str | None) -> bool:
     apellidos = _palabras(leido)[1:]
     if not apellidos or max(len(palabra) for palabra in apellidos) < LETRAS_DEL_APELLIDO_QUE_BUSCA:
         return False
-    libres: list[str | None] = list(_palabras(otro))
-    if len(libres) < 2:
+    suyas = _palabras(otro)
+    if len(suyas) < 2:
         return False
+    # Sus apellidos contra los apellidos del otro, nunca contra su nombre de
+    # pila: «BALASANRI JAMES» no comparte apellidos con JAIME VILLA VASQUEZ
+    # por parecerse «JAMES» a «JAIME», y el bot le puso ese nombre a un acta
+    # que dice «Calasanz Fantes» (UPD3859688 hoja 92, 2026-12-11).
+    libres: list[str | None] = list(suyas[1:])
     for palabra in apellidos:
         pareja = next((i for i, otra in enumerate(libres) if otra and _parecidas(palabra, otra)), None)
         if pareja is None:

@@ -821,9 +821,19 @@ def auditar_los_nombres(
         suyos = [textos.get(p, "") or "" for p in archivo.paginas if p is not None] + [
             texto for p in archivo.paginas if p is not None for texto in leido_por_hoja.get(p, ())
         ]
-        if not texto_legible(suyos):
+        # Lo que el OCR leyó en el renglón del nombre de sus hojas también es
+        # su papel: en un formato de 1958 la capa del escaneo trae lo impreso y
+        # no el nombre a mano, y once nombres bien leídos salían «no aparece en
+        # sus hojas» (UPD3859688, 2026-12-11). Lo de la IA sola no cuenta.
+        del_renglon = "\n".join(
+            str(lectura)
+            for fila in suyas or []
+            for lectura in ((fila.get("revision_del_nombre") or {}).get("lecturas") or [])
+            if isinstance(fila.get("revision_del_nombre"), Mapping) and lectura
+        )
+        if not texto_legible(suyos) and not del_renglon:
             continue
-        texto = "\n".join(suyos)
+        texto = "\n".join([*suyos, del_renglon])
         for nombre in dict.fromkeys(nombres):
             if nombre_en_el_texto(nombre, texto):
                 resultado.cuentas[NOMBRE_CONFIRMADO] += 1
