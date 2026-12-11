@@ -309,3 +309,23 @@ def test_la_misma_persona_leida_distinto_queda_con_la_de_mas_lecturas():
     # Personas distintas no se votan juntas.
     otras = [("PEDRO LARA MENA", "1234561", 6, False, ()), ("JUAN TORO RUIZ", "1234567", 22, False, ())]
     assert cedulas_votadas_por_la_persona(otras) == []
+
+
+def test_el_juez_elige_el_orden_entre_las_lecturas_enteras_posibles():
+    from resolutions.domain.diligencia_en_el_papel import (
+        LARGO_DE_LA_CEDULA,
+        eleccion_de_las_opciones,
+        opciones_de_la_cifra,
+    )
+
+    # Cifras inventadas: unos lectores pierden el 5, otros el 8; nadie dice el orden.
+    opciones = opciones_de_la_cifra(["3556124", "356124", "386124"], 7)
+    assert {"3586124", "3856124", "3556124"} <= set(opciones)
+    assert eleccion_de_las_opciones('{"eleccion": "3586124"}', opciones) == "3586124"
+    assert eleccion_de_las_opciones('{"eleccion": "1111111"}', opciones) == ""
+    lecturas = dict(extraido=None, visto="356124", de_los_textos=["3556124"], otra="386124", forzar=LARGO_DE_LA_CEDULA)
+    elegida = decidir_la_cifra("la cédula", **lecturas, de_las_opciones=["3586124", "3586124"])
+    assert elegida.valor == "3586124" and not elegida.confirmado and "entre las lecturas enteras" in elegida.nota
+    # Dividido, decide el voto de siempre.
+    dividida = decidir_la_cifra("la cédula", **lecturas, de_las_opciones=["3586124", "3856124"])
+    assert "entre las lecturas enteras" not in dividida.nota

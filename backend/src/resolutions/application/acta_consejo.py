@@ -176,9 +176,11 @@ from ..domain.certeza_de_campos import mismo_valor as mismo_valor_del_dato
 from ..domain.diligencia_en_el_papel import (
     ELECCIONES_IGUALES_DEL_JUEZ,
     ESQUEMA_DE_LA_FECHA,
+    ESQUEMA_DE_LAS_OPCIONES,
     ESQUEMA_DEL_JUEZ,
     ESQUEMA_DEL_RENGLON,
     MIRADAS_DEL_JUEZ,
+    OPCIONES_DE_LA_CEDULA,
     PEDIDO_DE_LA_DILIGENCIA,
     PEDIDO_DEL_RENGLON_DE_LA_CEDULA,
     PEDIDO_DEL_RENGLON_DE_LA_FECHA,
@@ -192,12 +194,15 @@ from ..domain.diligencia_en_el_papel import (
     cedulas_votadas_por_la_persona,
     cifras_del_juez,
     comprobar_la_diligencia,
+    eleccion_de_las_opciones,
     es_diligencia,
     hace_falta_otra_mirada,
     largo_de_las_cedulas_del_libro,
     leer_lo_visto,
     numeros_por_la_serie,
+    opciones_de_la_cifra,
     pedido_del_juez_de_la_cifra,
+    pedido_del_juez_de_las_opciones,
     responde_al_esquema,
 )
 from ..domain.doble_lectura import decidir_con_la_ia
@@ -405,6 +410,9 @@ DPI_DEL_CUERPO_DEL_PAPEL = 300
 #: escrito (desde este ancho hasta el borde), más ampliada, y algo más suelto
 #: en las miradas siguientes a la primera (2026-12-11).
 DPI_DEL_JUEZ_DE_LA_CIFRA = 400
+#: Cuánto se estira a lo ancho el recorte de la cifra en las miradas que separan
+#: las cifras manuscritas que se tocan (2026-12-11).
+ENSANCHE_DE_LA_CIFRA = 1.6
 #: El recorte exacto de la cifra es pequeño: más ampliado.
 DPI_DEL_DATO_EXACTO = 500
 PARTE_DEL_NUMERO_EN_EL_RENGLON = 0.3
@@ -3085,22 +3093,12 @@ class InventariarActa:
         def juzgar(tarea: tuple[int, str, Band, tuple[str, ...]]) -> list[str]:
             indice, campo, franja, leidas = tarea
             pagina = por_mirar[indice].tramo.desde + (por_mirar[indice].acta.pagina or 1) - 1
-            # Justo donde va escrita la cifra, tras el «No.» de su etiqueta y
-            # con la que monta sobre la raya (``banda_del_dato``); sin capa que
-            # lo diga, la parte del renglón donde va el número.
-            exacta = self._banda_del_dato(source, pagina, campo)
-            banda = exacta or Band(PARTE_DEL_NUMERO_EN_EL_RENGLON, franja.y0, 0.98, franja.y1)
-            dpi = DPI_DEL_DATO_EXACTO if exacta is not None else DPI_DEL_JUEZ_DE_LA_CIFRA
-            try:
-                try:
-                    imagen = source.render(pagina, banda, dpi, formato="jpeg")
-                except TypeError:
-                    imagen = source.render(pagina, banda, dpi)
-            except Cancelled:
-                raise
-            except Exception:  # noqa: BLE001 - sin imagen, sin juez
-                logger.debug("no se pudo recortar la cifra de la hoja %s", pagina, exc_info=True)
+            imagen = self._recorte_de_la_cifra(source, pagina, campo, franja)
+            if imagen is None:
                 return []
+            # La segunda mirada, ensanchada: separa las cifras que se tocan
+            # (2026-12-11, las cédulas en que todos los lectores perdían una).
+            ensanchada = self._recorte_de_la_cifra(source, pagina, campo, franja, ENSANCHE_DE_LA_CIFRA) or imagen
             etiqueta = ETIQUETAS[campo][0]
             elegidas: list[str] = []
             for vuelta in range(MIRADAS_DEL_JUEZ):
@@ -3108,7 +3106,7 @@ class InventariarActa:
                 try:
                     respuesta = preguntar(
                         pedido_del_juez_de_la_cifra(etiqueta, leidas, vuelta),
-                        imagenes=(imagen,),
+                        imagenes=(ensanchada if vuelta == 1 else imagen,),
                         esquema=ESQUEMA_DEL_JUEZ,
                         validar=responde_al_esquema(ESQUEMA_DEL_JUEZ),
                         temperatura=None if vuelta == 0 else TEMPERATURA_DEL_JUEZ,
@@ -3134,6 +3132,101 @@ class InventariarActa:
                         del_juez.setdefault(indice, {})[campo] = elegidas
         for indice in {*del_juez, *por_forzar}:
             hechos[indice] = recomprobar(indice, del_juez.get(indice, {}))
+        if preguntar is not None:
+            self._elegir_entre_opciones(source, por_mirar, hechos, del_juez, recomprobar, preguntar)
+
+    def _elegir_entre_opciones(
+        self,
+        source: PageSource,
+        por_mirar: list[_Lectura],
+        hechos: dict[int, Comprobacion],
+        del_juez: dict[int, dict[str, list[str]]],
+        recomprobar: Callable[[int, Mapping[str, Sequence[str]]], Comprobacion],
+        preguntar: Callable[..., str],
+    ) -> None:
+        """La cédula leída con esfuerzo, elegida por el juez entre las lecturas enteras posibles (2026-12-11).
+
+        El operador: «arregla el orden del 4·7… un flujo en que sí logre tomar
+        los datos a la perfección». Cuando ni la mayoría ni el juez abierto la
+        confirman, se arman las lecturas enteras que dejan los lectores
+        (``opciones_de_la_cifra``) y el juez mira la cifra ensanchada y elige
+        cuál está escrita, hasta ``MIRADAS_DEL_JUEZ`` veces con las opciones en
+        otro orden. Con dos elecciones iguales queda esa (``_por_las_opciones``).
+        """
+        por_elegir: list[tuple[int, list[str], Band]] = []
+        for indice, hecho in hechos.items():
+            cedula = re.sub(r"\D", "", hecho.datos.cedula or "")
+            if not cedula or "la cédula" in hecho.confirmados:
+                continue
+            leidas = (*hecho.cedulas_leidas, *del_juez.get(indice, {}).get(ETIQUETA_CEDULA, ()), cedula)
+            opciones = opciones_de_la_cifra(leidas, len(cedula))
+            franja = self._franja_de_la_etiqueta(source, por_mirar[indice], ETIQUETA_CEDULA)
+            if len(opciones) >= 2 and franja is not None:
+                por_elegir.append((indice, opciones, franja))
+        if not por_elegir:
+            return
+        etiqueta = ETIQUETAS[ETIQUETA_CEDULA][0]
+
+        def elegir(tarea: tuple[int, list[str], Band]) -> list[str]:
+            indice, opciones, franja = tarea
+            pagina = por_mirar[indice].tramo.desde + (por_mirar[indice].acta.pagina or 1) - 1
+            imagen = self._recorte_de_la_cifra(source, pagina, ETIQUETA_CEDULA, franja, ENSANCHE_DE_LA_CIFRA)
+            if imagen is None:
+                return []
+            elegidas: list[str] = []
+            for vuelta in range(MIRADAS_DEL_JUEZ):
+                self._control.check()
+                try:
+                    respuesta = preguntar(
+                        pedido_del_juez_de_las_opciones(etiqueta, opciones, vuelta),
+                        imagenes=(imagen,),
+                        esquema=ESQUEMA_DE_LAS_OPCIONES,
+                        validar=responde_al_esquema(ESQUEMA_DE_LAS_OPCIONES),
+                        temperatura=None if vuelta == 0 else TEMPERATURA_DEL_JUEZ,
+                        muestra=vuelta,
+                    )
+                    elegidas.append(eleccion_de_las_opciones(respuesta, opciones))
+                except Cancelled:
+                    raise
+                except Exception:  # noqa: BLE001 - una mirada que falla no tumba el libro
+                    logger.debug("el juez de opciones no contestó en la hoja %s", pagina, exc_info=True)
+                    break
+                validas = [e for e in elegidas if e]
+                if len(validas) >= ELECCIONES_IGUALES_DEL_JUEZ and len(set(validas)) < len(validas):
+                    break
+            return elegidas
+
+        with hilos(hilos_que_esperan_turno(self._workers)) as pool:
+            for (indice, _opciones, _franja), elegidas in zip(
+                por_elegir, mapear(pool, elegir, por_elegir, self._control), strict=True
+            ):
+                if any(elegidas):
+                    del_juez.setdefault(indice, {})[OPCIONES_DE_LA_CEDULA] = elegidas
+                    hechos[indice] = recomprobar(indice, del_juez[indice])
+
+    def _recorte_de_la_cifra(
+        self, source: PageSource, pagina: int, campo: str, franja: Band, ensanchar: float = 1.0
+    ) -> bytes | None:
+        """Justo donde va escrita la cifra, tras el «No.» de su etiqueta y con la que monta sobre la raya.
+
+        ``banda_del_dato``; sin capa que lo diga, la parte del renglón donde va
+        el número. ``ensanchar`` lo estira a lo ancho si la fuente sabe.
+        """
+        exacta = self._banda_del_dato(source, pagina, campo)
+        banda = exacta or Band(PARTE_DEL_NUMERO_EN_EL_RENGLON, franja.y0, 0.98, franja.y1)
+        dpi = DPI_DEL_DATO_EXACTO if exacta is not None else DPI_DEL_JUEZ_DE_LA_CIFRA
+        try:
+            try:
+                if ensanchar != 1.0:
+                    return source.render(pagina, banda, dpi, formato="jpeg", ensanchar=ensanchar)
+                return source.render(pagina, banda, dpi, formato="jpeg")
+            except TypeError:
+                return None if ensanchar != 1.0 else source.render(pagina, banda, dpi)
+        except Cancelled:
+            raise
+        except Exception:  # noqa: BLE001 - sin imagen, sin juez
+            logger.debug("no se pudo recortar la cifra de la hoja %s", pagina, exc_info=True)
+            return None
 
     @staticmethod
     def _banda_del_dato(source: PageSource, pagina: int, campo: str) -> Band | None:

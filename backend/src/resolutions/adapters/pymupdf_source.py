@@ -450,6 +450,7 @@ class PyMuPDFPageSource:
         formato: str = "png",
         *,
         girar: bool = False,
+        ensanchar: float = 1.0,
     ) -> bytes:
         """La página, o una banda de ella, rasterizada en gris.
 
@@ -462,6 +463,10 @@ class PyMuPDFPageSource:
 
         ``girar`` da la banda tal cual, girada media vuelta: el renglón de un
         acta escaneada de cabeza (``render_girada``).
+
+        ``ensanchar`` estira la imagen a lo ancho: separa las cifras manuscritas
+        que se tocan, para que el juez de la cifra no lea dos como una
+        (2026-12-11).
 
         La banda se pide en la hoja derecha: en la que se enderezó
         (``enderezar``) es la misma zona de la hoja que se ve derecha, y la
@@ -478,7 +483,8 @@ class PyMuPDFPageSource:
             giro = (giro + 180) % 360
 
         zoom = dpi / _PDF_DPI
-        matriz = pymupdf.Matrix(zoom, zoom)
+        # prerotate gira antes de escalar: el ancho es el de la imagen ya derecha.
+        matriz = pymupdf.Matrix(zoom * ensanchar, zoom)
         pixmap = page.get_pixmap(
             matrix=matriz.prerotate(giro) if giro else matriz,
             clip=clip,
