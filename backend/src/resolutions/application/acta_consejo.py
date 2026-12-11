@@ -175,6 +175,7 @@ from ..domain.diligencia_en_el_papel import (
     PEDIDO_DE_LA_DILIGENCIA,
     DatosDeLaDiligencia,
     LoVistoEnElPapel,
+    cedulas_que_no_casan,
     comprobar_la_diligencia,
     es_diligencia,
     hace_falta_otra_mirada,
@@ -2047,6 +2048,8 @@ class InventariarActa:
             # Y cada parámetro de la diligencia, contra el papel (el operador,
             # 2026-12-10): «el papel como fuente principal».
             self._comprobar_con_el_papel(source, lecturas)
+            # Y la segunda puerta de las cédulas, el libro entero (2026-12-11).
+            self._cedulas_del_libro(lecturas)
             self._report(
                 ProgressEvent(
                     stage=Stage.IDENTIFYING,
@@ -2771,6 +2774,19 @@ class InventariarActa:
                 ),
             )
         )
+
+    @staticmethod
+    def _cedulas_del_libro(lecturas: list[_Lectura]) -> None:
+        """Las cédulas de las diligencias del libro que otra contradice: «N/A» y la razón (``cedulas_que_no_casan``)."""
+        diligencias = [lectura for lectura in lecturas if es_diligencia(lectura.acta.titulo)]
+        registros = [
+            (lectura.acta.nombre, lectura.acta.cedula, lectura.tramo.desde + (lectura.acta.pagina or 1) - 1)
+            for lectura in diligencias
+        ]
+        for retirada in cedulas_que_no_casan(registros):
+            lectura = diligencias[retirada.indice]
+            lectura.acta = replace(lectura.acta, cedula=None)
+            lectura.razonado.append(retirada.nota)
 
     @staticmethod
     def _numeros_sin_evidencia(lectura: _Lectura) -> None:

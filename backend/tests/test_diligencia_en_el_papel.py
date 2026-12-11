@@ -17,9 +17,11 @@ from resolutions.domain.diligencia_en_el_papel import (
     DatosDeLaDiligencia,
     LoVistoEnElPapel,
     cargo_del_papel,
+    cedulas_que_no_casan,
     comprobar_la_diligencia,
     decidir,
     decidir_la_cifra,
+    le_falta_una_cifra,
     leer_lo_visto,
 )
 from resolutions.domain.esqueleto_de_nombres import (
@@ -318,3 +320,42 @@ class TestLaCifraConEvidencia:
     def test_renglon_en_blanco_sin_lectura(self):
         decision = decidir_la_cifra("la cédula", None, "")
         assert decision.valor is None and not decision.en_duda
+
+
+class TestLaCedulaQueLeFaltaUnaCifra:
+    """2026-12-11: dos lectores pueden perder la misma cifra tenue (cifras inventadas del mismo patrón)."""
+
+    def test_le_falta_una_cifra(self):
+        assert le_falta_una_cifra("581630", "5816302")
+        assert le_falta_una_cifra("581632", "5816302")
+        assert not le_falta_una_cifra("581630", "5816399")
+        assert not le_falta_una_cifra("5816302", "581630")
+
+    def test_en_la_hoja_la_corta_no_tumba_a_la_entera(self):
+        assert decidir_la_cifra("la cédula", "581630", "5816302", ["581630"], otra="5816302").valor == "5816302"
+
+    def test_en_la_hoja_la_de_una_cifra_mas_disputa_a_la_corta(self):
+        assert decidir_la_cifra("la cédula", "581630", "581630", ["581630"], otra="5816302").valor is None
+
+
+class TestLasCedulasDelLibro:
+    """``cedulas_que_no_casan``: la segunda puerta, el libro entero (nombres inventados)."""
+
+    def test_a_la_de_la_misma_persona_le_falta_una_cifra(self):
+        (retirada,) = cedulas_que_no_casan([("TOMAS LARA", "581630", 13), ("TOMAS LARA", "5816302", 18)])
+        assert retirada.indice == 0 and "le falta una cifra" in retirada.nota and "pág. 18" in retirada.nota
+
+    def test_la_misma_persona_con_cifras_distintas_las_dos_fuera(self):
+        retiradas = cedulas_que_no_casan([("HUGO PARDO", "2807048", 1), ("HUGO PARDO", "2851048", 2)])
+        assert [r.indice for r in retiradas] == [0, 1]
+
+    def test_dos_personas_con_la_misma_cedula_las_dos_fuera(self):
+        retiradas = cedulas_que_no_casan([("ANA RIOS", "20517", 5), ("PEDRO GIL", "20517", 9)])
+        assert [r.indice for r in retiradas] == [0, 1] and "no puede ser de los dos" in retiradas[0].nota
+
+    def test_el_nombre_mal_leido_no_retira_la_cedula(self):
+        assert cedulas_que_no_casan([("JORGE MILANO", "1312680", 3), ("JORGE ASILANO", "1312680", 4)]) == []
+
+    def test_lo_que_casa_y_lo_que_no_se_parece_se_queda(self):
+        registros = [("TOMAS LARA", "5816302", 1), ("TOMAS LARA", "5816302", 9), ("LUIS PARDO", "3454455", 2), ("LUIS PARDO", "5572", 3)]
+        assert cedulas_que_no_casan(registros) == []

@@ -291,11 +291,72 @@ def decidir(
 CIFRAS_EN_DISPUTA = 2
 
 
-def _en_disputa(uno: str, otro: str) -> bool:
-    """Si ``otro`` es otra lectura del mismo número que dice alguna cifra distinta: mismo largo, pocas cifras distintas."""
-    if uno == otro or len(uno) != len(otro):
+def le_falta_una_cifra(corto: str, largo: str) -> bool:
+    """Si ``corto`` es ``largo`` con una cifra perdida: «581630» de «5816302» (UPD3859677, 2026-12-11)."""
+    if len(largo) != len(corto) + 1:
         return False
+    return any(largo[:i] + largo[i + 1 :] == corto for i in range(len(largo)))
+
+
+def _en_disputa(uno: str, otro: str) -> bool:
+    """Si ``otro`` es otra lectura del mismo número: con una o dos cifras distintas, o con una cifra de más o de menos."""
+    if uno == otro:
+        return False
+    if len(uno) != len(otro):
+        return le_falta_una_cifra(uno, otro) or le_falta_una_cifra(otro, uno)
     return sum(a != b for a, b in zip(uno, otro, strict=True)) <= CIFRAS_EN_DISPUTA
+
+
+#: Desde qué parecido dos nombres del libro son la misma persona mal leída
+#: («JORGE MILANO» y «JORGE ASILANO»), y no dos personas.
+PARECIDO_DE_LA_MISMA_PERSONA = 0.75
+
+
+@dataclass(frozen=True, slots=True)
+class CedulaQueNoCasa:
+    """Una cédula del libro que otra diligencia contradice: va «N/A» con su razón."""
+
+    indice: int
+    nota: str
+
+
+def cedulas_que_no_casan(registros: Sequence[tuple[str | None, str | None, int]]) -> list[CedulaQueNoCasa]:
+    """Las cédulas del libro que no pueden ser verdad a la vez (el operador, 2026-12-11: «asegúrate que la evidencia sea verdad»).
+
+    ``registros``: (persona, cédula, página) de cada diligencia, en el orden del
+    libro. Cada hoja ya decidió su cédula con dos lectores; esta es la segunda
+    puerta, el libro entero, porque dos lectores pueden perder la misma cifra
+    tenue (UPD3859677: seis cifras en la pág. 13 y siete en la 18, la misma
+    persona). Nunca se copia la cédula de otra hoja: sólo se retira la que no
+    casa.
+
+    * **La misma persona, la misma cédula mal leída** -- a una le falta una
+      cifra, o difieren en una o dos --: la que perdió una cifra va «N/A»; si
+      tienen el mismo largo, las dos, porque no se sabe cuál es la buena.
+    * **Personas distintas con la misma cédula**: no puede ser de las dos; van
+      «N/A» ambas. Si los nombres son casi iguales es la misma persona con el
+      nombre mal leído, y la cédula se queda.
+    """
+    vistos = [
+        (i, _norma(persona), _cifras(cedula), pagina)
+        for i, (persona, cedula, pagina) in enumerate(registros)
+        if persona and _cifras(cedula)
+    ]
+    retiradas: dict[int, str] = {}
+    for a, (i, persona, cedula, pagina) in enumerate(vistos):
+        for j, otra_persona, otra_cedula, otra_pagina in vistos[a + 1 :]:
+            if persona == otra_persona and cedula != otra_cedula and _en_disputa(cedula, otra_cedula):
+                if le_falta_una_cifra(cedula, otra_cedula):
+                    retiradas.setdefault(i, f"la cédula: «{cedula}» le falta una cifra frente a «{otra_cedula}», la de la misma persona en la pág. {otra_pagina}: queda en N/A, revísela en el papel")
+                elif le_falta_una_cifra(otra_cedula, cedula):
+                    retiradas.setdefault(j, f"la cédula: «{otra_cedula}» le falta una cifra frente a «{cedula}», la de la misma persona en la pág. {pagina}: queda en N/A, revísela en el papel")
+                else:
+                    for k, suya, ajena, donde in ((i, cedula, otra_cedula, otra_pagina), (j, otra_cedula, cedula, pagina)):
+                        retiradas.setdefault(k, f"la cédula: «{suya}» y «{ajena}» (la misma persona, pág. {donde}) difieren en alguna cifra: queda en N/A, revísela en el papel")
+            elif cedula == otra_cedula and persona != otra_persona and parecido(persona, otra_persona) < PARECIDO_DE_LA_MISMA_PERSONA:
+                for k, otro, donde in ((i, otra_persona, otra_pagina), (j, persona, pagina)):
+                    retiradas.setdefault(k, f"la cédula «{cedula}» la lleva también {otro} en la pág. {donde}: no puede ser de los dos; queda en N/A, revísela en el papel")
+    return [CedulaQueNoCasa(indice, nota) for indice, nota in sorted(retiradas.items())]
 
 
 def decidir_la_cifra(
@@ -351,7 +412,9 @@ def decidir_la_cifra(
     dicho = "; ".join(f"{' y '.join(sorted(quienes))} «{valor}»" for valor, quienes in sorted(clases.items()))
     if len(con_evidencia) == 1:
         valor = con_evidencia[0]
-        disputa = [otro for otro in clases if _en_disputa(valor, otro)]
+        # La lectura que perdió una cifra no disputa a la entera; la que trae una
+        # de más, sí: a lo confirmado le puede faltar la cifra tenue.
+        disputa = [otro for otro in clases if _en_disputa(valor, otro) and not le_falta_una_cifra(otro, valor)]
         if not disputa or len(clases[valor]) == 3:
             original = next(
                 (v for v in (extraido, visto, otra) if v and cifras(v) == valor), valor
