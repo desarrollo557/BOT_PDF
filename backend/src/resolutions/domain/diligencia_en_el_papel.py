@@ -771,8 +771,9 @@ def decidir_la_cifra(
     ``en_la_tira`` y ``ocr_de_cerca``: **lecturas de apoyo**. La de la IA en
     la tira de los trazos de la cifra (``PEDIDO_DE_LA_TIRA``) y la del OCR de
     Mistral en su recorte exacto (``cedula_del_texto_de_cerca``). Se dicen en
-    la nota, son candidatas del juez y votan en el esfuerzo, pero **no
-    confirman ni hacen mayoría, ni respaldan solas lo que elige el juez**. En
+    la nota, para quien revise, y votan en el último esfuerzo; **no
+    confirman, no hacen mayoría, no respaldan lo que elige el juez ni van
+    entre las opciones**. En
     la prueba de 45 hojas del 2026-12-11, contadas como clases, confirmaron
     dos cédulas falsas: se equivocan juntas -- el «3» cursivo leído «8», la
     cifra tenue perdida -- y el OCR de cerca repite el error del OCR.
@@ -807,7 +808,10 @@ def decidir_la_cifra(
         if valor:
             todas.setdefault(valor, set()).add(clase)
     leido = cifras(extraido)
-    leidos = tuple(sorted(todas))
+    # Lo leído que viaja a las opciones del juez y a los testigos del libro: sin
+    # las de apoyo, que en la sexta prueba (2026-12-11) llevaron al juez de
+    # opciones al «8» que era un «3» cursivo (hojas 373 y 380).
+    leidos = tuple(sorted(clases)) or tuple(sorted(todas))
     if not todas:
         if visto is not None and visto.strip() == "" and not extraido:
             return Decision(None, True)
