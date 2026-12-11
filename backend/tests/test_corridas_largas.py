@@ -1130,17 +1130,25 @@ class TestElFuidDeUnaSubcarpetaAbierto:
         """Abierto en Excel, cada acta nueva dejaba otro «(2)», «(3)», «(4)»… al lado (2026-10-27).
 
         Era el Excel de actas, que se quitó el 2026-11-11; el FUID de la
-        subcarpeta, que es el que queda, se porta igual.
+        subcarpeta, que es el que queda, se porta igual. Desde el 2026-12-11 el
+        de al lado es siempre «(ACTUALIZADO)», lo deja ``guardar_libro``, y en
+        cuanto el original se cierra se vuelve a él.
         """
         from resolutions.adapters import fuid_de_la_entrega
+        from resolutions.adapters.guardar_libro import LibroAbierto, copia_al_dia
         from resolutions.application import acta_consejo
 
         bloqueados: set[str] = set()
         escritos: list[str] = []
 
         def escribir(filas, destino, **_):
+            # Como ``guardar_libro``: con el destino abierto, lo armado va al
+            # lado y se avisa con dónde quedó.
             if destino.name in bloqueados:
-                raise PermissionError(errno.EACCES, "Permission denied", str(destino))
+                copia = copia_al_dia(destino)
+                copia.write_bytes(b"xlsx")
+                escritos.append(copia.name)
+                raise LibroAbierto(destino, copia)
             destino.write_bytes(b"xlsx")
             escritos.append(destino.name)
             return destino

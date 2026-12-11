@@ -28,6 +28,7 @@ from ..adapters.excel_inventory import (
     NOMBRE_DEL_CONTROL_DE_ENTREGA,
     NOMBRE_DEL_INVENTARIO_DE_PROCESOS,
 )
+from ..adapters.guardar_libro import LibroAbierto, original_de, sigue_abierto
 from ..adapters.libro_de_garantias import LibroDeGarantiasJsonl
 from ..application.coordinacion import (
     CORRIDA_TERMINADA,
@@ -223,6 +224,13 @@ WATCH_INTERVAL = 5.0
 #: acaba de terminar, como mucho cada ``FUID_DE_CARPETA_CADA``; y al terminar,
 #: detener o vaciarse una carpeta vigilada se escriben todos.
 INVENTARIO_GENERAL_CADA = 45.0
+#: Un Excel de la entrega que estaba abierto al escribirlo (2026-12-11): tras
+#: cerrar la corrida, se mira cada tanto -- de ``ABIERTOS_PRIMERA_MIRADA`` en
+#: adelante, doblando hasta ``ABIERTOS_MIRADA_MAXIMA`` -- y se reescribe en
+#: cuanto el operador lo cierra, durante ``ABIERTOS_ESPERA_MAXIMA`` como mucho.
+ABIERTOS_PRIMERA_MIRADA = 5.0
+ABIERTOS_MIRADA_MAXIMA = 60.0
+ABIERTOS_ESPERA_MAXIMA = 4 * 3600.0
 #: El FUID de una subcarpeta se reescribía entero tras cada PDF cerrado: con
 #: k PDF en la carpeta, k reescrituras que crecen, cuadrático (H4,
 #: 2026-12-09). A mitad de corrida se escribe como mucho cada tantos
@@ -521,6 +529,12 @@ class FolderRun:
     inventario_filas: list[dict] = field(default_factory=list)
     #: Dónde quedó el FUID general, cuando ya se escribió.
     inventario: str | None = None
+    #: Los Excel de la entrega que no se pudieron reemplazar porque estaban
+    #: abiertos (2026-12-11): por su nombre, (el original, cómo reescribirlo, el
+    #: aviso que se dio). Lo armado quedó al lado como «… (ACTUALIZADO).xlsx»;
+    #: al cerrar la corrida, cada uno se reescribe en cuanto el operador lo
+    #: cierra, y la copia se retira (``_esperar_que_los_cierren``).
+    abiertos: dict[str, tuple[Path, Callable[[], object], str]] = field(default_factory=dict)
     #: El FUID de cada subcarpeta: si se escribió con otro nombre porque el
     #: suyo estaba abierto, los PDF siguientes vuelven a ése en vez de dejar un
     #: «(3)», un «(4)»… por cada uno.
@@ -1460,6 +1474,9 @@ class FolderRunner:
         )
         self._runs: dict[str, FolderRun] = {}
         self._tasks: dict[str, asyncio.Task] = {}
+        #: Las corridas cerradas que esperan a que el operador cierre un Excel
+        #: suyo para reescribirlo (``_esperar_que_los_cierren``).
+        self._esperando_abiertos: dict[str, asyncio.Task] = {}
         #: Cuántas entregas planas escriben a la vez en el destino, entre todas
         #: las carpetas de este equipo: varias, para no hacer fila detrás de un
         #: servidor lento, y no todas, para no ahogarlo (``entregas_a_la_vez``).
@@ -1846,6 +1863,7 @@ class FolderRunner:
                     # en un hilo de fondo que la corrida no espera.
                     self._aprender_al_cerrar(run)
             await asyncio.to_thread(self._limpiar_las_copias, run)
+            self._vigilar_los_abiertos(run)
             self._publish(run)
         except asyncio.CancelledError:
             # stop() already recorded the state; do not overwrite it. Pero lo
@@ -1863,6 +1881,7 @@ class FolderRunner:
                 pass
             except Exception:  # noqa: BLE001 - detener no falla por un Excel
                 logger.warning("no se pudo dejar escrito lo de %s al detener", run.source, exc_info=True)
+            self._vigilar_los_abiertos(run)
             self._publish(run)
             raise
         except Exception as error:  # noqa: BLE001 - surfaced to the operator
@@ -5209,6 +5228,10 @@ class FolderRunner:
         """
         try:
             escribir()
+        except LibroAbierto as error:
+            # Abierto en Excel: lo que está al día quedó al lado, y se reescribe
+            # solo en cuanto lo cierren (2026-12-11).
+            self._anotar_abierto(run, nombre, error, lambda: self._escribir_general(run, nombre, escribir))
         except Exception as error:  # noqa: BLE001 - lo entregado ya está en el disco
             logger.warning("no se pudo escribir «%s» de %s", nombre, run.source, exc_info=True)
             self._avisar(
@@ -5217,6 +5240,74 @@ class FolderRunner:
                 "Se vuelve a escribir solo mientras la carpeta siga; al terminar, si sigue sin "
                 "estar al día, vuelva a lanzar la carpeta.",
             )
+        else:
+            self._ya_no_esta_abierto(run, nombre)
+
+    @staticmethod
+    def _anotar_abierto(run: FolderRun, nombre: str, error: LibroAbierto, reescribir: Callable[[], object]) -> None:
+        """Un Excel de la entrega estaba abierto: se avisa dónde quedó lo que está al día y se apunta para reescribirlo.
+
+        Sin copia al lado -- también estaba abierta, o la carpeta no se deja
+        escribir -- el aviso lo dice igual: nada se queda callado.
+        """
+        aviso = str(error)
+        logger.warning("%s: %s", run.source, aviso)
+        with run.cerrojo:
+            run.abiertos[nombre] = (original_de(error.ruta), reescribir, aviso)
+            if aviso not in run.avisos:
+                run.avisos.append(aviso)
+                del run.avisos[:-AVISOS_EN_PANTALLA]
+
+    @staticmethod
+    def _ya_no_esta_abierto(run: FolderRun, nombre: str) -> None:
+        """Se escribió con su nombre: ya no espera a que lo cierren, y su aviso sobra."""
+        with run.cerrojo:
+            anotado = run.abiertos.pop(nombre, None)
+            if anotado is not None and anotado[2] in run.avisos:
+                run.avisos.remove(anotado[2])
+
+    async def _esperar_que_los_cierren(self, run: FolderRun) -> None:
+        """Tras cerrar la corrida, reescribe cada Excel que estaba abierto en cuanto el operador lo cierra.
+
+        El 2026-12-11 el operador revisaba «00.FUID GENERAL.xlsx» mientras la
+        corrida terminaba: la escritura final no pudo reemplazarlo y el general
+        se quedó sin la última caja. Ahora lo armado queda al lado como
+        «… (ACTUALIZADO).xlsx» y, cerrado el original, se reescribe con su
+        nombre y la copia se retira. Se rinde si otra corrida toma el mismo
+        destino -- ella lo escribe -- o pasado ``ABIERTOS_ESPERA_MAXIMA``.
+        """
+        limite = time.monotonic() + ABIERTOS_ESPERA_MAXIMA
+        espera = ABIERTOS_PRIMERA_MIRADA
+        while run.abiertos and time.monotonic() < limite:
+            await asyncio.sleep(espera)
+            espera = min(espera * 2, ABIERTOS_MIRADA_MAXIMA)
+            if any(
+                otra is not run and otra.active and otra.destination == run.destination for otra in self._runs.values()
+            ):
+                return
+            for nombre, (ruta, reescribir, _aviso) in list(run.abiertos.items()):
+                if await asyncio.to_thread(sigue_abierto, ruta):
+                    continue
+                try:
+                    await asyncio.to_thread(reescribir)
+                except Exception:  # noqa: BLE001 - se vuelve a mirar en la siguiente vuelta
+                    logger.warning("no se pudo reescribir «%s» de %s", nombre, run.source, exc_info=True)
+            self._publish(run)
+        if run.abiertos:
+            nombres = ", ".join(f"«{ruta.name}»" for ruta, _r, _a in run.abiertos.values())
+            self._avisar(
+                run,
+                f"Siguen abiertos {nombres}: lo que está al día quedó en su «(ACTUALIZADO)» de al lado. "
+                "Vuelva a lanzar la carpeta para dejarlos con su nombre.",
+            )
+            self._publish(run)
+
+    def _vigilar_los_abiertos(self, run: FolderRun) -> None:
+        """Si quedó algún Excel abierto, lo deja esperando a que lo cierren, sin retener la corrida."""
+        if run.abiertos and run.id not in self._esperando_abiertos:
+            tarea = asyncio.get_running_loop().create_task(self._esperar_que_los_cierren(run))
+            self._esperando_abiertos[run.id] = tarea
+            tarea.add_done_callback(lambda _t: self._esperando_abiertos.pop(run.id, None))
 
     def _escribir_generales(
         self, run: FolderRun, *, con_indice: bool = True, revisar_indices: bool = True
@@ -5326,16 +5417,22 @@ class FolderRunner:
         from .indices import fuid_general_de
 
         ordenadas = inventario_de_la_carpeta(filas) if filas else []
-        ruta = fuid_general_de(
-            fuids,
-            FolderRunner._en_destino(run, FolderRunner._raiz(run)) if ordenadas else run.destination,
-            lecturas=run.lecturas_de_fuid,
-            otras=filas_del_fuid(ordenadas),
-            # Sólo con filas de las demás habilidades: un estante de libros de
-            # diplomas conserva la cabecera de sus FUID (Secretaría General),
-            # aunque el nombre de la carpeta nombre una facultad.
-            oficina=run.oficina if ordenadas else None,
-        )
+        try:
+            ruta = fuid_general_de(
+                fuids,
+                FolderRunner._en_destino(run, FolderRunner._raiz(run)) if ordenadas else run.destination,
+                lecturas=run.lecturas_de_fuid,
+                otras=filas_del_fuid(ordenadas),
+                # Sólo con filas de las demás habilidades: un estante de libros de
+                # diplomas conserva la cabecera de sus FUID (Secretaría General),
+                # aunque el nombre de la carpeta nombre una facultad.
+                oficina=run.oficina if ordenadas else None,
+            )
+        except LibroAbierto as error:
+            # Abierto en Excel: la descarga da el que está al día (2026-12-11).
+            if error.copia is not None and ordenadas:
+                run.inventario = str(error.copia)
+            raise
         if ruta is not None and ordenadas:
             run.inventario = str(ruta)
             # El general de actas de antes del 2026-11-11, en la misma carpeta.
@@ -5377,6 +5474,12 @@ class FolderRunner:
                 garantia=run.garantia_al_cerrar(),
             )
             run.analisis = str(ruta)
+        except LibroAbierto as error:
+            if error.copia is not None:
+                run.analisis = str(error.copia)
+            self._anotar_abierto(
+                run, "00.ANALISIS DE LA ENTREGA", error, lambda: self._escribir_el_analisis(run, filas, avisos)
+            )
         except Exception as error:  # noqa: BLE001 - lo entregado ya está en el disco
             logger.warning("no se pudo escribir el análisis de %s", run.source, exc_info=True)
             self._avisar(
@@ -5385,6 +5488,8 @@ class FolderRunner:
                 f"({run.destination}): {explicar_fallo(error)}. Cierre el archivo si está abierto "
                 "y vuelva a lanzar la carpeta.",
             )
+        else:
+            self._ya_no_esta_abierto(run, "00.ANALISIS DE LA ENTREGA")
 
     def _filas_del_analisis(self, run: FolderRun) -> list:
         """Cada PDF de la corrida: qué se decidió al verificarlo, por qué, y qué pasó después.
@@ -6387,6 +6492,9 @@ class FolderRunner:
                 finished_at=run.finished_at or _now(),
             )
             run.manifiesto_escrito = len(run.manifest)
+            self._ya_no_esta_abierto(run, "_inventario_del_lote")
+        except LibroAbierto as error:
+            self._anotar_abierto(run, "_inventario_del_lote", error, lambda: self._write_manifest(run))
         except Exception:  # noqa: BLE001 - the delivery already happened
             logger.warning("could not write the run inventory", exc_info=True)
 
@@ -6873,11 +6981,31 @@ class FolderRunner:
         from ..adapters.fuid_de_la_entrega import escribir_fuid
 
         oficina = FolderRunner._oficina_de(run, carpeta)
+        # Siempre a su nombre: si la vez anterior estaba abierto y quedó en su
+        # «(ACTUALIZADO)», ésta vuelve a intentarlo con el suyo (2026-12-11).
+        destino = original_de(destino)
+        nombre = f"FUID {carpeta or destino.parent.name}"
         destino.parent.mkdir(parents=True, exist_ok=True)
         try:
             escrito = escribir_fuid(filas, destino, oficina=oficina)
-        except PermissionError:
-            escrito = escribir_fuid(filas, unique_path(destino.parent, destino.name), oficina=oficina)
+        except LibroAbierto as error:
+            if error.copia is None:
+                raise
+            # Abierto en Excel: lo que está al día quedó al lado, y se
+            # reescribe con su nombre en cuanto lo cierren. Antes se escribía
+            # un «(2)» que nadie retiraba.
+            escrito = error.copia
+
+            def reescribir() -> None:
+                # Cerrado ya, con su nombre: la descarga vuelve a apuntar a él.
+                ruta = FolderRunner._escribir_un_fuid(run, filas, destino, carpeta=carpeta)
+                if carpeta is not None:
+                    with run.cerrojo:
+                        run.inventarios_de_carpeta[carpeta] = str(ruta)
+
+            FolderRunner._anotar_abierto(run, nombre, error, reescribir)
+        else:
+            FolderRunner._ya_no_esta_abierto(run, nombre)
         FolderRunner._retirar_el_de_actas(run, escrito.parent)
         return escrito
 
