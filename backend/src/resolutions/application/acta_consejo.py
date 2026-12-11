@@ -3126,13 +3126,12 @@ class InventariarActa:
         def juzgar(tarea: tuple[int, str, Band, tuple[str, ...]]) -> tuple[list[str], dict[str, str]]:
             indice, campo, franja, leidas = tarea
             pagina = por_mirar[indice].tramo.desde + (por_mirar[indice].acta.pagina or 1) - 1
-            # Primero, las dos lecturas independientes de la cédula -- la tira
-            # de sus trazos y el OCR de cerca --, que el juez ve también entre
-            # las candidatas.
+            # Primero, las dos lecturas de apoyo de la cédula -- la tira de sus
+            # trazos y el OCR de cerca --: van a la nota, no entre las
+            # candidatas del juez (``decidir_la_cifra``).
             independientes = (
                 self._lecturas_independientes(source, pagina, campo, franja) if campo == ETIQUETA_CEDULA else {}
             )
-            leidas = (*leidas, *(v for v in dict.fromkeys(independientes.values()) if v not in leidas))
             imagen = self._recorte_de_la_cifra(source, pagina, campo, franja)
             if imagen is None:
                 return [], independientes

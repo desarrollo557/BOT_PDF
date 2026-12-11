@@ -90,8 +90,10 @@ def test_la_tira_y_el_ocr_de_cerca_apoyan_pero_no_confirman():
         "la cédula", None, "8512378", otra="3512378", en_la_tira="8512378", ocr_de_cerca="8512378"
     )
     assert decidida.valor is None
-    # Pero se dicen en la nota y quedan entre las lecturas, para el juez y el esfuerzo.
-    assert "la IA en la tira" in decidida.nota and "8512378" in decidida.leidos
+    # Se dicen en la nota, para quien revise, pero lo que sólo ellas leen no va
+    # a las opciones del juez.
+    solo_de_apoyo = decidir_la_cifra("la cédula", None, None, otra="3512378", en_la_tira="8512378", ocr_de_cerca="8512378")
+    assert "la IA en la tira" in solo_de_apoyo.nota and solo_de_apoyo.leidos == ("3512378",)
     forzada = decidir_la_cifra(
         "la cédula", None, "8512378", otra="3512378", en_la_tira="8512378", ocr_de_cerca="8512378", forzar=(5, 11)
     )
