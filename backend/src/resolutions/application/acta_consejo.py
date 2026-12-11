@@ -36,7 +36,6 @@ faltó y por qué.
 from __future__ import annotations
 
 import difflib
-import json
 import logging
 import math
 import re
@@ -190,9 +189,12 @@ from ..domain.diligencia_en_el_papel import (
     LoVistoEnElPapel,
     cedulas_por_la_misma_persona,
     cedulas_que_no_casan,
+    cedulas_votadas_por_la_persona,
+    cifras_del_juez,
     comprobar_la_diligencia,
     es_diligencia,
     hace_falta_otra_mirada,
+    largo_de_las_cedulas_del_libro,
     leer_lo_visto,
     numeros_por_la_serie,
     pedido_del_juez_de_la_cifra,
@@ -1739,6 +1741,9 @@ class _Lectura:
     #: Si la cédula se leyó con esfuerzo, sin dos lectores que la confirmen
     #: (``_a_la_fuerza``): el libro la puede reparar con la de la misma persona.
     cedula_forzada: bool = False
+    #: Lo que cada lector leyó de la cédula: el libro vota con ello la de la
+    #: misma persona leída distinto en varias hojas (2026-12-11).
+    cedulas_leidas: tuple[str, ...] = ()
     #: Si alguna palabra del nombre no la confirma nada: se dice en observaciones.
     nombre_dudoso: bool = False
     #: El nombre como se leyó antes de votar.
@@ -2981,6 +2986,9 @@ class InventariarActa:
                 por_etiqueta.get(indice),
                 ocr_por_etiqueta.get(indice),
             )
+        # Cuántas cifras llevan las cédulas del libro: la lectura que perdió
+        # una no le gana a la entera (2026-12-11).
+        largo_del_libro = largo_de_las_cedulas_del_libro([hecho.cedulas_leidas for hecho in hechos.values()])
         self._juzgar_las_cifras(source, por_mirar, hechos, lambda indice, del_juez: comprobar_la_diligencia(
             leido_de(por_mirar[indice]),
             vistos[indice],
@@ -2994,6 +3002,7 @@ class InventariarActa:
             # (el operador, 2026-12-11: «obligado a procesar una cédula por
             # más difícil que sea»).
             forzar=True,
+            largo_del_libro=largo_del_libro,
         ))
         confirmados = corregidos = en_duda = sin_mirar = 0
         for indice, (lectura, visto) in enumerate(zip(por_mirar, vistos, strict=True)):
@@ -3018,6 +3027,7 @@ class InventariarActa:
                 dudas=(*acta.dudas, *(d for d in hecho.dudas if d not in acta.dudas)),
             )
             lectura.numeros_leidos = hecho.numeros_leidos
+            lectura.cedulas_leidas = hecho.cedulas_leidas
             lectura.cedula_forzada = bool(nuevo.cedula) and "la cédula" not in hecho.confirmados
             if "el nombre" not in hecho.confirmados and visto.nombre:
                 lectura.nombre_confirmado = False
@@ -3104,7 +3114,7 @@ class InventariarActa:
                         temperatura=None if vuelta == 0 else TEMPERATURA_DEL_JUEZ,
                         muestra=vuelta,
                     )
-                    elegidas.append(str(json.loads(respuesta).get("cifras") or ""))
+                    elegidas.append(cifras_del_juez(respuesta))
                 except Cancelled:
                     raise
                 except Exception:  # noqa: BLE001 - una mirada que falla no tumba el libro
@@ -3220,7 +3230,19 @@ class InventariarActa:
         def pagina_de(lectura: _Lectura) -> int:
             return lectura.tramo.desde + (lectura.acta.pagina or 1) - 1
 
-        # Antes, la leída con esfuerzo que la misma persona tiene confirmada en
+        # Primero, la misma persona con su cédula leída distinto en varias
+        # hojas: la de más lecturas en todas (``cedulas_votadas_por_la_persona``).
+        for indice, cedula, nota in cedulas_votadas_por_la_persona(
+            [
+                (lectura.acta.nombre, lectura.acta.cedula, pagina_de(lectura), lectura.cedula_forzada, lectura.cedulas_leidas)
+                for lectura in diligencias
+            ]
+        ):
+            lectura = diligencias[indice]
+            lectura.acta = replace(lectura.acta, cedula=cedula)
+            lectura.cedula_forzada = False  # la respaldan las hojas de la misma persona
+            lectura.razonado.append(nota)
+        # Luego, la leída con esfuerzo que la misma persona tiene confirmada en
         # otra hoja salvo en una cifra (``cedulas_por_la_misma_persona``).
         for indice, cedula, nota in cedulas_por_la_misma_persona(
             [(lectura.acta.nombre, lectura.acta.cedula, pagina_de(lectura), lectura.cedula_forzada) for lectura in diligencias]

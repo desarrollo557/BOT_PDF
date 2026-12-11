@@ -239,7 +239,10 @@ def test_el_recorte_exacto_de_la_cifra_tras_su_no():
 
 
 def test_el_libro_repara_la_cedula_forzada_con_la_de_la_misma_persona():
-    from resolutions.domain.diligencia_en_el_papel import cedulas_por_la_misma_persona, cedulas_que_no_casan
+    from resolutions.domain.diligencia_en_el_papel import (
+        cedulas_por_la_misma_persona,
+        cedulas_que_no_casan,
+    )
 
     registros = [
         ("PEDRO LARA MENA", "1234567", 9, False),
@@ -250,3 +253,59 @@ def test_el_libro_repara_la_cedula_forzada_con_la_de_la_misma_persona():
     # La forzada que choca con la confirmada de la misma persona: se retira sólo ella.
     chocan = [("PEDRO LARA MENA", "1234567", 9, False), ("PEDRO LARA MENA", "1234588", 60, True)]
     assert [r.indice for r in cedulas_que_no_casan(chocan)] == [1]
+
+
+def test_el_juez_lee_cifra_por_cifra_y_cuenta():
+    from resolutions.domain.diligencia_en_el_papel import (
+        ESQUEMA_DEL_JUEZ,
+        cifras_del_juez,
+        responde_al_esquema,
+    )
+
+    valida = responde_al_esquema(ESQUEMA_DEL_JUEZ)
+    assert valida('{"cifras": ["1", "2", "3"], "cuantas": 3}')
+    assert not valida('{"cifras": "123", "cuantas": 3}')
+    assert cifras_del_juez('{"cifras": ["1", "2", "3"], "cuantas": 3}') == "123"
+    # La cuenta que no casa con lo escrito: esa mirada no vale.
+    assert cifras_del_juez('{"cifras": ["1", "2", "3"], "cuantas": 4}') == ""
+
+
+def test_la_lectura_con_una_cifra_de_menos_no_gana_a_la_entera():
+    from resolutions.domain.diligencia_en_el_papel import (
+        LARGO_DE_LA_CEDULA,
+        largo_de_las_cedulas_del_libro,
+    )
+
+    # Cifras inventadas: la IA lee siete; dos miradas de cerca y el juez, seis.
+    lecturas = dict(
+        extraido=None,
+        visto="5830446",
+        de_los_textos=["5871992"],
+        otra="583446",
+        en_su_renglon="583446",
+        del_juez=["583446", "583446"],
+        forzar=LARGO_DE_LA_CEDULA,
+    )
+    assert decidir_la_cifra("la cédula", **lecturas).valor == "583446"
+    entera = decidir_la_cifra("la cédula", **lecturas, largo_del_libro=7)
+    assert entera.valor == "5830446" and not entera.confirmado and entera.en_duda
+    # El largo del libro: el que leen más hojas.
+    assert largo_de_las_cedulas_del_libro([("1234567",), ("2345678", "234567"), ("3456789",), ("4567891",), ("5678912",)]) == 7
+    assert largo_de_las_cedulas_del_libro([("1234567",), ("234567",)]) is None
+
+
+def test_la_misma_persona_leida_distinto_queda_con_la_de_mas_lecturas():
+    from resolutions.domain.diligencia_en_el_papel import cedulas_votadas_por_la_persona
+
+    registros = [
+        ("PEDRO LARA MENA", "1234561", 6, True, ("1234561", "124561")),
+        ("PEDRO LARA MENA", "1234567", 22, False, ("1234567", "123456")),
+        ("PEDRO LARA MENA", "1234561", 31, False, ("1234561", "1234567")),
+    ]
+    assert [(i, c) for i, c, _ in cedulas_votadas_por_la_persona(registros)] == [(1, "1234561")]
+    # Empatadas, no se toca nada: la puerta del libro las retira, como antes.
+    empate = [("PEDRO LARA MENA", "1234561", 6, False, ("1234561",)), ("PEDRO LARA MENA", "1234567", 22, False, ("1234567",))]
+    assert cedulas_votadas_por_la_persona(empate) == []
+    # Personas distintas no se votan juntas.
+    otras = [("PEDRO LARA MENA", "1234561", 6, False, ()), ("JUAN TORO RUIZ", "1234567", 22, False, ())]
+    assert cedulas_votadas_por_la_persona(otras) == []
