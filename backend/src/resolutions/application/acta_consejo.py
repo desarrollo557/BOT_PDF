@@ -2781,7 +2781,7 @@ class InventariarActa:
             if valor := getattr(acta, campo, None):
                 cambios[campo] = None
                 lectura.razonado.append(
-                    f"{como}: sólo el OCR leyó «{valor}» y nadie más lo confirma: queda vacío, revíselo en el papel"
+                    f"{como}: sólo el OCR leyó «{valor}» y nadie más lo confirma: queda en N/A, revíselo en el papel"
                 )
         if cambios:
             lectura.acta = replace(acta, **cambios)

@@ -53,13 +53,14 @@ class TestElFormularioSinNumero:
         hecha = fila_del_fuid(_fila(acta="ACTA DE GRADO No. 01/05", cedula="73100200"))
         assert (hecha.consecutivo_inicial, hecha.consecutivo_final) == ("01/05", "73100200")
 
-    def test_en_el_excel_la_celda_queda_vacia_y_no_dice_n_a(self, tmp_path):
+    def test_en_el_excel_la_celda_dice_n_a_y_nunca_un_numero_deducido(self, tmp_path):
+        # 2026-12-11: «no quiero campos blancos en el Excel»; lo que no está, «N/A».
         hoja = load_workbook(
             escribir_fuid_de_actas_de_grado([_fila(acta="ACTA DE EXAMEN FINAL DE GRADO")], tmp_path / "f.xlsx")
         ).active
         fila = next(numero for numero in range(1, hoja.max_row + 1) if hoja.cell(numero, 1).value == 1)
-        assert hoja.cell(fila, 4).value in (None, "")
-        assert hoja.cell(fila, 5).value in (None, "")
+        assert hoja.cell(fila, 4).value == "N/A"
+        assert hoja.cell(fila, 5).value == "N/A"
 
 
 class TestLaPosesion:
@@ -104,14 +105,15 @@ class TestElEstandarDeLaSalida:
         for rotulo in ("EXAMEN SUPLETORIO", "ACTA FOLIO 5 - EXAMEN DE REVISION", "N/A", "RESOLUCION 5"):
             assert not _es_consecutivo(rotulo), rotulo
 
-    def test_lo_que_no_se_sabe_va_vacio_y_no_na(self):
+    def test_lo_que_no_se_sabe_va_na_y_nunca_en_blanco(self):
         from resolutions.adapters.fuid_de_la_entrega import al_estandar
         from resolutions.application.fuid import FuidRow
 
         fila = al_estandar(FuidRow(orden=1, asunto="RESOLUCION 002-1951 - Nombra", consecutivo_inicial="002-1951",
                                    consecutivo_final="EXAMEN SUPLETORIO", fecha_inicial="13/02/1951", fecha_final="13/02/1951"))
-        assert (fila.codigo_trd, fila.caja, fila.tomo, fila.otro, fila.soporte, fila.frecuencia) == ("",) * 6
-        assert (fila.consecutivo_inicial, fila.consecutivo_final) == ("002-1951", "")
+        assert (fila.codigo_trd, fila.caja, fila.tomo, fila.otro, fila.soporte, fila.frecuencia) == ("N/A",) * 6
+        assert (fila.consecutivo_inicial, fila.consecutivo_final) == ("002-1951", "N/A")
+        assert fila.notas == "N/A"
         assert fila.fecha_inicial == "13/02/1951"
 
     def test_el_examen_de_varios_se_llama_como_su_pdf_y_sin_rotulo_en_desde(self):

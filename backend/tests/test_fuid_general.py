@@ -59,13 +59,13 @@ def test_los_libros_van_seguidos_con_el_orden_corrido(tmp_path):
     assert [f[10] for f in filas] == ["1-8", "2-8", "1-8"]
 
 
-def test_la_nota_del_general_va_vacia(tmp_path):
-    """NOTAS va vacía en el FUID que se entrega al cliente: lo pidió el operador el 2026-10-30."""
+def test_la_nota_del_general_va_sin_revision(tmp_path):
+    """NOTAS sin las notas de revisión del bot (2026-10-30) y nunca en blanco: «N/A» (2026-12-11)."""
     salidas = tmp_path / "salidas"
     trabajos = [_libro(salidas, "a" * 32, "UPD3858079", ["ANA PEREZ"])]
     ruta = fuid_general(salidas, trabajos, tmp_path, destino_de=lambda t: t.filename[:-4])
     nota = leer_fuid(ruta).filas[0][15]
-    assert nota == ""  # NOTAS va vacía en el FUID que se entrega (2026-10-30)
+    assert nota == "N/A"
 
 
 def test_sin_libros_terminados_no_escribe_nada(tmp_path):

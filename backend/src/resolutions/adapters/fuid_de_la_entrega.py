@@ -537,19 +537,24 @@ def _asunto_al_reglamento(fila: Mapping[str, object], convertida: FuidRow) -> Fu
     return replace(convertida, asunto=asunto)
 
 
-#: Las columnas que no se saben del papel y van vacías, nunca «N/A»: código
-#: TRD, tomo, otro, soporte, frecuencia y la caja y la UPD que la ruta no dice. Y los
-#: consecutivos (el operador, 2026-12-10: «si no están se dejan vacíos»).
-_VACIAS_SI_NO_SE_SABEN = (
+#: Las columnas del formato que nunca van en blanco: lo que no se sabe o el
+#: papel no trae, «N/A» (el operador, 2026-12-11: «no quiero campos blancos en
+#: el Excel; si un documento no tiene fecha o cédula, va N/A»). Revierte el
+#: «se dejan vacíos» del 2026-12-10.
+_NUNCA_EN_BLANCO = (
+    "asunto",
     "codigo_trd",
     "consecutivo_inicial",
     "consecutivo_final",
+    "fecha_inicial",
+    "fecha_final",
     "caja",
     "carpeta",
     "tomo",
     "otro",
     "soporte",
     "frecuencia",
+    "notas",
 )
 
 
@@ -574,14 +579,19 @@ def al_estandar(fila: FuidRow) -> FuidRow:
     El operador, 2026-12-10, al auditar «prueba»: las resoluciones llevaban
     «N/A» en el código, la caja y otro, y las actas esas celdas vacías; y un
     examen de varios alumnos llevaba «EXAMEN SUPLETORIO» en «CONSECUTIVO
-    Inicial». Aquí, la última puerta antes del Excel: lo que no se sabe, vacío;
-    y un consecutivo sin ninguna cifra no es un consecutivo.
+    Inicial». Aquí, la última puerta antes del Excel: ninguna celda en blanco
+    -- lo que no se sabe, «N/A» (2026-12-11) -- y un consecutivo sin ninguna
+    cifra no es un consecutivo.
     """
     cambios = {
-        campo: VACIO
-        for campo in _VACIAS_SI_NO_SE_SABEN
-        if str(getattr(fila, campo) or "").strip() in ("", NO_LEIDO)
-        or (campo.startswith("consecutivo") and not _es_consecutivo(str(getattr(fila, campo) or "")))
+        campo: NO_LEIDO
+        for campo in _NUNCA_EN_BLANCO
+        if not str(getattr(fila, campo) or "").strip()
+        or (
+            campo.startswith("consecutivo")
+            and str(getattr(fila, campo)).strip() != NO_LEIDO
+            and not _es_consecutivo(str(getattr(fila, campo)))
+        )
     }
     cambios = {campo: valor for campo, valor in cambios.items() if getattr(fila, campo) != valor}
     return replace(fila, **cambios) if cambios else fila

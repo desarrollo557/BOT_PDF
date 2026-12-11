@@ -128,8 +128,8 @@ def test_cada_fuid_va_con_sus_pdf_y_el_general_las_junta_todas(corrida):
     ]
     # La caja y la UPD de su ruta, que la resolución no sabía.
     assert [(fila[7], fila[8]) for fila in de_las_resoluciones.filas] == [(CAJA, "UPD3859990")] * 2
-    # NOTAS va vacía en el FUID que se entrega al cliente (2026-10-30).
-    assert de_las_resoluciones.filas[0][15] == ""
+    # NOTAS, sin notas de revisión (2026-10-30) y nunca en blanco (2026-12-11).
+    assert de_las_resoluciones.filas[0][15] == "N/A"
     assert de_las_resoluciones.oficina_productora.endswith("FACULTAD DE DERECHO Y CIENCIAS POLITICAS")
 
     de_las_actas = leer_fuid(run.destination / CARPETA / CAJA / f"{CAJA}__FUID.xlsx")
@@ -422,6 +422,6 @@ class TestEstiloFuidStyleArray:
             # NOTAS es la columna 16 (P) en as_cells(): índice 15 = frecuencia, índice 16 = notas
             # El código pone None en COLUMNA_DE_NOTAS = 15 (0-indexed) = columna 16 (1-indexed)
             for fila_datos in range(14, 17):
-                assert hoja.cell(row=fila_datos, column=16).value is None
+                assert hoja.cell(row=fila_datos, column=16).value == "N/A"  # Ninguna celda en blanco: lo que no se sabe, «N/A» (el operador, 2026-12-11).
         finally:
             libro2.close()

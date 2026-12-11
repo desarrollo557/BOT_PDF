@@ -346,7 +346,7 @@ def decidir_la_cifra(
     if not clases:
         if visto is not None and visto.strip() == "" and not extraido:
             return Decision(None, True)
-        return Decision(None, False, f"{campo}: no se leyó en el papel: queda vacío, revíselo en el papel", True)
+        return Decision(None, False, f"{campo}: no se leyó en el papel: queda en N/A, revíselo en el papel", True)
     con_evidencia = [valor for valor, quienes in clases.items() if len(quienes) >= 2]
     dicho = "; ".join(f"{' y '.join(sorted(quienes))} «{valor}»" for valor, quienes in sorted(clases.items()))
     if len(con_evidencia) == 1:
@@ -362,13 +362,13 @@ def decidir_la_cifra(
         return Decision(
             None,
             False,
-            f"{campo}: {dicho}: hay cifras en disputa y ninguna evidencia es segura: queda vacío, revíselo en el papel",
+            f"{campo}: {dicho}: hay cifras en disputa y ninguna evidencia es segura: queda en N/A, revíselo en el papel",
             True,
         )
     return Decision(
         None,
         False,
-        f"{campo}: {dicho}: ninguna lectura la confirma otra: queda vacío, revíselo en el papel",
+        f"{campo}: {dicho}: ninguna lectura la confirma otra: queda en N/A, revíselo en el papel",
         True,
     )
 

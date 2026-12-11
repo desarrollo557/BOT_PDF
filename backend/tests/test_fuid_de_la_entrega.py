@@ -317,7 +317,7 @@ def test_las_filas_se_numeran_desde_uno_y_cada_pdf_lleva_la_suya():
     )
     # También lo de antes de la primera ficha: su PDF, su fila (2026-12-10).
     assert [fila.orden for fila in filas] == [1, 2, 3]
-    assert (filas[0].consecutivo_inicial, filas[0].consecutivo_final) == ("", "")
+    assert (filas[0].consecutivo_inicial, filas[0].consecutivo_final) == ("N/A", "N/A")  # Ninguna celda en blanco: lo que no se sabe, «N/A» (el operador, 2026-12-11).
     # Sólo el nombre (el operador, 2026-11-06).
     assert filas[1].asunto == "ANA PEREZ"
 
@@ -355,7 +355,7 @@ def test_el_fuid_lleva_la_oficina_de_su_carpeta_y_las_filas_de_todas_las_habilid
     assert planilla.filas[0][2].startswith("RESOLUCION 00031")
     # Sin resumen, el asunto es el nombre de su PDF: nunca un nombre simple (2026-11-28).
     assert planilla.filas[1][2] == "ACTA DE CONSEJO DE FACULTAD - ORDINARIA - 02 - 22-01-2004"
-    assert planilla.filas[1][15] == ""  # NOTAS va vacía (2026-10-30)
+    assert planilla.filas[1][15] == "N/A"  # NOTAS, sin revisión y nunca en blanco (2026-12-11)
 
 
 def test_el_fuid_de_actas_es_el_formato_original_con_el_resumen_en_el_asunto(tmp_path):

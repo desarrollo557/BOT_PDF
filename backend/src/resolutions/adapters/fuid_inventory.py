@@ -23,6 +23,7 @@ from openpyxl import load_workbook
 from openpyxl.styles import Alignment
 from openpyxl.worksheet.worksheet import Worksheet
 
+from ..application.fuid import NO_APLICA as SIN_DATO
 from ..application.fuid import Cabecera, FuidRow
 from ..application.progress import (
     NullProgressReporter,
@@ -233,10 +234,14 @@ class FuidInventory:
     def _escribir_fila(hoja: Worksheet, numero: int, fila: FuidRow, estilos: list[dict]) -> None:
         for indice, valor in enumerate(fila.as_cells()):
             if indice == COLUMNA_DE_NOTAS:
-                # NOTAS va vacía en el FUID que se entrega al cliente: lo pidió
-                # el operador el 2026-10-30 para todos los del FO-GD-008. Lo
-                # que no se pudo leer sigue en la cola de revisión del bot.
+                # NOTAS no lleva las notas de revisión del bot (el operador,
+                # 2026-10-30): lo que no se pudo leer sigue en su cola de revisión.
                 valor = None
+            if valor is None or (isinstance(valor, str) and not valor.strip()):
+                # Ninguna celda en blanco: lo que no se sabe o el papel no trae,
+                # «N/A» (el operador, 2026-12-11: «no quiero campos blancos en
+                # el Excel; si un documento no tiene fecha o cédula, va N/A»).
+                valor = SIN_DATO
             celda = hoja.cell(row=numero, column=indice + 1, value=valor)
             estilo = estilos[indice]
             # Aplicar el StyleArray de una vez: font, border, fill, alignment

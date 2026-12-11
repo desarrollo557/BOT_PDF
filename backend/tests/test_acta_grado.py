@@ -562,15 +562,15 @@ class TestElFuidDeGrado:
         # La hoja del listado, la primera: su PDF, su fila (2026-12-10).
         listado = [hoja.cell(14, columna).value for columna in range(1, 17)]
         assert listado[0] == 1 and listado[8] == "UPD3859821"
-        assert listado[3] in (None, "") and listado[4] in (None, "")
+        assert listado[3] == "N/A" and listado[4] == "N/A"  # Ninguna celda en blanco: lo que no se sabe, «N/A» (el operador, 2026-12-11).
         fila = [hoja.cell(15, columna).value for columna in range(1, 17)]
         # El operador (2026-11-05): el asunto, el nombre y la especialidad --
         # el mismo texto que el nombre de su PDF --; desde, el número del acta
         # tal como va impreso; hasta, la cédula.
         assert fila[:12] == [
-            2, None, "MARTHA LUCIA HERRERA VILLAMIZAR - "
+            2, "N/A", "MARTHA LUCIA HERRERA VILLAMIZAR - "
             "ESPECIALISTA EN GESTION DE LA CALIDAD Y AUDITORIA EN SALUD",
-            "01/05", "39692338", "03/03/2005", "03/03/2005", "00C003292", "UPD3859821", None, None, 1,
+            "01/05", "39692338", "03/03/2005", "03/03/2005", "00C003292", "UPD3859821", "N/A", "N/A", 1,
         ]
         # Sin la IA el folio manuscrito no se lee: N/A en las dos columnas.
         assert fila[12] == fila[11]
@@ -594,8 +594,8 @@ class TestElFuidDeGrado:
         # Tres PDF, tres filas: el listado de la ceremonia y los dos graduados (2026-12-10).
         tercera = [hoja.cell(16, columna).value for columna in range(1, 17)]
         assert tercera[0] == 3
-        assert tercera[4] in (None, "")  # la cédula, que no se leyó: «hasta» vacío (2026-12-10)
-        assert tercera[15] is None  # NOTAS va vacía en el FUID que se entrega (2026-10-30)
+        assert tercera[4] == "N/A"  # la cédula, que no se leyó (2026-12-11: «N/A», nunca en blanco)
+        assert tercera[15] == "N/A"  # NOTAS, sin notas de revisión (2026-10-30) y nunca en blanco (2026-12-11)
         assert hoja.cell(17, 3).value in (None, "")
 
     def test_caja_y_carpeta_de_las_dos_formas_de_guardar(self):

@@ -106,7 +106,7 @@ class TestElLibroSinLeer:
         (fila,) = filas_del_fuid([self._fila()])
         assert fila.asunto == "ACTAS CONSEJO DIRECTIVO 1925-1945"
         assert (fila.fecha_inicial, fila.fecha_final) == ("01/01/1925", "31/12/1945")
-        assert (fila.consecutivo_inicial, fila.consecutivo_final) == ("", "")
+        assert (fila.consecutivo_inicial, fila.consecutivo_final) == ("N/A", "N/A")  # Ninguna celda en blanco: lo que no se sabe, «N/A» (el operador, 2026-12-11).
         assert fila.carpeta == "UPD3800002"
 
     def test_el_acta_que_si_se_leyo_no_cambia(self):
