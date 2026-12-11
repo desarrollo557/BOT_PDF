@@ -32,6 +32,7 @@ dice.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 
@@ -58,6 +59,7 @@ from ..domain.nombre_con_identificador import (
     con_identificador,
     paginas_del_pdf,
     sin_conector_al_final,
+    sin_paginas,
 )
 from ..domain.nombres import una_vez
 
@@ -78,6 +80,18 @@ class EntregaAsegurada:
             **self.cumplimiento.as_dict(),
             "arreglados": [{"antes": antes, "despues": despues} for antes, despues in self.cambios],
         }
+
+
+#: La fecha completa al final de un nombre: «… - 28-02-1946».
+_FECHA_AL_FINAL = re.compile(r"^(?P<cabeza>.+) - (?P<fecha>\d{2}-\d{2}-\d{4})$")
+
+
+def con_lo_del_papel(nombre: str, dato: str) -> str:
+    """El nombre con un dato más de su papel: la fecha al final; lo demás, antes de la fecha (``QUIÉN - QUÉ - DETALLE - FECHA``)."""
+    hallada = _FECHA_AL_FINAL.match(nombre)
+    if hallada is None or re.fullmatch(r"\d{2}-\d{2}-\d{4}", dato):
+        return f"{nombre} - {dato}"
+    return f"{hallada.group('cabeza')} - {dato} - {hallada.group('fecha')}"
 
 
 def _con_sus_paginas(nombre: str, paginas: tuple[int, int] | None) -> str:
@@ -126,14 +140,19 @@ def asegurar_la_entrega(
     del libro, para reconocer un título cortado o con restos; ``anios``, los
     que dice cubrir el nombre del libro, para la fecha mal leída. ``documento``
     es el libro: su tipo (``tipo_del_libro``) dice qué forma cabe en él.
-    ``del_papel``, por PDF, lo que su fila leyó en el papel -- la fecha, el
-    folio --: al reescribir un nombre va antes que sus páginas.
+    ``del_papel``, por PDF, lo que su fila leyó en el papel -- el número, la
+    fecha, la asignatura --: lo único que distingue un PDF de otro.
+
+    Nunca sus páginas (el operador, 2026-12-11: «nada de PAGINAS en el
+    nombre»; ``paginas`` queda para quien las mide, no para el nombre). Lo que
+    el papel no distingue -- la misma hoja escaneada dos veces, el acta sin
+    ningún dato legible -- queda como es y el estándar lo lleva a Revisión.
     """
     del_libro = titulos_del_libro(titulos)
     tipo = tipo_del_libro(documento)
-    arreglados = list(nombres)
+    arreglados = [sin_paginas(nombre) for nombre in nombres]
     cambios: list[tuple[str, str]] = []
-    for orden, nombre in enumerate(nombres):
+    for orden, nombre in enumerate(list(arreglados)):
         if de_grado[orden]:
             # El título con la cola de la frase o cortado se escribe como lo
             # dicen las demás actas del libro, antes de medir nada (2026-12-07).
@@ -146,7 +165,7 @@ def asegurar_la_entrega(
                 nombre,
                 tipo=tipo,
                 libro=documento,
-                paginas=paginas[orden],
+                paginas=None,
                 conocidas=conocidas,
                 del_papel=del_papel[orden] if orden < len(del_papel) else (),
             )
@@ -179,24 +198,29 @@ def asegurar_la_entrega(
                 nombre,
                 conocidas=conocidas,
                 del_papel=del_papel[orden] if orden < len(del_papel) else (),
-                paginas=paginas[orden],
+                paginas=None,
             )
             faltas = faltas_del_nombre(
                 nombre, de_grado=de_grado[orden], del_libro=del_libro, conocidas=conocidas, anios=anios, tipo=tipo
             )
         if any(falta.regla in SIN_IDENTIFICADOR for falta in faltas):
-            arreglado = con_identificador(nombre, paginas=paginas[orden])
-            arreglados[orden] = arreglado if arreglado != nombre else _con_sus_paginas(nombre, paginas[orden])
+            arreglados[orden] = sin_paginas(con_identificador(nombre))
     # Lo que todavía se repite -- la misma persona en dos actas, «ALFONSO …
-    # - ACTA DE JURADO DE TESIS» en las hojas 83 y 185 de UPD3859680 -- se
-    # distingue primero por lo que dice su papel, su fecha o su folio; y sólo
-    # si eso también se repite, por sus páginas (el operador, 2026-12-07).
-    for orden in sorted(repetidos(dict(enumerate(arreglados)))):
-        propio = [d for d in (del_papel[orden] if orden < len(del_papel) else ()) if d and d not in arreglados[orden]]
-        if propio:
-            arreglados[orden] = " - ".join([arreglados[orden], propio[0]])
-    for orden in sorted(repetidos(dict(enumerate(arreglados)))):
-        arreglados[orden] = _con_sus_paginas(arreglados[orden], paginas[orden])
+    # - ACTA DE JURADO DE TESIS» en las hojas 83 y 185 de UPD3859680; el mismo
+    # alumno examinado el mismo día de dos asignaturas, UPD3859689 hojas 223 y
+    # 224 -- se distingue por lo que dice su papel, dato a dato y en su orden:
+    # el número, la fecha, la asignatura (el operador, 2026-12-07 y 2026-12-11).
+    # Nunca por sus páginas: lo que el papel no distingue va a Revisión.
+    while True:
+        cambiados = False
+        for orden in sorted(repetidos(dict(enumerate(arreglados)))):
+            suyos = del_papel[orden] if orden < len(del_papel) else ()
+            propio = next((dato for dato in suyos if dato and dato not in arreglados[orden]), None)
+            if propio:
+                arreglados[orden] = con_lo_del_papel(arreglados[orden], propio)
+                cambiados = True
+        if not cambiados:
+            break
     for antes, despues in zip(nombres, arreglados, strict=True):
         if antes != despues:
             cambios.append((antes, despues))

@@ -3127,6 +3127,28 @@ def _el_otro_examen(hallado: re.Match[str]) -> str:
     return f"EXAMEN {cual}"
 
 
+#: La asignatura de la que se examina el alumno: «…verificar el examen de
+#: Revalidación del curso de Biología General al alumno…» (UPD3859689 hoja 223).
+_ASIGNATURA_DEL_EXAMEN = re.compile(
+    r"\bEXAMEN\w*\b.{0,80}?\b(?:DEL?\s+CURSO|DE\s+LA\s+(?:ASIGNATURA|CATEDRA|MATERIA)|EN\s+LA\s+(?:ASIGNATURA|MATERIA))"
+    r"\s+DE\s+(?P<asignatura>[A-Z]{3,}(?:\s+(?:DE\s+|Y\s+)?[A-Z]{3,}){0,3}?)"
+    r"(?=\s+(?:AL|A|DEL|DE\s+L[OA]S?|POR|EN|CON|QUE|Y\s+(?:EL|LA|SE))\b|\s*[.,;:]|$)"
+)
+
+
+def asignatura_del_examen(texto: str | None) -> str | None:
+    """La asignatura que el acta de examen dice examinar, «BIOLOGIA GENERAL»; ``None`` si no la dice.
+
+    Lo que distingue dos actas del mismo alumno el mismo día: el 28-02-1946 se
+    revalidaron «Biología General» y «Dibujo Anatómico», cada una en su hoja,
+    y los dos PDF se llamaban igual (UPD3859689 hojas 223 y 224, 2026-12-11).
+    La palabra partida por el renglón se junta: «Bio-\nlogía» es BIOLOGIA.
+    """
+    plano = _plano(re.sub(r"(?<=[^\W\d_])-\s*\n\s*(?=[^\W\d_])", "", texto or ""))
+    hallada = _ASIGNATURA_DEL_EXAMEN.search(plano)
+    return hallada.group("asignatura").strip() if hallada else None
+
+
 def examen_del_libro(libro: str | None) -> str | None:
     """El examen que dice el nombre del libro, para el acta que no dice cuál; ``None`` si no dice ninguno.
 
@@ -5021,6 +5043,11 @@ def nombre_de_lo_que_no_es_un_graduado(fila: Mapping[str, object]) -> str:
         # libro la distingue; sus páginas, sólo sin libro (el operador,
         # 2026-12-07: «anclado al papel y lógico»).
         partes = [acta, *([libro] if libro else []), *([fecha] if fecha else [] if libro else [paginas] if paginas else [])]
+    elif acta == ROTULO_DE_CEREMONIA and not fecha and libro and str(fila.get("pagina_inicial")) == "1":
+        # La primera hoja del libro que no dice qué es: su portada, «PORTADA -
+        # UPD3859688 ACTAS DE GRADO 1958-1961-2», nunca «<libro> - PAGINAS 1-1»
+        # (el operador, 2026-12-11: «nada de PAGINAS en el nombre»).
+        partes = [PORTADA_DEL_LIBRO, libro]
     elif acta == ROTULO_DE_CEREMONIA:
         partes = [acta, fecha, *([paginas] if paginas else [])] if fecha else [libro or acta, *([paginas] if paginas else [])]
     elif acta.startswith(f"{PORTADA_DEL_LIBRO} - "):
@@ -5039,7 +5066,7 @@ def nombre_de_lo_que_no_es_un_graduado(fila: Mapping[str, object]) -> str:
     else:
         partes = [acta, *([fecha] if fecha else [])]
     nombre = sin_tildes(_NO_VALE_EN_UN_NOMBRE.sub("-", " - ".join(str(parte) for parte in partes)).strip(" ."))
-    if acta == PORTADA_DEL_LIBRO and libro:
+    if partes[0] == PORTADA_DEL_LIBRO and libro:
         # La portada del libro con su libro ya es única: si el libro trae dos,
         # el agente del estándar las distingue (``asegurar_la_entrega``).
         return nombre

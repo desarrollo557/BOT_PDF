@@ -442,8 +442,10 @@ class TestLosManuscritos:
 
     def test_con_ocr_e_ia_cada_acta_es_su_pdf_con_su_fila(self):
         paginas = [EXAMEN_1953, "Firmas del Consejo Examinador", EXAMEN_1962, "", "", ""]
+        # Los años del libro cubren las dos actas: una fecha fuera de ellos sale
+        # N/A (``_fechas_dentro_del_libro``, 2026-12-11).
         outcome = InventariarActa(perfil=GRADO, relector_de_pago=_IaDePago(paginas)).execute(
-            _Libro([BASURA] * len(paginas)), document_name="ACTAS DE GRADO 1952 - 1959.pdf", carpeta="ACTAS DE GRADO"
+            _Libro([BASURA] * len(paginas)), document_name="ACTAS DE GRADO 1952 - 1971.pdf", carpeta="ACTAS DE GRADO"
         )
         examenes = [fila for fila in outcome.filas if fila.tipo == "ACTA DE GRADO"]
         assert [(f.pagina_inicial, f.nombre, f.numero) for f in examenes] == [

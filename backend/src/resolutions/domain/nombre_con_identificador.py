@@ -434,6 +434,23 @@ def paginas_del_pdf(desde: object, hasta: object = None) -> str | None:
     return f"{PAGINAS} {int(inicio)}-{int(fin)}"
 
 
+#: El bloque de las páginas en un nombre: «… - PAGINAS 3-4».
+_BLOQUE_DE_PAGINAS = re.compile(rf"\s*-\s*{PAGINAS}\s+\d+-\d+(?=\s*(?:-|$))|^{PAGINAS}\s+\d+-\d+\s*-\s*")
+
+
+def sin_paginas(nombre: str) -> str:
+    """El nombre sin el bloque «PAGINAS a-b»: las páginas del PDF no son un dato del papel.
+
+    El operador, 2026-12-11 («corrige… nada de PAGINAS en el nombre»), sobre
+    el esqueleto del 2026-12-10, que ya decía «nunca PAGINAS para desempatar».
+    Lo que distingue a un PDF del libro es lo que dice su papel -- la persona,
+    el número, la fecha, la asignatura --; si el papel no da nada, el nombre
+    queda como es y el PDF va a Revisión con su motivo, y el «NN_» de delante
+    lo hace único en la carpeta.
+    """
+    return _BLOQUE_DE_PAGINAS.sub("", str(nombre or "")).strip(" -")
+
+
 def _ya_lo_dice(nombre: str, parametro: str) -> bool:
     """Si el nombre ya lleva el parámetro: la frase entera, las mismas cifras enteras o todas sus palabras.
 

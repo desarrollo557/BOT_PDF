@@ -475,7 +475,9 @@ def _sin_asunto_simple(fila: Mapping[str, object], convertida: FuidRow) -> FuidR
         asunto = del_pdf
     else:
         base = convertida.asunto if convertida.asunto.strip() not in ("", NO_LEIDO) else tipo
-        asunto = con_identificador(base, paginas=(fila.get("pagina_inicial"), fila.get("pagina_final")))
+        # Sin sus páginas desde el 2026-12-11 (el operador: «nada de PAGINAS en
+        # el nombre»), como su PDF: lo que el papel no distingue va a Revisión.
+        asunto = con_identificador(base)
     if asunto == convertida.asunto:
         return convertida
     logger.warning(

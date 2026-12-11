@@ -472,10 +472,12 @@ class TestResoluciones:
 
 
 class TestLaRed:
-    def test_el_escritor_le_pone_sus_paginas_a_lo_que_se_escapo(self):
+    def test_el_escritor_ya_no_le_pone_sus_paginas_a_lo_que_se_escapo(self):
+        # Desde el 2026-12-11 (el operador: «nada de PAGINAS en el nombre»): lo
+        # simple queda como es, lo dice el registro y lo marca el estándar.
         from resolutions.adapters.pymupdf_assembler import sin_nombre_simple
 
-        assert sin_nombre_simple("CEREMONIA DE GRADO", [9, 7, 8]) == "CEREMONIA DE GRADO - PAGINAS 7-9"
+        assert sin_nombre_simple("CEREMONIA DE GRADO", [9, 7, 8]) == "CEREMONIA DE GRADO"
         assert sin_nombre_simple("MARIA PEREZ - ENFERMERA", [7, 8]) == "MARIA PEREZ - ENFERMERA"
 
     def test_el_fuid_le_pone_al_asunto_el_nombre_de_su_pdf_o_sus_paginas(self):
@@ -487,9 +489,9 @@ class TestLaRed:
         # Su PDF sí distingue: el asunto es ése.
         con_pdf = fila_del_fuid({**base, "tipo": CALIFICACIONES, "archivo_generado": "02_CALIFICACIONES - PAGINAS 3-4.pdf"})
         assert con_pdf.asunto == "CALIFICACIONES - PAGINAS 3-4"
-        # Sin PDF que distinga: sus páginas.
+        # Sin PDF que distinga: tampoco sus páginas (2026-12-11), como su PDF.
         sin_pdf = fila_del_fuid({**base, "tipo": CALIFICACIONES})
-        assert sin_pdf.asunto.endswith("PAGINAS 3-4")
+        assert "PAGINAS" not in sin_pdf.asunto
         # La historia académica conserva su N/A: la auditoría de los datos lo lee como «sin nombre».
         historia = fila_del_fuid({**base, "tipo": HISTORIA_ACADEMICA})
         assert historia.asunto == "N/A"

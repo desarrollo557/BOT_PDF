@@ -96,6 +96,7 @@ from ..domain.acta_grado import (
     alumnos_de_las_calificaciones,
     antes_de_las_cuestiones,
     anulada_por_su_nota,
+    asignatura_del_examen,
     asunto_del_acta_de_grado,
     asunto_del_graduado,
     calificaciones_del_alumno,
@@ -248,7 +249,7 @@ from ..domain.razonamiento import (
     vecinas_de,
 )
 from ..domain.resolution_code import ResolutionCode
-from ..domain.serie_del_legajo import rango_de_anios_del_nombre
+from ..domain.serie_del_legajo import anio_dentro_del_libro, rango_de_anios_del_nombre
 from .certeza import (
     CONTROL_POR_DOCUMENTO,
     certeza_del_acta,
@@ -1210,8 +1211,16 @@ def nombre_de_la_sesion(fila: FilaDeActa) -> str:
     """«ACTA DE CONSEJO DE FACULTAD - EXTRAORDINARIA - 017 - 16-08-2012»: lo que dice su fila del FUID.
 
     Es lo que lleva el PDF de la sesión detrás de su número de orden, y es por
-    lo que se busca.
+    lo que se busca. Nunca con sus páginas (el operador, 2026-12-11: «nada de
+    PAGINAS en el nombre», ``sin_paginas``): lo que no distingue su papel lo
+    dice el agente del estándar, y va a Revisión.
     """
+    from ..domain.nombre_con_identificador import sin_paginas
+
+    return sin_paginas(_nombre_de_la_sesion(fila))
+
+
+def _nombre_de_la_sesion(fila: FilaDeActa) -> str:
     if fila.acta_colectiva:
         primero = primer_alumno_del_pdf(fila)
         anulada = fila.acta_colectiva.rstrip().endswith(ANULADA)
@@ -2031,7 +2040,7 @@ class InventariarActa:
             self._nombres_manuscritos(source, lecturas)
             self._releer_los_nombres_dudosos(source, lecturas)
             self._releer_las_colectivas(source, lecturas)
-            _las_de_varios_alumnos(lecturas)
+            _las_de_varios_alumnos(lecturas, paginas)
             self._el_nombre_junto_a_alumno(lecturas)
             self._revisar_los_nombres(source, lecturas, paginas)
             self._el_nombre_obligatorio(source, lecturas)
@@ -2050,6 +2059,8 @@ class InventariarActa:
             self._comprobar_con_el_papel(source, lecturas)
             # Y la segunda puerta de las cédulas, el libro entero (2026-12-11).
             self._cedulas_del_libro(lecturas)
+            # Y la de las fechas: ninguna fuera de los años del libro (2026-12-11).
+            self._fechas_dentro_del_libro(lecturas, document_name)
             self._report(
                 ProgressEvent(
                     stage=Stage.IDENTIFYING,
@@ -2184,7 +2195,15 @@ class InventariarActa:
         _comprobar_que_cubre(sesiones, total)
         # El agente del estándar (2026-12-07): ningún PDF sale con un nombre que
         # no lo identifica, y lo que no cumple el estándar se dice.
-        sesiones, filas, estandar = _con_el_estandar(sesiones, filas, document_name)
+        sesiones, filas, estandar = _con_el_estandar(
+            sesiones,
+            filas,
+            document_name,
+            textos={
+                orden: "\n".join(paginas[p - 1] for p in lectura.tramo.en_el_pdf if 0 < p <= len(paginas))
+                for orden, lectura in enumerate(lecturas, start=1)
+            },
+        )
 
         primera = lecturas[0]
         return ActaOutcome(
@@ -2787,6 +2806,49 @@ class InventariarActa:
             lectura = diligencias[retirada.indice]
             lectura.acta = replace(lectura.acta, cedula=None)
             lectura.razonado.append(retirada.nota)
+
+    @staticmethod
+    def _fechas_dentro_del_libro(lecturas: list[_Lectura], documento: str) -> None:
+        """La fecha fuera de los años que dice el nombre del libro: con el año que casa con sus vecinas, o «N/A» y la razón.
+
+        El operador, 2026-12-11, ante 48 posesiones de «LIBRO DE POSESION
+        1947-1951» fechadas en 1944, 1957 o 1940: «todos los registros cumplen
+        con el estándar?». El año escrito a mano se lee mal en una cifra. Las
+        vecinas son las actas más cercanas con su fecha dentro del libro; el
+        año se cambia sólo si uno solo casa con ellas (``anio_dentro_del_libro``),
+        y se dice. Si no, la fecha queda vacía -- «N/A» en el FUID -- con lo que
+        se leyó en observaciones: nunca una fecha que el libro no puede tener.
+        """
+        rango = rango_de_anios_del_nombre(documento)
+        if rango is None:
+            return
+        fechadas = [lectura for lectura in lecturas if not lectura.tramo.ceremonia and lectura.acta.fecha is not None]
+        fechas = [lectura.acta.fecha for lectura in fechadas]
+        dentro = [fecha if rango[0] <= fecha.year <= rango[1] else None for fecha in fechas]
+        libro = f"{rango[0]}-{rango[1]}"
+        for orden, lectura in enumerate(fechadas):
+            leida = fechas[orden]
+            if dentro[orden] is not None:
+                continue
+            anterior, siguiente = _vecinas_con_fecha(dentro, orden)
+            antes = [fecha.year for fecha in reversed(dentro[:orden]) if fecha is not None][:VECINAS_DEL_LUGAR]
+            despues = [fecha.year for fecha in dentro[orden + 1 :] if fecha is not None][:VECINAS_DEL_LUGAR]
+            corregida = anio_dentro_del_libro(leida, anterior, siguiente, rango, del_lugar=[*antes, *despues])
+            vecinas = " y ".join(f"el {fecha:%d-%m-%Y}" for fecha in (anterior, siguiente) if fecha is not None)
+            entre = f"(sus vecinas: {vecinas})" if vecinas else "(sin vecinas con fecha)"
+            if corregida is not None:
+                lectura.acta = replace(lectura.acta, fecha=corregida)
+                lectura.razonado.append(
+                    f"la fecha: se leyó {leida:%d-%m-%Y}, fuera de los años del libro ({libro}); con el año "
+                    f"{corregida.year} es la única que casa con el orden del libro {entre}, y se dejó "
+                    f"{corregida:%d-%m-%Y}: revísela en el papel"
+                )
+            else:
+                lectura.acta = replace(lectura.acta, fecha=None)
+                lectura.razonado.append(
+                    f"la fecha: se leyó {leida:%d-%m-%Y}, fuera de los años del libro ({libro}), y ningún año "
+                    f"del libro casa sin dudas con el orden {entre}: queda en N/A, revísela en el papel"
+                )
 
     @staticmethod
     def _numeros_sin_evidencia(lectura: _Lectura) -> None:
@@ -5762,6 +5824,10 @@ def _fecha_suelta(fechas: Sequence[date | None], orden: int) -> bool:
     return all(abs(vecina.year - leida.year) >= SALTO_DE_ANIO_DE_UN_EXAMEN for vecina in (anterior, siguiente))
 
 
+#: Cuántas fechas del libro a cada lado dicen el año del lugar (``_fechas_dentro_del_libro``).
+VECINAS_DEL_LUGAR = 6
+
+
 def _holgura_del_libro(documento: str) -> tuple[timedelta, str | None]:
     """La holgura del orden de las fechas de ese libro: la aprendida por el modelo de series, o la de siempre.
 
@@ -5855,7 +5921,7 @@ def _es_de_un_solo_alumno(lectura: _Lectura) -> bool:
 SIN_NOMBRARLOS = "sin nombrarlos"
 
 
-def _las_de_varios_alumnos(lecturas: list[_Lectura]) -> None:
+def _las_de_varios_alumnos(lecturas: list[_Lectura], paginas: Sequence[str] = ()) -> None:
     """El acta que nombra a varios alumnos no lleva el nombre de uno solo.
 
     El operador, 2026-12-01, con un acta de calificación de 1913 que dice «los
@@ -5863,6 +5929,13 @@ def _las_de_varios_alumnos(lecturas: list[_Lectura]) -> None:
     salía con «CALIFICACION» y el nombre de uno de ellos, como si fuera de uno. La de varios lleva su identificador
     -- el acta, el examen, la fecha -- y la observación dice a quiénes nombra.
     No se le busca un nombre ni se le pregunta a la IA por uno solo.
+
+    Si su primera hoja no los nombra, se buscan en las demás hojas del acta
+    (``paginas``, el texto de cada hoja del libro): el acta de los exámenes de
+    revisión de 1926 abre con las cuestiones y trae la lista -- «1º N. N., de
+    18 años de edad…» -- en su segunda hoja (UPD3859689 hojas 62-65,
+    2026-12-11). Salía «EXAMEN DE REVISION VARIOS ESTUDIANTES - fecha», sin
+    ningún alumno, teniéndolos en el papel.
     """
     for lectura in lecturas:
         if lectura.acta.rotulo != ROTULO_DE_GRADO or lectura.tramo.ceremonia or lectura.colectiva:
@@ -5928,8 +6001,9 @@ def _las_de_varios_alumnos(lecturas: list[_Lectura]) -> None:
                     lectura.acta = replace(lectura.acta, nombre=de_la_nota[0])
                 continue
             # «El examen supletorio de los alumnos de Biología»: de varios, sin
-            # nombrarlos (UPD3859689 págs. 15 y 17, 2026-12-02).
-            alumnos = [SIN_NOMBRARLOS]
+            # nombrarlos (UPD3859689 págs. 15 y 17, 2026-12-02); salvo que su
+            # lista venga en otra de sus hojas (2026-12-11).
+            alumnos = _alumnos_de_sus_otras_hojas(lectura, paginas) or [SIN_NOMBRARLOS]
         lectura.varios_alumnos = tuple(alumnos)
         lectura.acta = replace(lectura.acta, nombre=None)
         lectura.nombre_dudoso = False
@@ -5943,6 +6017,31 @@ def _las_de_varios_alumnos(lecturas: list[_Lectura]) -> None:
             lectura.graduados = [
                 GraduadoDelActa(orden=orden, nombre=nombre, puesto=orden) for orden, nombre in enumerate(alumnos, start=1)
             ]
+
+
+def _alumnos_de_sus_otras_hojas(lectura: _Lectura, paginas: Sequence[str]) -> list[str]:
+    """La lista numerada de alumnos que el acta de varios trae en otra de sus hojas; vacía si no trae una.
+
+    Sólo la lista numerada -- «1º N. N., de 18 años de edad, natural de…» --,
+    en el orden del papel y con las hojas seguidas, que la lista pasa de una a
+    otra; cada alumno con forma de alumno (``es_alumno_de_la_lista``), y al
+    menos dos. Las hojas de capa sucia no cuentan: parten los nombres.
+    """
+    hoja = lectura.tramo.desde + (lectura.acta.pagina or 1) - 1
+    otras = [
+        paginas[numero - 1]
+        for numero in lectura.tramo.en_el_pdf
+        if numero != hoja and 0 < numero <= len(paginas)
+    ]
+    texto = "\n".join(otra for otra in otras if otra and not capa_sucia(otra))
+    if not texto or not (habla_de_varios_alumnos(texto) or _LOS_ALUMNOS_EN_PLURAL.search(_plano_del_texto(texto))):
+        return []
+    alumnos = [
+        nombre
+        for graduado in graduados_de_la_lista(texto)
+        if (nombre := sin_la_nota_en_letras(graduado.nombre)) and es_alumno_de_la_lista(nombre)
+    ]
+    return alumnos if len(alumnos) >= 2 else []
 
 
 def _alumnos_de_la_lectura(texto: str, *, de_varios: bool) -> list[str]:
@@ -6640,7 +6739,11 @@ PARTE_DE_UN_LIBRO_DE_UN_TITULO = 0.8
 
 
 def _con_el_estandar(
-    sesiones: list[SesionDeActa], filas: list[FilaDeActa], documento: str
+    sesiones: list[SesionDeActa],
+    filas: list[FilaDeActa],
+    documento: str,
+    *,
+    textos: Mapping[int, str] | None = None,
 ) -> tuple[list[SesionDeActa], list[FilaDeActa], dict[str, object]]:
     """Los PDF del libro con el nombre que exige el estándar, y lo que midió el agente.
 
@@ -6649,6 +6752,9 @@ def _con_el_estandar(
     otro PDF del libro: «ACTA - CALIFICACION DE OPOSICION» ciento nueve veces
     en UPD3859695 (2026-12-04) -- y dice, en la fila de cada PDF, lo que aún no
     cumple: el alumno que no se ancló en el papel, el título que falta.
+
+    ``textos``, por sesión, el texto de sus hojas: de él sale la asignatura
+    del examen, lo que distingue dos actas del mismo alumno el mismo día.
     """
     from .agente_del_estandar import asegurar_la_entrega, motivos_del_nombre
 
@@ -6672,7 +6778,7 @@ def _con_el_estandar(
         conocidas=conocidas,
         documento=documento,
         anios=anios,
-        del_papel=[_lo_del_papel(primera_de.get(sesion.orden)) for sesion in sesiones],
+        del_papel=[_lo_del_papel(primera_de.get(sesion.orden), (textos or {}).get(sesion.orden, "")) for sesion in sesiones],
     )
     nuevas = [
         replace(sesion, nombre=nombre) if nombre != sesion.nombre else sesion
@@ -6698,8 +6804,8 @@ def _con_el_estandar(
     return nuevas, con_nota, asegurada.as_dict()
 
 
-def _lo_del_papel(fila: FilaDeActa | None) -> list[str]:
-    """Lo que la fila leyó en su papel y distingue a su PDF: su número, la fecha y el folio de la esquina.
+def _lo_del_papel(fila: FilaDeActa | None, texto: str = "") -> list[str]:
+    """Lo que la fila leyó en su papel y distingue a su PDF: su número, la fecha, la asignatura y el folio de la esquina.
 
     La diligencia de posesión y el acta del Jurado de Tesis llevan su número
     impreso, «Diligencia de Posesión No. 12»: es lo que la identifica en el
@@ -6711,9 +6817,13 @@ def _lo_del_papel(fila: FilaDeActa | None) -> list[str]:
     numero = fila.numero if fila.numero and str(fila.titulo or "").startswith(TITULOS_QUE_NO_SON_DE_GRADO) else None
     fecha = fila.fecha if fila.fecha and fila.fecha != NO_APLICA else None
     folio = fila.folio_inicial if isinstance(fila.folio_inicial, int) and fila.folio_inicial > 0 else None
+    # La asignatura del examen: el mismo alumno, el mismo día, «BIOLOGIA
+    # GENERAL» y «DIBUJO ANATOMICO» (UPD3859689 hojas 223 y 224, 2026-12-11).
+    asignatura = asignatura_del_examen(texto) if fila.tipo == TIPO_DE_GRADO else None
     return [
         *([f"No. {numero}"] if numero else []),
         *([fecha] if fecha else []),
+        *([asignatura] if asignatura else []),
         *([f"FOLIO {folio}"] if folio and not fecha else []),
     ]
 

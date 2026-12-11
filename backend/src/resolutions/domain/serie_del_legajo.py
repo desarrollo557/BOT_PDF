@@ -392,6 +392,62 @@ def _una_cifra_distinta(uno: int, otro: int) -> bool:
     return len(a) == len(b) and sum(x != y for x, y in zip(a, b, strict=True)) == 1
 
 
+#: Cuánto puede alejarse de sus vecinas la fecha con el año corregido: el libro
+#: de posesiones va en orden, con semanas entre una diligencia y la siguiente.
+HOLGURA_DEL_ANIO_DEL_LIBRO_DIAS = 31
+
+
+def anio_dentro_del_libro(
+    leida: date,
+    anterior: date | None,
+    siguiente: date | None,
+    rango: tuple[int, int],
+    *,
+    del_lugar: Sequence[int] = (),
+) -> date | None:
+    """La fecha leída fuera de los años del libro con el único año del libro que casa con sus vecinas; ``None`` si no hay uno solo.
+
+    El libro de posesiones 1947-1951 dio 48 fechas fuera de sus años
+    (2026-12-11): «03-06-1944» entre diligencias del 03-06-1947, «15-06-1957»
+    entre las de junio de 1951. Es el año mal leído, una cifra. El día y el
+    mes se quedan, que son lo que se leyó; el año se busca **dentro del
+    libro**: el que deja la fecha entre la vecina anterior y la siguiente --
+    las más cercanas con su fecha dentro del libro --, con un mes de holgura.
+
+    Si caben varios, el que se diferencia del leído en una sola cifra; y si
+    aún son varios, el que llevan la mayoría de las fechas cercanas del libro
+    (``del_lugar``, los años de las más cercanas dentro del libro): al final
+    del libro de posesiones no hay vecina siguiente, y entre 1947 y 1951 sólo
+    la mayoría de junio de 1951 decide. Las vecinas fuera de orden entre sí
+    -- un «20-06-1947» mal leído entre las de junio de 1951 -- no acotan nada.
+    Sin un año solo, ``None``: la fecha no se inventa, va «N/A» y a la
+    Revisión. Sin ninguna vecina, tampoco se decide.
+    """
+    if rango[0] <= leida.year <= rango[1] or (anterior is None and siguiente is None):
+        return None
+    holgura = HOLGURA_DEL_ANIO_DEL_LIBRO_DIAS
+    if anterior is not None and siguiente is not None and (siguiente - anterior).days < -holgura:
+        anterior = siguiente = None
+    candidatas: list[date] = []
+    for anio in range(rango[0], rango[1] + 1):
+        try:
+            candidata = leida.replace(year=anio)
+        except ValueError:  # el 29 de febrero de un año que no lo tiene
+            continue
+        if anterior is not None and (candidata - anterior).days < -holgura:
+            continue
+        if siguiente is not None and (siguiente - candidata).days < -holgura:
+            continue
+        candidatas.append(candidata)
+    if len(candidatas) > 1:
+        candidatas = [c for c in candidatas if _una_cifra_distinta(c.year, leida.year)]
+    if len(candidatas) > 1 and del_lugar:
+        anio, veces = Counter(del_lugar).most_common(1)[0]
+        if 2 * veces > len(del_lugar):
+            candidatas = [c for c in candidatas if c.year == anio]
+    return candidatas[0] if len(candidatas) == 1 else None
+
+
 def fechas_con_el_anio_de_la_serie(
     fechas: Sequence[date | None], rango: tuple[int, int] | None = None
 ) -> list[date | None]:

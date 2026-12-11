@@ -86,23 +86,22 @@ class TestElLibroDeOposiciones:
         # era simple y no llevaba nada que lo distinguiera.
         assert es_nombre_simple("ACTA - CALIFICACION DE OPOSICION")
 
-    def test_ningun_pdf_se_llama_como_otro(self) -> None:
+    def test_lo_que_el_papel_no_distingue_va_a_revision_sin_paginas(self) -> None:
+        # Desde el 2026-12-11 (el operador: «nada de PAGINAS en el nombre»):
+        # sin un dato del papel, el nombre queda como es y lo marca el estándar.
         nombres = ["ACTA - CALIFICACION DE OPOSICION"] * 3
         asegurada = asegurar_la_entrega(
             nombres, paginas=[(4, 7), (8, 9), (10, 11)], de_grado=[False] * 3, documento="LIBRO DE OPOSICIONES"
         )
-        assert asegurada.nombres == (
-            "ACTA - CALIFICACION DE OPOSICION - PAGINAS 4-7",
-            "ACTA - CALIFICACION DE OPOSICION - PAGINAS 8-9",
-            "ACTA - CALIFICACION DE OPOSICION - PAGINAS 10-11",
-        )
-        assert asegurada.cumplimiento.cumplen == 3
-        assert len(asegurada.cambios) == 3
+        assert asegurada.nombres == tuple(nombres)
+        assert asegurada.cumplimiento.cumplen == 0
+        assert asegurada.cambios == ()
 
-    def test_dos_nombres_iguales_con_su_fecha_se_distinguen_por_sus_paginas(self) -> None:
+    def test_dos_nombres_iguales_sin_nada_del_papel_no_llevan_paginas(self) -> None:
         nombres = [f"TOMAS LARA PINO - {TITULO}", f"TOMAS LARA PINO - {TITULO}"]
         asegurada = asegurar_la_entrega(nombres, paginas=[(3, 3), (40, 41)], de_grado=[True, True], titulos=[TITULO] * 2)
-        assert asegurada.nombres == (f"TOMAS LARA PINO - {TITULO} - PAGINAS 3-3", f"TOMAS LARA PINO - {TITULO} - PAGINAS 40-41")
+        assert asegurada.nombres == tuple(nombres)
+        assert all("otro PDF del libro se llama igual" in m for m in asegurada.cumplimiento.faltas.values())
 
 
 class TestLoQueMideElAgente:
@@ -122,10 +121,10 @@ class TestLoQueMideElAgente:
         titulos = [TITULO] * 5 + ["DOCTOR EN MEDICINA"] * 3
         assert titulos_del_libro(titulos) == [TITULO]
 
-    def test_lo_generico_lleva_sus_paginas(self) -> None:
+    def test_lo_generico_va_a_revision_sin_paginas(self) -> None:
         asegurada = asegurar_la_entrega(["CEREMONIA DE GRADO"], paginas=[(131, 131)], de_grado=[False])
-        assert asegurada.nombres == ("CEREMONIA DE GRADO - PAGINAS 131-131",)
-        assert GENERICO not in asegurada.cumplimiento.por_regla
+        assert asegurada.nombres == ("CEREMONIA DE GRADO",)
+        assert asegurada.cumplimiento.cumplen == 0
 
 
 class TestLaColectivaQueNoCabe:
@@ -279,7 +278,8 @@ class TestNingunNombreRepetidoEnLaEntrega:
         from resolutions.adapters.pymupdf_assembler import _sin_repetir
 
         usados = {"RESOLUCION 005-1925"}
-        assert _sin_repetir("RESOLUCION 005-1925", [74, 75], usados) == "RESOLUCION 005-1925 - PAGINAS 74-75"
+        # Sin sus páginas desde el 2026-12-11: el «NN_» las separa y se dice.
+        assert _sin_repetir("RESOLUCION 005-1925", [74, 75], usados) == "RESOLUCION 005-1925"
         assert _sin_repetir("RESOLUCION 006-1925", [76], usados) == "RESOLUCION 006-1925"
 
     def test_el_alumno_que_no_es_una_persona_se_quita(self) -> None:
@@ -345,8 +345,8 @@ class TestNingunNombreRepetidoEnLaEntrega:
             nombre_por_su_asunto(212, fisiologia, 70), 212, fisiologia, [212], 70, recortados
         )
         assert primero == "141_TOMAS PEREZ LINDO - POSESION DEL CARGO DE PROFESOR INTERINO.pdf"
-        assert segundo.startswith("212_") and segundo.endswith(" - PAGINAS 212-212.pdf")
-        assert primero.removeprefix("141_") != segundo.removeprefix("212_")
+        # Sin sus páginas desde el 2026-12-11: el «NN_» los separa y se dice.
+        assert segundo == "212_TOMAS PEREZ LINDO - POSESION DEL CARGO DE PROFESOR INTERINO.pdf"
         # Lo que no choca, tal cual.
         otro = "ANA RUIZ - DILIGENCIA DE POSESION"
         assert _sin_chocar_al_recortar(f"300_{otro}.pdf", 300, otro, [300], 70, recortados) == f"300_{otro}.pdf"
@@ -403,10 +403,9 @@ class TestAncladoAlPapelYLogico:
         ):
             assert sin_nombre_simple(nombre, [1, 2]) == nombre
             assert pdf_con_nombre_simple([f"UPD/01_{nombre}.pdf"]) == []
-        # La ceremonia con su fecha sigue sin distinguirse: la comparten cientos de diplomas.
-        assert sin_nombre_simple("CEREMONIA DE GRADO - 18-11-1980", [3, 4]) == "CEREMONIA DE GRADO - 18-11-1980 - PAGINAS 3-4"
-        # Sin nada del papel, las páginas: el último recurso.
-        assert sin_nombre_simple("DILIGENCIA DE POSESION", [84]) == "DILIGENCIA DE POSESION - PAGINAS 84-84"
+        # Lo simple ya no lleva sus páginas (2026-12-11): queda como es y lo dice el estándar.
+        assert sin_nombre_simple("CEREMONIA DE GRADO - 18-11-1980", [3, 4]) == "CEREMONIA DE GRADO - 18-11-1980"
+        assert sin_nombre_simple("DILIGENCIA DE POSESION", [84]) == "DILIGENCIA DE POSESION"
 
     def test_el_examen_de_varios_no_es_una_persona(self) -> None:
         # UPD3859683, 2026-12-07: «QUINTO PREPARATORIO VARIOS ESTUDIANTES» se
@@ -451,11 +450,11 @@ class TestAncladoAlPapelYLogico:
             del_papel=[["12-03-1950"], ["20-08-1953"]],
         )
         assert asegurada.nombres == (f"{nombre} - 12-03-1950", f"{nombre} - 20-08-1953")
-        # Con la misma fecha, sólo entonces sus páginas.
+        # Con la misma fecha, nada más del papel: iguales, sin páginas (2026-12-11).
         misma = asegurar_la_entrega(
             [nombre, nombre], paginas=[(83, 83), (84, 84)], de_grado=[True, True], del_papel=[["12-03-1950"], ["12-03-1950"]]
         )
-        assert misma.nombres == (f"{nombre} - 12-03-1950 - PAGINAS 83-83", f"{nombre} - 12-03-1950 - PAGINAS 84-84")
+        assert misma.nombres == (f"{nombre} - 12-03-1950", f"{nombre} - 12-03-1950")
 
 
 class TestElReglamento:

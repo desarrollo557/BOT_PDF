@@ -241,8 +241,8 @@ class TestElTituloDeOdontologia:
 
 
 class TestElActaColectiva:
-    def test_sin_numero_ni_fecha_lleva_sus_paginas(self):
-        """UPD3859802: el acta colectiva se llama por su número y su fecha; sin ellos, por sus páginas."""
+    def test_sin_numero_ni_fecha_no_lleva_sus_paginas(self):
+        """UPD3859802: el acta colectiva se llama por su número y su fecha; sin ellos, nunca por sus páginas (2026-12-11)."""
         base = {"archivo": "L.pdf", "folio_inicial": 1, "folio_final": 1, "folios": 1, "resumen": "N/A",
                 "tipo": "ACTA DE GRADO", "pagina_inicial": 190, "pagina_final": 192}
         con_numero = FilaDeActa(acta="ACTA DE GRADO", acta_colectiva="ACTA DE GRADO 05412321 A 05412348", fecha="29-03-2012",
@@ -250,7 +250,7 @@ class TestElActaColectiva:
         # Con su tipo delante, el de toda acta de varios (2026-12-03).
         assert nombre_de_la_sesion(con_numero) == "ACTA DE GRADO COLECTIVA No. 05412321 A 05412348 - 29-03-2012"
         sin_nada = FilaDeActa(acta="ACTA DE GRADO", acta_colectiva="ACTA DE GRADO", fecha="N/A", **base)
-        assert nombre_de_la_sesion(sin_nada) == "ACTA DE GRADO COLECTIVA - PAGINAS 190-192"
+        assert nombre_de_la_sesion(sin_nada) == "ACTA DE GRADO COLECTIVA"
 
     def test_el_examen_de_varios_sin_alumno_legible(self):
         """El examen de varios con el bloque estándar (2026-12-03): su tipo, VARIOS ESTUDIANTES y lo que lo identifica."""
@@ -262,7 +262,8 @@ class TestElActaColectiva:
         con_numero = FilaDeActa(acta="N/A", acta_colectiva="ACTA No. 2 - EXAMEN SUPLETORIO", fecha="N/A", **base)
         assert nombre_de_la_sesion(con_numero) == "EXAMEN SUPLETORIO VARIOS ESTUDIANTES - No. 2"
         sin_nada = FilaDeActa(acta="N/A", acta_colectiva="EXAMEN SUPLETORIO", fecha="N/A", **base)
-        assert nombre_de_la_sesion(sin_nada) == "EXAMEN SUPLETORIO VARIOS ESTUDIANTES - PAGINAS 15-16"
+        # Sin nada del papel, nunca sus páginas (2026-12-11): a Revisión.
+        assert nombre_de_la_sesion(sin_nada) == "EXAMEN SUPLETORIO VARIOS ESTUDIANTES"
         con_alumno = FilaDeActa(acta="N/A", acta_colectiva="EXAMEN SUPLETORIO", fecha="N/A", nombre="TOMAS LARA", **base)
         assert nombre_de_la_sesion(con_alumno) == "EXAMEN SUPLETORIO VARIOS ESTUDIANTES - TOMAS LARA"
 

@@ -166,17 +166,15 @@ def sin_nombre_simple(nombre: str, paginas: list[int], documento: str | None = N
     fila dicen lo mismo.
     """
     from ..domain.estandar_de_nombres import lo_distingue_su_papel
-    from ..domain.nombre_con_identificador import con_identificador, es_nombre_simple
+    from ..domain.nombre_con_identificador import es_nombre_simple
 
     # La posesión con su fecha no es simple: la distingue su papel (2026-12-07).
-    if not paginas or not es_nombre_simple(nombre) or lo_distingue_su_papel(nombre):
-        return nombre
-    identificado = con_identificador(nombre, paginas=(min(paginas), max(paginas)))
-    if identificado != nombre:
-        logger.warning(
-            "%s: el PDF se iba a llamar «%s», un nombre simple; se escribe «%s»", documento or "documento", nombre, identificado
-        )
-    return identificado
+    # Desde el 2026-12-11 ya no lleva sus páginas (el operador: «nada de
+    # PAGINAS en el nombre»): el nombre simple queda como es y se dice; el
+    # agente del estándar lo lleva a Revisión con su motivo.
+    if paginas and es_nombre_simple(nombre) and not lo_distingue_su_papel(nombre):
+        logger.warning("%s: el PDF se llama «%s», un nombre simple: revíselo", documento or "documento", nombre)
+    return nombre
 
 
 def presupuesto_en(carpeta: str) -> int:
@@ -197,16 +195,11 @@ def _sin_repetir(asunto: str, paginas: list[int], usados: set[str], documento: s
     pide un identificador único (el estándar de nombres, 2026-12-07). Las
     páginas, que nunca se repiten y siempre son verdad; y se dice.
     """
-    if " ".join(asunto.upper().split()) not in usados:
-        return asunto
-    from ..domain.nombre_con_identificador import paginas_del_pdf
-
-    de_paginas = paginas_del_pdf(min(paginas), max(paginas)) if paginas else None
-    if not de_paginas or de_paginas in asunto:
-        return asunto
-    nuevo = f"{asunto} - {de_paginas}"
-    logger.warning("%s: «%s» ya lo lleva otro PDF de la entrega; se escribe «%s»", documento or "documento", asunto, nuevo)
-    return nuevo
+    if " ".join(asunto.upper().split()) in usados:
+        # Sin sus páginas desde el 2026-12-11 (el operador: «nada de PAGINAS en
+        # el nombre»): el «NN_» de delante los separa en la carpeta, y se dice.
+        logger.warning("%s: «%s» ya lo lleva otro PDF de la entrega: revíselo", documento or "documento", asunto)
+    return asunto
 
 
 def _sin_chocar_al_recortar(
@@ -229,19 +222,13 @@ def _sin_chocar_al_recortar(
     prefijo = f"{indice:02d}{PREFIX_SEPARATOR}"
     raiz = " ".join(nombre.removeprefix(prefijo).rsplit(".", 1)[0].upper().split())
     if raiz in recortados and paginas:
-        from ..domain.nombre_con_identificador import paginas_del_pdf
-
-        de_paginas = paginas_del_pdf(min(paginas), max(paginas))
-        if de_paginas and de_paginas not in asunto:
-            nuevo = nombre_por_su_asunto(indice, f"{asunto} - {de_paginas}", budget)
-            logger.warning(
-                "%s: recortado para caber en la ruta, «%s» se llamaría como otro PDF de la entrega; se escribe «%s»",
-                documento or "documento",
-                nombre,
-                nuevo,
-            )
-            nombre = nuevo
-            raiz = " ".join(nombre.removeprefix(prefijo).rsplit(".", 1)[0].upper().split())
+        # Sin sus páginas desde el 2026-12-11 (el operador: «nada de PAGINAS en
+        # el nombre»): el «NN_» de delante los separa en la carpeta, y se dice.
+        logger.warning(
+            "%s: recortado para caber en la ruta, «%s» se llama como otro PDF de la entrega: revíselo",
+            documento or "documento",
+            nombre,
+        )
     recortados.add(raiz)
     return nombre
 
@@ -263,18 +250,13 @@ def _sin_chocar_el_literal(
     """El nombre literal, o con sus páginas si el recorte lo dejó igual al de otro PDF del libro."""
     raiz = _raiz_del_archivo(nombre)
     if raiz in recortados and paginas:
-        from ..domain.nombre_con_identificador import paginas_del_pdf
-
-        de_paginas = paginas_del_pdf(min(paginas), max(paginas))
-        if de_paginas and de_paginas not in kind:
-            nuevo = nombrar(f"{kind} - {de_paginas}")
-            logger.warning(
-                "%s: recortado para caber en la ruta, «%s» se llamaría como otro PDF de la entrega; se escribe «%s»",
-                documento or "documento",
-                nombre,
-                nuevo,
-            )
-            nombre, raiz = nuevo, _raiz_del_archivo(nuevo)
+        # Sin sus páginas desde el 2026-12-11 (el operador: «nada de PAGINAS en
+        # el nombre»): el «NN_» de delante los separa en la carpeta, y se dice.
+        logger.warning(
+            "%s: recortado para caber en la ruta, «%s» se llama como otro PDF de la entrega: revíselo",
+            documento or "documento",
+            nombre,
+        )
     recortados.add(raiz)
     return nombre
 

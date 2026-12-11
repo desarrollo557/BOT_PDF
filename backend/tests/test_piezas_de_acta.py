@@ -251,8 +251,8 @@ class TestDividirUnLibro:
             folio_final="N/A", folios=1, resumen="N/A",
         )
         # Lo que no se leyó no entra: ni el «N/A», que lleva una barra. Y sin
-        # número ni fecha, sus páginas: nunca un nombre simple (2026-11-28).
-        assert nombre_de_la_sesion(fila) == "ACTA DE CONSEJO DE FACULTAD - PAGINAS 1-1"
+        # número ni fecha, tampoco sus páginas (2026-12-11): a Revisión.
+        assert nombre_de_la_sesion(fila) == "ACTA DE CONSEJO DE FACULTAD"
         con_barra = FilaDeActa(
             archivo="a.pdf", acta="ACTA ORDINARIA No. 0/22", fecha="17-12-2012", folio_inicial=1,
             folio_final=4, folios=4, resumen="N/A", numero="0/22",

@@ -478,9 +478,9 @@ class TestElEscritorNombraPorElAsunto:
         escritor = PyMuPDFAssembler(asunto_de=lambda g: asuntos[g.code.value], entregado_en=hondo)
         escrito = escritor.write(origen, GroupingResult(groups=grupos_), tmp_path / "salida")
         nombres = [ruta.name for ruta in escrito.outputs]
-        # Un asunto simple que se le escapó a quien lo nombra lleva sus páginas: la red del escritor (2026-11-28).
-        # Y el recorte para caber en el espejo se lleva lo de delante, nunca sus páginas.
-        assert nombres[0] == "01_SOLICITUD - PAGINAS 1-1.pdf"
+        # Un asunto simple que se le escapó a quien lo nombra ya no lleva sus
+        # páginas (2026-12-11): queda como es, y lo marca el estándar.
+        assert nombres[0] == "01_SOLICITUD DE EXAMEN.pdf"
         # Sin los dos puntos que Windows no admite, y recortado para caber en el espejo.
         assert nombres[1].startswith("02_RESOLUCION 007-1998") and ":" not in nombres[1]
         assert len(hondo) + 1 + len(nombres[1]) <= 260
