@@ -182,6 +182,7 @@ from ..domain.diligencia_en_el_papel import (
     es_diligencia,
     hace_falta_otra_mirada,
     leer_lo_visto,
+    numeros_por_la_serie,
 )
 from ..domain.doble_lectura import decidir_con_la_ia
 from ..domain.estandar_de_nombres import titulo_canonico
@@ -1688,6 +1689,9 @@ class _Lectura:
     textos: list[tuple[str, float]] = field(default_factory=list)
     #: Si el nombre quedó confirmado por más de una lectura o por el diccionario.
     nombre_confirmado: bool = True
+    #: Las cifras que cada lector dijo del número de la diligencia: con ellas
+    #: la serie del libro decide el que ningún segundo lector confirmó (2026-12-11).
+    numeros_leidos: tuple[str, ...] = ()
     #: Si alguna palabra del nombre no la confirma nada: se dice en observaciones.
     nombre_dudoso: bool = False
     #: El nombre como se leyó antes de votar.
@@ -2125,6 +2129,9 @@ class InventariarActa:
             self._comprobar_con_el_papel(source, lecturas)
             # Y la segunda puerta de las cédulas, el libro entero (2026-12-11).
             self._cedulas_del_libro(lecturas)
+            # Y el número que ningún segundo lector confirmó, por la serie del
+            # libro, si un lector lo leyó (2026-12-11).
+            self._numeros_de_la_serie(lecturas)
             # Y la de las fechas: ninguna fuera de los años del libro (2026-12-11).
             self._fechas_dentro_del_libro(lecturas, document_name)
             self._report(
@@ -2849,6 +2856,7 @@ class InventariarActa:
                 cedula=nuevo.cedula,
                 dudas=(*acta.dudas, *(d for d in hecho.dudas if d not in acta.dudas)),
             )
+            lectura.numeros_leidos = hecho.numeros_leidos
             if "el nombre" not in hecho.confirmados and visto.nombre:
                 lectura.nombre_confirmado = False
             lectura.razonado.extend(nota for nota in (*hecho.notas, *hecho.dudas) if nota not in lectura.razonado)
@@ -2864,6 +2872,21 @@ class InventariarActa:
                 ),
             )
         )
+
+    @staticmethod
+    def _numeros_de_la_serie(lecturas: list[_Lectura]) -> None:
+        """El número de la diligencia que quedó en «N/A»: el de la serie del libro, si un lector lo leyó (``numeros_por_la_serie``)."""
+        diligencias = [lectura for lectura in lecturas if es_diligencia(lectura.acta.titulo)]
+        if len(diligencias) < 2:
+            return
+        resueltos = numeros_por_la_serie(
+            [lectura.acta.numero for lectura in diligencias],
+            [lectura.numeros_leidos for lectura in diligencias],
+        )
+        for indice, numero, nota in resueltos:
+            lectura = diligencias[indice]
+            lectura.acta = replace(lectura.acta, numero=numero)
+            lectura.razonado.append(nota)
 
     @staticmethod
     def _cedulas_del_libro(lecturas: list[_Lectura]) -> None:
@@ -2925,6 +2948,9 @@ class InventariarActa:
     def _numeros_sin_evidencia(lectura: _Lectura) -> None:
         """El número y la cédula que sólo dijo el OCR: sin evidencia de otra clase de lector, quedan vacíos."""
         acta = lectura.acta
+        if acta.numero:
+            # Lo que dijo el OCR, para que la serie del libro lo confirme.
+            lectura.numeros_leidos = (re.sub(r"\D", "", acta.numero).lstrip("0"),)
         cambios: dict[str, None] = {}
         for campo, como in (("numero", "el número"), ("cedula", "la cédula")):
             if valor := getattr(acta, campo, None):

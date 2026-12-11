@@ -195,6 +195,9 @@ class Decision:
     nota: str | None = None
     #: Si la nota pide mirarlo en el papel: va a Revisión.
     en_duda: bool = False
+    #: Las cifras que dijo cada lector, sin repetir: con ellas la serie del libro
+    #: decide el número que ninguna segunda lectura confirmó (2026-12-11).
+    leidos: tuple[str, ...] = ()
 
 
 def decidir(
@@ -404,6 +407,7 @@ def decidir_la_cifra(
         if valor:
             clases.setdefault(valor, set()).add(clase)
     leido = cifras(extraido)
+    leidos = tuple(sorted(clases))
     if not clases:
         if visto is not None and visto.strip() == "" and not extraido:
             return Decision(None, True)
@@ -421,18 +425,20 @@ def decidir_la_cifra(
             )
             quienes = " y ".join(sorted(clases[valor]))
             nota = None if leido == valor else f"{campo}: se leyó «{extraido or 'nada'}» y el papel dice «{valor}» ({quienes})"
-            return Decision(_cifras(original), True, nota)
+            return Decision(_cifras(original), True, nota, leidos=leidos)
         return Decision(
             None,
             False,
             f"{campo}: {dicho}: hay cifras en disputa y ninguna evidencia es segura: queda en N/A, revíselo en el papel",
             True,
+            leidos,
         )
     return Decision(
         None,
         False,
         f"{campo}: {dicho}: ninguna lectura la confirma otra: queda en N/A, revíselo en el papel",
         True,
+        leidos,
     )
 
 
@@ -473,6 +479,75 @@ class Comprobacion:
     notas: tuple[str, ...] = ()
     #: Lo que hay que mirar en el papel: va a Revisión.
     dudas: tuple[str, ...] = field(default_factory=tuple)
+    #: Las cifras que cada lector dijo del número de la diligencia (``Decision.leidos``).
+    numeros_leidos: tuple[str, ...] = ()
+
+
+def numeros_por_la_serie(numeros: Sequence[str | None], leidos: Sequence[Sequence[str]]) -> list[tuple[int, str, str]]:
+    """El número de la diligencia que ningún segundo lector confirmó, por la serie del libro (2026-12-11).
+
+    El operador, con la «Diligencia de Posesión No. 82» y la «No. 61» de
+    UPD3859677, impresas en el papel y «N/A» en el FUID: las diligencias del
+    libro van seguidas -- 80, 81, **82**, 83 --, así que la serie es otra fuente,
+    independiente de los lectores, para el número de cada hoja.
+
+    ``numeros`` es el número que quedó en cada diligencia, en el orden del libro
+    (``None`` si no quedó); ``leidos``, las cifras que dijo cada lector de cada
+    una (``Decision.leidos``). Para cada hueco -- una o varias seguidas sin
+    número --, entre dos diligencias numeradas ``a`` y ``b`` con ``b - a`` igual
+    al hueco más uno, la serie dice cuál toca a cada una: ``a + 1``, ``a + 2``…
+    Queda sólo si **algún lector leyó exactamente ese número**: la serie sola no
+    pone un número que nadie vio en el papel, y un lector solo no basta, como
+    siempre (``decidir_la_cifra``). Al principio o al final del libro, con una
+    sola vecina, igual: la vecina y el lector.
+
+    Devuelve (índice, número, nota) de cada una que se resuelve.
+    """
+
+    def entero(valor: str | None) -> int | None:
+        cifras = _cifras(valor)
+        return int(cifras) if cifras else None
+
+    valores = [entero(numero) for numero in numeros]
+    resueltos: list[tuple[int, str, str]] = []
+    indice = 0
+    while indice < len(valores):
+        if valores[indice] is not None:
+            indice += 1
+            continue
+        fin = indice
+        while fin < len(valores) and valores[fin] is None:
+            fin += 1
+        antes = valores[indice - 1] if indice > 0 else None
+        despues = valores[fin] if fin < len(valores) else None
+        hueco = fin - indice
+        if antes is not None and despues is not None:
+            cabe = despues - antes == hueco + 1
+            vecinas = f"la {antes} antes y la {despues} después"
+        elif antes is not None or despues is not None:
+            # Al principio o al final del libro: una sola vecina.
+            cabe = True
+            vecinas = f"la {antes} antes" if antes is not None else f"la {despues} después"
+        else:
+            cabe = False
+            vecinas = ""
+        if cabe:
+            for paso, posicion in enumerate(range(indice, fin), start=1):
+                esperado = antes + paso if antes is not None else despues - (hueco - paso + 1)
+                dichos = {cifras.lstrip("0") for cifras in leidos[posicion] if cifras}
+                if esperado > 0 and str(esperado) in dichos:
+                    otros = sorted(d for d in dichos if d != str(esperado))
+                    resueltos.append(
+                        (
+                            posicion,
+                            str(esperado),
+                            f"el número: un lector leyó «{esperado}»"
+                            + (f" (otros: {', '.join(f'«{o}»' for o in otros)})" if otros else "")
+                            + f" y la serie del libro lo confirma ({vecinas}): queda {esperado}",
+                        )
+                    )
+        indice = fin
+    return resueltos
 
 
 def es_diligencia(titulo: str | None) -> bool:
@@ -553,17 +628,15 @@ def comprobar_la_diligencia(
     )
     # Los números, sólo con evidencia que sea verdad (2026-12-11): ver ``decidir_la_cifra``.
     anclados = [jurado_o_posesion(texto) for texto in textos]
-    numero = anotar(
+    del_numero = decidir_la_cifra(
         "el número",
-        decidir_la_cifra(
-            "el número",
-            leido.numero,
-            visto.numero,
-            [a.numero for a in anclados if a is not None],
-            otra=otra.numero,
-            sin_ceros=True,
-        ),
+        leido.numero,
+        visto.numero,
+        [a.numero for a in anclados if a is not None],
+        otra=otra.numero,
+        sin_ceros=True,
     )
+    numero = anotar("el número", del_numero)
     cedula = anotar(
         "la cédula",
         decidir_la_cifra(
@@ -605,4 +678,5 @@ def comprobar_la_diligencia(
         frozenset(confirmados),
         tuple(notas),
         tuple(dudas),
+        numeros_leidos=del_numero.leidos,
     )
