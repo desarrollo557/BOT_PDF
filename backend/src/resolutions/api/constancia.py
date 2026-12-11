@@ -148,6 +148,10 @@ class Constancia:
     #: Cada anexo y con qué documento quedó -- la secuencia, la persona o la
     #: IA --, con sus pruebas y su aviso (F5g, 2026-11-23).
     secuencia_de_anexos: list[dict] = field(default_factory=list)
+    #: Las hojas del origen que no van en ningún PDF a propósito -- la portada
+    #: sin estudiante, fecha ni número (2026-12-11) --: {"hojas", "motivo"}.
+    #: La auditoría de cierre no las cuenta como faltantes.
+    omitidas: list[dict] = field(default_factory=list)
     #: El principio y el final del PDF de origen (``firma_del_origen``): dice si
     #: es el mismo aunque se haya copiado y tenga otra fecha.
     firma: str | None = None

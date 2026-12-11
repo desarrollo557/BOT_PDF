@@ -82,6 +82,7 @@ from ..domain.acta_grado import (
     DEDUCIDO,
     FRANJAS_DE_LA_LISTA,
     HOLGURA_DEL_ORDEN_DEL_LIBRO,
+    PORTADA_DEL_LIBRO,
     ROTULO_DE_CALIFICACIONES,
     ROTULO_DE_CEREMONIA,
     TITULOS_QUE_NO_SON_DE_GRADO,
@@ -855,6 +856,11 @@ class ActaOutcome:
     #: Lo que midió el agente del estándar sobre los nombres de los PDF: cuántos
     #: cumplen, por qué no los demás y lo que arregló (2026-12-07).
     estandar_de_nombres: dict[str, object] = field(default_factory=dict)
+    #: Las hojas que no van en ningún PDF ni en ninguna fila, a propósito: la
+    #: portada que no trae estudiante, fecha ni número (el operador,
+    #: 2026-12-11). {"hojas", "motivo"}: la comprobación, la constancia y la
+    #: auditoría de cierre no las cuentan como perdidas.
+    hojas_omitidas: list[dict] = field(default_factory=list)
 
     @property
     def fila(self) -> FilaDeActa:
@@ -932,6 +938,7 @@ class ActaOutcome:
             **({"razonamiento_de_las_hojas": self.razonamiento_de_las_hojas} if self.razonamiento_de_las_hojas else {}),
             **({"lo_hallado_al_fuid": self.lo_hallado_al_fuid} if self.lo_hallado_al_fuid else {}),
             **({"estandar_de_nombres": self.estandar_de_nombres} if self.estandar_de_nombres else {}),
+            **({"hojas_omitidas": [dict(omitida) for omitida in self.hojas_omitidas]} if self.hojas_omitidas else {}),
         }
 
 
@@ -1562,13 +1569,72 @@ def resultado_de_cada_acta(
     return resultados
 
 
-def _comprobar_que_cubre(sesiones: Sequence[SesionDeActa], total: int) -> None:
+def es_portada_vacia(lectura: _Lectura) -> bool:
+    """Si la hoja es una portada que no trae nada: ni estudiante, ni fecha, ni número.
+
+    El operador, 2026-12-11, con «PORTADA - UPD3859689 EXAMENES SUPLETORIOS…» y
+    «PORTADA - UPD3859677 LIBRO DE POSESION 1947-1951»: «no tienen nada, ni
+    estudiante, ni fecha, ni resolución… son portadas: no irán ni en el
+    inventario ni en el PDF». Es la hoja de la ceremonia que el libro nombraría
+    «PORTADA - …» (``nombre_de_lo_que_no_es_un_graduado``):
+
+    * la que se lee como portada -- la carátula «Libro de Actas de Grado», el
+      rótulo del lomo «Supletorios 1927 al 1946», «ACTAS UNIVERSIDAD DE
+      CARTAGENA» --, o el separador de una facultad, «PORTADA - FACULTAD DE …»;
+    * la primera hoja del libro que no dice qué es («Libro de posesión
+      1947-1951», a mano).
+
+    Con una fecha, un nombre, una cédula o un número ya no está vacía: se queda.
+    """
+    acta = lectura.acta
+    if not lectura.tramo.ceremonia or lectura.colectiva or acta.rotulo != ROTULO_DE_CEREMONIA:
+        return False
+    if acta.fecha or acta.nombre or acta.cedula or acta.numero:
+        return False
+    sesion = (acta.sesion or "").strip()
+    if sesion == PORTADA_DEL_LIBRO or sesion.startswith(f"{PORTADA_DEL_LIBRO} - "):
+        return True
+    return not sesion and lectura.tramo.desde == 1
+
+
+def _sin_las_portadas_vacias(lecturas: list[_Lectura]) -> tuple[list[_Lectura], list[dict]]:
+    """Las lecturas sin las portadas vacías, y las hojas que se quitaron con su motivo.
+
+    Un PDF que no trae más que su portada la conserva: no se entrega un PDF
+    sin nada.
+    """
+    quedan = [lectura for lectura in lecturas if not es_portada_vacia(lectura)]
+    if not quedan or len(quedan) == len(lecturas):
+        return lecturas, []
+    omitidas = [
+        {
+            "hojas": list(lectura.tramo.en_el_pdf),
+            "motivo": (
+                f"{(lectura.acta.sesion or PORTADA_DEL_LIBRO).strip()} (hoja "
+                f"{', '.join(str(p) for p in lectura.tramo.en_el_pdf)}): una portada sin estudiante, "
+                "fecha ni número; no va en el inventario ni en un PDF"
+            ),
+        }
+        for lectura in lecturas
+        if es_portada_vacia(lectura)
+    ]
+    for omitida in omitidas:
+        logger.info("se omite %s", omitida["motivo"])
+    return quedan, omitidas
+
+
+def _comprobar_que_cubre(sesiones: Sequence[SesionDeActa], total: int, *, omitidas: Collection[int] = ()) -> None:
     """Cada página del PDF en exactamente una pieza, o se para antes de escribir.
 
     Salvo la hoja declarada compartida (``SesionDeActa.compartidas``): va en
-    los dos PDF que la comparten, y en ninguno más (2026-11-13).
+    los dos PDF que la comparten, y en ninguno más (2026-11-13). Y la omitida a
+    propósito -- la portada vacía, 2026-12-11 --, que no va en ninguno.
     """
     vistas = Counter(pagina for sesion in sesiones for pieza in sesion.piezas for pagina in pieza.paginas)
+    omitidas = set(omitidas)
+    if omitidas & set(vistas):
+        raise ValueError(f"hojas omitidas que también van en un PDF: {sorted(omitidas & set(vistas))[:10]}")
+    vistas.update(omitidas)
     declaradas = {pagina for sesion in sesiones for pagina in sesion.compartidas}
     de_mas = sorted(
         pagina
@@ -2083,6 +2149,10 @@ class InventariarActa:
             _encadenar_folios(lecturas)
         self._folios_hoja_por_hoja(source, lecturas)
         _completar_por_continuidad(lecturas)
+        # La portada que no trae nada -- ni estudiante, ni fecha, ni número --
+        # no va ni en el inventario ni en un PDF (el operador, 2026-12-11).
+        # Antes de las filas y las sesiones: el resto se numera desde 01_.
+        lecturas, hojas_omitidas = _sin_las_portadas_vacias(lecturas)
 
         self._report(
             ProgressEvent(
@@ -2192,7 +2262,7 @@ class InventariarActa:
                     literal=sesiones[0].literal,
                 ),
             )
-        _comprobar_que_cubre(sesiones, total)
+        _comprobar_que_cubre(sesiones, total, omitidas=[p for omitida in hojas_omitidas for p in omitida["hojas"]])
         # El agente del estándar (2026-12-07): ningún PDF sale con un nombre que
         # no lo identifica, y lo que no cumple el estándar se dice.
         sesiones, filas, estandar = _con_el_estandar(
@@ -2228,6 +2298,7 @@ class InventariarActa:
             razonamiento_de_las_hojas=list(self._razonamiento),
             lo_hallado_al_fuid=dict(self._lo_hallado),
             estandar_de_nombres=estandar,
+            hojas_omitidas=hojas_omitidas,
         )
 
     def _libro_entero(

@@ -710,6 +710,14 @@ def _auditar_uno(entrega: EntregaVista, juez, indices: dict, *, juez_de_datos=No
         # Y el folio a mano y las marcas de cada hoja, para razonar como el revisor.
         folios=_enteros(entrega.constancia.folios),
         marcas={int(p): str(m) for p, m in entrega.constancia.marcas.items() if str(p).isdigit()},
+        # Las portadas vacías que no van en ningún PDF a propósito (2026-12-11).
+        omitidas=[
+            int(p)
+            for omitida in getattr(entrega.constancia, "omitidas", None) or []
+            if isinstance(omitida, dict)
+            for p in omitida.get("hojas") or []
+            if str(p).isdigit()
+        ],
     )
 
 

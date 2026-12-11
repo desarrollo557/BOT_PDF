@@ -121,8 +121,13 @@ def auditar_un_pdf(
     varios_sellos: Sequence[Mapping[str, object]] = (),
     folios: Mapping[int, int] | None = None,
     marcas: Mapping[int, str] | None = None,
+    omitidas: Sequence[int] = (),
 ) -> PdfAuditado:
     """Lo que la auditoría encuentra en un PDF entregado.
+
+    ``omitidas`` son las hojas del original que no van en ningún PDF a
+    propósito -- la portada sin estudiante, fecha ni número (2026-12-11) --: no
+    se cuentan como faltantes.
 
     ``entregados`` son los PDF que salieron de él, por su nombre, con la huella
     de cada hoja (``None`` si no se dejó abrir), en el orden en que se
@@ -157,8 +162,9 @@ def auditar_un_pdf(
         )
 
     conciliacion = conciliar(origen, legibles)
-    if conciliacion.faltantes:
-        errores.append(f"hojas del original que no están en ningún PDF entregado: {rangos(conciliacion.faltantes)}")
+    faltantes = [p for p in conciliacion.faltantes if p not in set(omitidas)]
+    if faltantes:
+        errores.append(f"hojas del original que no están en ningún PDF entregado: {rangos(faltantes)}")
     if conciliacion.repetidas:
         errores.append(f"hojas entregadas en más de un PDF: {rangos(conciliacion.repetidas)}")
     for archivo in conciliacion.archivos:
