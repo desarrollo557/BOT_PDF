@@ -120,6 +120,7 @@ from ..domain.acta_grado import (
     especialidad_del_examen,
     estudiantes_declarados,
     examen_de_la_frase,
+    fecha_a_medias,
     fecha_de_grado,
     fecha_fuera_del_orden,
     folio_del_texto,
@@ -3665,7 +3666,7 @@ class InventariarActa:
         los primeros renglones del acta, sólo de las que siguen sin fecha; si
         tampoco así, queda N/A: no se inventa el día.
         """
-        if not self._manuscrito or self._relector_de_pago is None:
+        if self._relector_de_pago is None:
             return
         # Las del libro colectivo no: empiezan a mitad de hoja, y los renglones
         # de arriba son la cola de la anterior; se pagaría para leer su fecha.
@@ -3678,15 +3679,34 @@ class InventariarActa:
             and lectura.del_libro is None
         ]
         for lectura in sin_fecha:
+            # El formulario impreso llenado a mano también (2026-12-10): el día y
+            # el año se leyeron y el mes no -- «a los 23 días del mes de 16 de
+            # 1958», UPD3859688 hoja 27 --, y el libro no es de los manuscritos.
+            medias = next(
+                (m for texto, _peso in lectura.textos if texto and (m := fecha_a_medias(texto)) is not None), None
+            )
+            if not self._manuscrito and medias is None:
+                continue
             self._control.check()
             fecha = self._fecha_ampliada(source, lectura)
-            if fecha is not None:
-                lectura.acta = replace(lectura.acta, fecha=fecha)
-                lectura.fecha_de_la_relectura = True
+            if fecha is None:
+                continue
+            if medias is not None and (fecha.day, fecha.year) != (medias.dia, medias.anio):
+                # Dos fuentes: lo que ya se leyó en la hoja y la relectura ampliada.
                 lectura.razonado.append(
-                    "la fecha se leyó en los renglones ampliados del acta (a página entera no se entendía): "
-                    "revísela en el papel"
+                    f"la fecha: la relectura ampliada de sus renglones lee {fecha:%d-%m-%Y}, que no casa con el día "
+                    f"{medias.dia} y el año {medias.anio} que leyó la hoja entera: revísela en el papel"
                 )
+                continue
+            lectura.acta = replace(lectura.acta, fecha=fecha)
+            lectura.fecha_de_la_relectura = True
+            lectura.razonado.append(
+                f"la fecha {fecha:%d-%m-%Y}: el mes se leyó en los renglones ampliados del acta (a página entera "
+                f"se leía «{medias.mes_leido}»), y el día y el año los dicen también las lecturas de la hoja entera"
+                if medias is not None
+                else "la fecha se leyó en los renglones ampliados del acta (a página entera no se entendía): "
+                "revísela en el papel"
+            )
 
     def _fecha_ampliada(self, source: PageSource, lectura: _Lectura) -> date | None:
         """La fecha del acta manuscrita leída en sus renglones ampliados; ``None`` si tampoco así se lee.

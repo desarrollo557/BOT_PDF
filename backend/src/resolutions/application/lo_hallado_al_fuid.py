@@ -39,6 +39,7 @@ from typing import Any
 from ..domain.acta_grado import (
     TITULOS_QUE_NO_SON_DE_GRADO,
     dia_y_mes_sin_anio,
+    fecha_a_medias,
     fecha_de_grado_y_como,
     jurado_o_posesion,
 )
@@ -387,6 +388,11 @@ def _lo_que_dice_cada_lectura(texto: str, de_posesion: bool) -> dict[str, str]:
     return dice
 
 
+def _la_fecha_a_medias(textos: Sequence[str]):
+    """La fecha con el día y el año y sin el mes en alguna lectura de la hoja; ``None`` si ninguna."""
+    return next((medias for texto in textos if (medias := fecha_a_medias(texto)) is not None), None)
+
+
 def que_no_falte_nada(lecturas: Sequence[Any], resultado: LoHallado | None = None) -> LoHallado:
     """Ningún dato vacío sin buscarlo antes en toda la hoja, en cada una de sus lecturas (el operador, 2026-12-10).
 
@@ -419,6 +425,17 @@ def que_no_falte_nada(lecturas: Sequence[Any], resultado: LoHallado | None = Non
         dichos = [_lo_que_dice_cada_lectura(texto, de_posesion) for texto in textos]
         for campo in campos:
             valores = [dicho[campo] for dicho in dichos if campo in dicho]
+            if campo == "fecha" and not valores and (medias := _la_fecha_a_medias(textos)) is not None:
+                # Está en el papel, menos el mes: no es «no está» (UPD3859688
+                # hoja 27, 2026-12-10: «a los 23 días del mes de 16 de 1958»).
+                resultado.en_duda.append(
+                    Llevado(sesion, campo, f"{medias.dia}-?-{medias.anio}", lectura.tramo.desde, "la hoja entera")
+                )
+                lectura.razonado.append(
+                    f"{_COMO_SE_DICE[campo]}: en el papel se lee el día {medias.dia} y el año {medias.anio}, "
+                    f"pero no el mes (se leyó «{medias.mes_leido}»): revíselo en el papel"
+                )
+                continue
             if not valores and len(textos) < LECTURAS_QUE_CONFIRMAN:
                 # Una sola lectura no basta para decir que el papel no lo trae.
                 resultado.en_duda.append(Llevado(sesion, campo, "", lectura.tramo.desde, "la hoja entera"))

@@ -77,7 +77,10 @@ _FECHA = re.compile(
     r"(?<![/\d])\(?\s*(?P<dia>\d{1,2})\s*\(?\s*\)?\s*D\S{0,2}AS?\s+DEL?\s+MES\s+DE\s+(?P<mes>[A-Z]{4,11})\W+"
     # El punto de los miles, también como lo deja la capa sucia: «1*967»
     # (UPD3859700 hoja 92, 2026-12-04).
-    r"(?:DEL?\s+)?(?:A\S?O\s+)?(?:[A-Z ]{0,70}?)\(?\s*(?P<anio>(?:19|20)\d\d|[12]\s*[.,*']\s*\d\s*\d\s*\d)\b"
+    # El siglo impreso y las dos cifras a mano: «de 19 60» (UPD3859688 pág. 182,
+    # JOSE FLOREZ, 2026-12-11: salía sin fecha y la IA, que leía 23-12-1960,
+    # se descartaba porque el texto no la confirmaba).
+    r"(?:DEL?\s+)?(?:A\S?O\s+)?(?:[A-Z ]{0,70}?)\(?\s*(?P<anio>(?:19|20)\s?\d\d|[12]\s*[.,*']\s*\d\s*\d\s*\d)\b"
 )
 #: La diligencia y el acta escritas a mano sin «días»: «a los 28 del mes de
 #: junio de 1951», «a los 22 de junio de 1951» (UPD3859678 hojas 87, 116 y
@@ -385,6 +388,47 @@ def dia_en_letras_delante(plano: str, inicio: int) -> int | None:
     if ultima in _UNIDADES and len(palabras) == 3 and palabras[1] == "Y" and palabras[0] in _DECENAS_DEL_DIA:
         valor += _DECENAS_DEL_DIA[palabras[0]]
     return valor if 1 <= valor <= 31 else None
+
+
+#: La frase de la fecha con el día y el año, sea cual sea lo que se leyó en el
+#: lugar del mes: «a los veintitrés (23) días del mes de 16 de 1958».
+_FECHA_CON_CUALQUIER_MES = re.compile(
+    r"(?<![/\d])\(?\s*(?P<dia>\d{1,2})\s*\)?\s*D\S{0,2}AS?\s+DEL?\s+MES\s+DE\s+(?P<mes>\S{1,12})\s+"
+    r"DEL?\s+(?:A\S?O\s+)?\(?\s*(?P<anio>(?:19|20)\d\d|1\s*[.,]\s*9\s*\d\s*\d)\b"
+)
+#: Lo que copia la IA del acta: «FECHA: 23-16-1958».
+_FECHA_COPIADA = re.compile(r"\bFECHA\s*:\s*(?P<dia>\d{1,2})\s*[-/]\s*(?P<mes>\d{1,2})\s*[-/]\s*(?P<anio>(?:19|20)\d\d)\b")
+
+
+@dataclass(frozen=True, slots=True)
+class FechaAMedias:
+    """La fecha del papel con el día y el año leídos y el mes no: «a los 23 días del mes de 16 de 1958»."""
+
+    dia: int
+    anio: int
+    #: Lo que se leyó en el lugar del mes, tal cual: «16».
+    mes_leido: str
+
+
+def fecha_a_medias(texto: str) -> FechaAMedias | None:
+    """El día y el año de la frase de la fecha cuando su mes no se deja leer; ``None`` si se lee entera o no está.
+
+    El examen final de grado de 1958 (UPD3859688 hoja 27, 2026-12-10): el OCR
+    de pago leyó «a los veintitrés (23) días del mes de 16 de 1958» -- «Abril»
+    a mano -- y la IA copió «FECHA: 23-16-1958». La fecha no se podía armar, y
+    el agente de los datos vacíos escribió «no está en el papel»: estaba, menos
+    el mes. Con esto se relee su renglón y, si no, se dice qué se leyó.
+    """
+    if fecha_de_grado(texto) is not None:
+        return None
+    plano = _plano(texto)
+    for match in (*_FECHA_CON_CUALQUIER_MES.finditer(plano), *_FECHA_COPIADA.finditer(plano)):
+        dia, anio = int(match.group("dia")), int(re.sub(r"\D", "", match.group("anio")))
+        mes = match.group("mes")
+        legible = (1 <= int(mes) <= 12) if mes.isdigit() else _mes(mes) is not None
+        if 1 <= dia <= 31 and not legible:
+            return FechaAMedias(dia, anio, mes)
+    return None
 
 
 def fecha_de_grado(texto: str) -> date | None:
@@ -5592,7 +5636,7 @@ def _la_hoja_dice_la_fecha(fecha: date, texto: str) -> bool:
         return de_la_regla == fecha
     plano = _plano(texto)
     mes = MESES_EN_LETRAS[fecha.month]
-    cifras = re.sub(r"(?<=\d)[.,](?=\d{3})", "", plano)
+    cifras = re.sub(r"\b(19|20) (\d\d)\b", r"\1\2", re.sub(r"(?<=\d)[.,](?=\d{3})", "", plano))
     return mes in plano and str(fecha.year) in cifras
 
 
