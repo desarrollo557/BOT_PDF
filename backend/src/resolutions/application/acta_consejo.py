@@ -188,6 +188,7 @@ from ..domain.diligencia_en_el_papel import (
     Comprobacion,
     DatosDeLaDiligencia,
     LoVistoEnElPapel,
+    cedulas_por_la_misma_persona,
     cedulas_que_no_casan,
     comprobar_la_diligencia,
     es_diligencia,
@@ -203,6 +204,7 @@ from ..domain.etiquetas_del_formato import CARGO as ETIQUETA_CARGO
 from ..domain.etiquetas_del_formato import CEDULA as ETIQUETA_CEDULA
 from ..domain.etiquetas_del_formato import (
     ETIQUETAS,
+    banda_del_dato,
     cedula_del_renglon,
     franja_de_la_etiqueta,
     trae_la_etiqueta,
@@ -401,6 +403,8 @@ DPI_DEL_CUERPO_DEL_PAPEL = 300
 #: escrito (desde este ancho hasta el borde), más ampliada, y algo más suelto
 #: en las miradas siguientes a la primera (2026-12-11).
 DPI_DEL_JUEZ_DE_LA_CIFRA = 400
+#: El recorte exacto de la cifra es pequeño: más ampliado.
+DPI_DEL_DATO_EXACTO = 500
 PARTE_DEL_NUMERO_EN_EL_RENGLON = 0.3
 TEMPERATURA_DEL_JUEZ = 0.5
 #: La tercera mirada: sólo el renglón del cargo -- con el del nombre encima y el
@@ -1732,6 +1736,9 @@ class _Lectura:
     #: Las cifras que cada lector dijo del número de la diligencia: con ellas
     #: la serie del libro decide el que ningún segundo lector confirmó (2026-12-11).
     numeros_leidos: tuple[str, ...] = ()
+    #: Si la cédula se leyó con esfuerzo, sin dos lectores que la confirmen
+    #: (``_a_la_fuerza``): el libro la puede reparar con la de la misma persona.
+    cedula_forzada: bool = False
     #: Si alguna palabra del nombre no la confirma nada: se dice en observaciones.
     nombre_dudoso: bool = False
     #: El nombre como se leyó antes de votar.
@@ -2983,6 +2990,10 @@ class InventariarActa:
             por_etiqueta.get(indice),
             ocr_por_etiqueta.get(indice),
             del_juez,
+            # El último escalón: la cédula que tiene lecturas no queda vacía
+            # (el operador, 2026-12-11: «obligado a procesar una cédula por
+            # más difícil que sea»).
+            forzar=True,
         ))
         confirmados = corregidos = en_duda = sin_mirar = 0
         for indice, (lectura, visto) in enumerate(zip(por_mirar, vistos, strict=True)):
@@ -3007,6 +3018,7 @@ class InventariarActa:
                 dudas=(*acta.dudas, *(d for d in hecho.dudas if d not in acta.dudas)),
             )
             lectura.numeros_leidos = hecho.numeros_leidos
+            lectura.cedula_forzada = bool(nuevo.cedula) and "la cédula" not in hecho.confirmados
             if "el nombre" not in hecho.confirmados and visto.nombre:
                 lectura.nombre_confirmado = False
             lectura.razonado.extend(nota for nota in (*hecho.notas, *hecho.dudas) if nota not in lectura.razonado)
@@ -3041,10 +3053,15 @@ class InventariarActa:
         miradas coinciden. Lo que decide ``decidir_la_cifra`` (``_por_el_juez``).
         """
         del_juez: dict[int, dict[str, list[str]]] = {}
+        # Toda cédula que siga vacía con lecturas se recomprueba al final, con
+        # lo que haya dicho el juez o sin él: ahí se fuerza (``_a_la_fuerza``).
+        por_forzar = [
+            indice
+            for indice, hecho in hechos.items()
+            if "en_blanco" not in hecho.confirmados and not hecho.datos.cedula and hecho.cedulas_leidas
+        ]
         preguntar = getattr(self._lector_del_papel, "preguntar", None)
-        if preguntar is None:
-            return
-        por_juzgar = [
+        por_juzgar = [] if preguntar is None else [
             (indice, campo, franja, leidas)
             for indice, hecho in hechos.items()
             if "en_blanco" not in hecho.confirmados
@@ -3054,20 +3071,21 @@ class InventariarActa:
             )
             if falta and leidas and (franja := self._franja_de_la_etiqueta(source, por_mirar[indice], campo)) is not None
         ]
-        if not por_juzgar:
-            return
 
         def juzgar(tarea: tuple[int, str, Band, tuple[str, ...]]) -> list[str]:
             indice, campo, franja, leidas = tarea
             pagina = por_mirar[indice].tramo.desde + (por_mirar[indice].acta.pagina or 1) - 1
-            # Sólo la parte del renglón donde va el número escrito: ampliada,
-            # sin el año ni la resolución del margen izquierdo.
-            banda = Band(PARTE_DEL_NUMERO_EN_EL_RENGLON, franja.y0, 0.98, franja.y1)
+            # Justo donde va escrita la cifra, tras el «No.» de su etiqueta y
+            # con la que monta sobre la raya (``banda_del_dato``); sin capa que
+            # lo diga, la parte del renglón donde va el número.
+            exacta = self._banda_del_dato(source, pagina, campo)
+            banda = exacta or Band(PARTE_DEL_NUMERO_EN_EL_RENGLON, franja.y0, 0.98, franja.y1)
+            dpi = DPI_DEL_DATO_EXACTO if exacta is not None else DPI_DEL_JUEZ_DE_LA_CIFRA
             try:
                 try:
-                    imagen = source.render(pagina, banda, DPI_DEL_JUEZ_DE_LA_CIFRA, formato="jpeg")
+                    imagen = source.render(pagina, banda, dpi, formato="jpeg")
                 except TypeError:
-                    imagen = source.render(pagina, banda, DPI_DEL_JUEZ_DE_LA_CIFRA)
+                    imagen = source.render(pagina, banda, dpi)
             except Cancelled:
                 raise
             except Exception:  # noqa: BLE001 - sin imagen, sin juez
@@ -3097,14 +3115,29 @@ class InventariarActa:
                     break
             return elegidas
 
-        with hilos(hilos_que_esperan_turno(self._workers)) as pool:
-            for (indice, campo, _franja, _leidas), elegidas in zip(
-                por_juzgar, mapear(pool, juzgar, por_juzgar, self._control), strict=True
-            ):
-                if elegidas:
-                    del_juez.setdefault(indice, {})[campo] = elegidas
-        for indice, suyo in del_juez.items():
-            hechos[indice] = recomprobar(indice, suyo)
+        if por_juzgar:
+            with hilos(hilos_que_esperan_turno(self._workers)) as pool:
+                for (indice, campo, _franja, _leidas), elegidas in zip(
+                    por_juzgar, mapear(pool, juzgar, por_juzgar, self._control), strict=True
+                ):
+                    if elegidas:
+                        del_juez.setdefault(indice, {})[campo] = elegidas
+        for indice in {*del_juez, *por_forzar}:
+            hechos[indice] = recomprobar(indice, del_juez.get(indice, {}))
+
+    @staticmethod
+    def _banda_del_dato(source: PageSource, pagina: int, campo: str) -> Band | None:
+        """Dónde está escrita la cifra del ``campo`` en la hoja (``banda_del_dato``); ``None`` sin capa que lo diga."""
+        trozos_de = getattr(source, "trozos_of", None)
+        medida_de = getattr(source, "size_of", None)
+        if trozos_de is None or medida_de is None:
+            return None
+        try:
+            trozos = [(t.texto, t.x0, t.y0, t.x1, t.y1) for t in trozos_de(pagina)]
+            hallada = banda_del_dato(trozos, *medida_de(pagina), campo)
+        except Exception:  # noqa: BLE001 - sin capa, la franja del renglón
+            return None
+        return Band(*hallada) if hallada is not None else None
 
     @staticmethod
     def _franja_de_la_etiqueta(source: PageSource, lectura: _Lectura, campo: str) -> Band | None:
@@ -3183,8 +3216,21 @@ class InventariarActa:
     def _cedulas_del_libro(lecturas: list[_Lectura]) -> None:
         """Las cédulas de las diligencias del libro que otra contradice: «N/A» y la razón (``cedulas_que_no_casan``)."""
         diligencias = [lectura for lectura in lecturas if es_diligencia(lectura.acta.titulo)]
+
+        def pagina_de(lectura: _Lectura) -> int:
+            return lectura.tramo.desde + (lectura.acta.pagina or 1) - 1
+
+        # Antes, la leída con esfuerzo que la misma persona tiene confirmada en
+        # otra hoja salvo en una cifra (``cedulas_por_la_misma_persona``).
+        for indice, cedula, nota in cedulas_por_la_misma_persona(
+            [(lectura.acta.nombre, lectura.acta.cedula, pagina_de(lectura), lectura.cedula_forzada) for lectura in diligencias]
+        ):
+            lectura = diligencias[indice]
+            lectura.acta = replace(lectura.acta, cedula=cedula)
+            lectura.cedula_forzada = False  # la respalda la confirmada de la misma persona
+            lectura.razonado.append(nota)
         registros = [
-            (lectura.acta.nombre, lectura.acta.cedula, lectura.tramo.desde + (lectura.acta.pagina or 1) - 1)
+            (lectura.acta.nombre, lectura.acta.cedula, pagina_de(lectura), lectura.cedula_forzada)
             for lectura in diligencias
         ]
         for retirada in cedulas_que_no_casan(registros):

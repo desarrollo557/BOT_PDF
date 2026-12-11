@@ -203,3 +203,50 @@ def test_la_misma_persona_con_el_apellido_mal_leido_conserva_su_cedula():
     assert cedulas_que_no_casan([("PEDRO LARA MENA", "98765", 9), ("PEDRO LTBRA MUNIZ", "98765", 265)]) == []
     # Dos personas distintas con la misma cédula: no puede ser de las dos.
     assert len(cedulas_que_no_casan([("PEDRO LARA MENA", "98765", 9), ("JUAN TORO RUIZ", "98765", 20)])) == 2
+
+
+def test_la_cedula_con_lecturas_nunca_queda_vacia():
+    from resolutions.domain.diligencia_en_el_papel import LARGO_DE_LA_CEDULA
+
+    # Tres lecturas que no se confirman: cifra por cifra queda la de más votos, a Revisión.
+    lecturas = dict(extraido=None, visto="1234561", de_los_textos=["1234565"], otra="123456", en_su_renglon="123456")
+    assert decidir_la_cifra("la cédula", **lecturas).valor is None
+    forzada = decidir_la_cifra("la cédula", **lecturas, forzar=LARGO_DE_LA_CEDULA)
+    assert forzada.valor in {"1234561", "1234565"} and not forzada.confirmado and forzada.en_duda
+    assert "con esfuerzo" in forzada.nota
+    # El juez que lee otra cosa dos veces le gana a un solo lector.
+    sola = decidir_la_cifra("la cédula", None, "7654321", del_juez=["7654329", "7654329"], forzar=LARGO_DE_LA_CEDULA)
+    assert sola.valor == "7654329"
+    # Sin lecturas del largo de una cédula, nada que forzar.
+    assert decidir_la_cifra("la cédula", None, "1947", forzar=LARGO_DE_LA_CEDULA).valor is None
+
+
+def test_el_recorte_exacto_de_la_cifra_tras_su_no():
+    from resolutions.domain.etiquetas_del_formato import banda_del_dato
+
+    trozos = [
+        ("Cédula", 244.0, 485.0, 279.0, 497.0),
+        ("de", 284.0, 485.0, 295.0, 497.0),
+        ("Ciudadanía", 300.0, 485.0, 357.0, 497.0),
+        ("No.", 363.0, 485.0, 378.0, 497.0),
+        ("Expedida", 420.0, 485.0, 470.0, 497.0),
+    ]
+    x0, y0, x1, y1 = banda_del_dato(trozos, 700.0, 1100.0, CEDULA)
+    assert 0.5 < x0 < 363 / 700 and x1 > 470 / 700
+    # Por encima del renglón: la cifra que monta sobre la raya.
+    assert y0 < (485 - 2 * 12) / 1100 and y1 > 497 / 1100
+    assert banda_del_dato([("nada", 1.0, 1.0, 2.0, 2.0)], 700.0, 1100.0, CEDULA) is None
+
+
+def test_el_libro_repara_la_cedula_forzada_con_la_de_la_misma_persona():
+    from resolutions.domain.diligencia_en_el_papel import cedulas_por_la_misma_persona, cedulas_que_no_casan
+
+    registros = [
+        ("PEDRO LARA MENA", "1234567", 9, False),
+        ("PEDRO LARA MENA", "1234561", 60, True),
+        ("JUAN TORO RUIZ", "7654328", 80, True),
+    ]
+    assert [(i, c) for i, c, _ in cedulas_por_la_misma_persona(registros)] == [(1, "1234567")]
+    # La forzada que choca con la confirmada de la misma persona: se retira sólo ella.
+    chocan = [("PEDRO LARA MENA", "1234567", 9, False), ("PEDRO LARA MENA", "1234588", 60, True)]
+    assert [r.indice for r in cedulas_que_no_casan(chocan)] == [1]
