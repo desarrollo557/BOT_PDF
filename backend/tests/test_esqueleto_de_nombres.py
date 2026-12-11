@@ -52,34 +52,36 @@ class TestElCargoCorto:
 
 
 class TestElNombreDeLaPosesion:
-    def test_la_persona_el_cargo_y_la_fecha_siempre(self) -> None:
-        nombre = nombre_de_la_posesion("HUGO PARDO RUIZ", "POSESION DEL CARGO DE PROFESOR DEL CURSO DE FISIOLOGIA", "04-08-1921")
-        assert nombre == "HUGO PARDO RUIZ - POSESION - PROFESOR DE FISIOLOGIA - 04-08-1921"
+    def test_la_persona_el_numero_y_el_cargo_sin_la_fecha(self) -> None:
+        # «quita la fecha de la cadena de parámetros» (el operador, 2026-12-11).
+        nombre = nombre_de_la_posesion("HUGO PARDO RUIZ", "POSESION DEL CARGO DE PROFESOR DEL CURSO DE FISIOLOGIA")
+        assert nombre == "HUGO PARDO RUIZ - POSESION - PROFESOR DE FISIOLOGIA"
+        con_numero = nombre_de_la_posesion("HUGO PARDO RUIZ", "POSESION DEL CARGO DE PRACTICANTE EXTERNO", numero="168")
+        assert con_numero == "HUGO PARDO RUIZ - POSESION No. 168 - PRACTICANTE EXTERNO"
 
     def test_cada_bloque_vacio_lo_dice(self) -> None:
-        assert nombre_de_la_posesion(None, "DILIGENCIA DE POSESION", None) == (
-            f"{NOMBRE_ILEGIBLE} - POSESION - {CARGO_ILEGIBLE} - {SIN_FECHA}"
-        )
+        assert nombre_de_la_posesion(None, "DILIGENCIA DE POSESION") == f"{NOMBRE_ILEGIBLE} - POSESION - {CARGO_ILEGIBLE}"
 
     def test_la_diligencia_en_blanco_no_es_de_nadie(self) -> None:
-        nombre = nombre_de_la_posesion(None, "POSESION DEL CARGO DE MIEMBRO DEL JURADO SIN DILIGENCIAR", None, numero="5", en_blanco=True)
-        assert nombre == "SIN DILIGENCIAR - POSESION No. 5 - MIEMBRO DEL JURADO - SIN FECHA"
+        nombre = nombre_de_la_posesion(None, "POSESION DEL CARGO DE MIEMBRO DEL JURADO SIN DILIGENCIAR", numero="5", en_blanco=True)
+        assert nombre == "SIN DILIGENCIAR - POSESION No. 5 - MIEMBRO DEL JURADO"
 
     def test_la_fila_del_fuid_y_el_pdf_salen_con_el_esqueleto(self) -> None:
         fila = _fila(nombre="HUGO PARDO RUIZ", titulo="POSESION DEL CARGO DE PORTERO DE LA FACULTAD", fecha="30-06-1928")
-        assert asunto_del_acta_de_grado(fila) == "HUGO PARDO RUIZ - POSESION - PORTERO - 30-06-1928"
+        assert asunto_del_acta_de_grado(fila) == "HUGO PARDO RUIZ - POSESION - PORTERO"
 
     def test_sin_persona_la_estructura_no_se_corre(self) -> None:
         fila = _fila(nombre=None, titulo="POSESION DEL CARGO DE PROFESOR", fecha="21-09-1925")
-        assert asunto_del_acta_de_grado(fila) == f"{NOMBRE_ILEGIBLE} - POSESION - PROFESOR - 21-09-1925"
+        assert asunto_del_acta_de_grado(fila) == f"{NOMBRE_ILEGIBLE} - POSESION - PROFESOR"
 
     def test_sin_titulo_en_un_libro_de_posesiones(self) -> None:
         fila = _fila(nombre="HUGO PARDO RUIZ", titulo=None, fecha="02-01-1929")
-        assert asunto_del_acta_de_grado(fila) == f"HUGO PARDO RUIZ - POSESION - {CARGO_ILEGIBLE} - 02-01-1929"
+        assert asunto_del_acta_de_grado(fila) == f"HUGO PARDO RUIZ - POSESION - {CARGO_ILEGIBLE}"
 
     def test_se_reconoce_el_esqueleto(self) -> None:
         assert es_nombre_de_posesion("HUGO PARDO - POSESION - PROFESOR - 04-08-1921")
         assert es_nombre_de_posesion("SIN DILIGENCIAR - POSESION No. 5 - MIEMBRO DEL JURADO - SIN FECHA")
+        assert es_nombre_de_posesion("HUGO PARDO - POSESION No. 168 - PRACTICANTE EXTERNO")
         assert not es_nombre_de_posesion("HUGO PARDO - POSESION DEL CARGO DE PROFESOR")
 
 
@@ -99,6 +101,11 @@ class TestElEstandarMideElEsqueleto:
     def test_sin_persona_ni_dia_nada_lo_distingue(self) -> None:
         nombre = f"{NOMBRE_ILEGIBLE} - POSESION - {CARGO_ILEGIBLE} - {SIN_FECHA}"
         assert GENERICO in {f.regla for f in faltas_del_nombre(nombre, de_grado=True)}
+
+    def test_sin_fecha_la_distinguen_la_persona_o_el_numero(self) -> None:
+        assert GENERICO in {f.regla for f in faltas_del_nombre(f"{NOMBRE_ILEGIBLE} - POSESION - PROFESOR", de_grado=True)}
+        assert GENERICO not in {f.regla for f in faltas_del_nombre(f"{NOMBRE_ILEGIBLE} - POSESION No. 7 - PROFESOR", de_grado=True)}
+        assert faltas_del_nombre("HUGO PARDO RUIZ - POSESION No. 7 - PROFESOR", de_grado=True) == []
 
     def test_la_fecha_fuera_de_los_anios_del_libro(self) -> None:
         reglas = {f.regla for f in faltas_del_nombre("HUGO PARDO - POSESION - PROFESOR - 21-05-1962", de_grado=True, anios=(1921, 1936))}

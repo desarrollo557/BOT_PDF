@@ -41,6 +41,7 @@ from .acta_grado import (
     _plano,
     es_nombre_de_persona,
     fecha_en_toda_la_hoja,
+    jurado_o_posesion,
 )
 from .esqueleto_de_nombres import es_cargo_con_sentido, quitar_como_fue_nombrado
 
@@ -285,6 +286,93 @@ def decidir(
     )
 
 
+#: Cuántas cifras distintas tiene, a lo sumo, otra lectura del mismo número:
+#: más, es otra cosa leída (basura del OCR), no una cifra en disputa.
+CIFRAS_EN_DISPUTA = 2
+
+
+def _en_disputa(uno: str, otro: str) -> bool:
+    """Si ``otro`` es otra lectura del mismo número que dice alguna cifra distinta: mismo largo, pocas cifras distintas."""
+    if uno == otro or len(uno) != len(otro):
+        return False
+    return sum(a != b for a, b in zip(uno, otro, strict=True)) <= CIFRAS_EN_DISPUTA
+
+
+def decidir_la_cifra(
+    campo: str,
+    extraido: str | None,
+    visto: str | None,
+    de_los_textos: Sequence[str | None] = (),
+    *,
+    otra: str | None = None,
+    sin_ceros: bool = False,
+) -> Decision:
+    """Un número -- el de la diligencia, la cédula -- sólo con evidencia que sea verdad (el operador, 2026-12-11).
+
+    «No quiero números equivocados: busca una evidencia antes de tomar una
+    decisión, y asegúrate de que la evidencia sea verdad.» Hay tres clases de
+    lector: el OCR (``extraido`` y lo que cada lectura de la hoja dice tras
+    «Posesión No.» o «Cédula … No.», ``de_los_textos``), la IA mirando la hoja
+    entera (``visto``) y la IA mirándola de cerca (``otra``). Un número queda
+    sólo si:
+
+    * lo dicen, cifra por cifra, **dos clases** de lector -- dos lecturas del
+      OCR son la misma clase: comparten los mismos errores --; y
+    * **ninguna** otra lectura dice un número del mismo largo con una o dos
+      cifras distintas -- esa cifra está en disputa en el papel --, salvo que
+      lo digan **las tres** clases: «121» del OCR, de la IA y de la IA de cerca
+      vale aunque otra lectura del OCR diga «151».
+
+    Si no, el campo queda **vacío** y la nota dice todo lo que se leyó, para
+    mirarlo en el papel. Nada de parecidos: una cédula no respalda a otra que
+    difiere en una cifra (UPD3859677 pág. 174: el OCR, la IA y otra lectura
+    dieron tres números distintos, y ninguno era el del papel).
+    """
+
+    def cifras(valor: str | None) -> str:
+        if valor is None or ILEGIBLE in valor:
+            return ""
+        limpio = _cifras(valor)
+        return limpio.lstrip("0") if sin_ceros else limpio
+
+    del_ocr = {c for c in (cifras(extraido), *(cifras(t) for t in de_los_textos)) if c}
+    clases: dict[str, set[str]] = {}
+    for valor in del_ocr:
+        clases.setdefault(valor, set()).add("el OCR")
+    for clase, valor in (("la IA", cifras(visto)), ("la IA de cerca", cifras(otra))):
+        if valor:
+            clases.setdefault(valor, set()).add(clase)
+    leido = cifras(extraido)
+    if not clases:
+        if visto is not None and visto.strip() == "" and not extraido:
+            return Decision(None, True)
+        return Decision(None, False, f"{campo}: no se leyó en el papel: queda vacío, revíselo en el papel", True)
+    con_evidencia = [valor for valor, quienes in clases.items() if len(quienes) >= 2]
+    dicho = "; ".join(f"{' y '.join(sorted(quienes))} «{valor}»" for valor, quienes in sorted(clases.items()))
+    if len(con_evidencia) == 1:
+        valor = con_evidencia[0]
+        disputa = [otro for otro in clases if _en_disputa(valor, otro)]
+        if not disputa or len(clases[valor]) == 3:
+            original = next(
+                (v for v in (extraido, visto, otra) if v and cifras(v) == valor), valor
+            )
+            quienes = " y ".join(sorted(clases[valor]))
+            nota = None if leido == valor else f"{campo}: se leyó «{extraido or 'nada'}» y el papel dice «{valor}» ({quienes})"
+            return Decision(_cifras(original), True, nota)
+        return Decision(
+            None,
+            False,
+            f"{campo}: {dicho}: hay cifras en disputa y ninguna evidencia es segura: queda vacío, revíselo en el papel",
+            True,
+        )
+    return Decision(
+        None,
+        False,
+        f"{campo}: {dicho}: ninguna lectura la confirma otra: queda vacío, revíselo en el papel",
+        True,
+    )
+
+
 def _nombre_del_papel(nombre: str | None) -> str | None:
     """El nombre como lo lleva el acta: sin las iniciales sueltas si quedan dos palabras."""
     if nombre is None:
@@ -400,20 +488,24 @@ def comprobar_la_diligencia(
             con_sentido=es_cargo_con_sentido,
         ),
     )
+    # Los números, sólo con evidencia que sea verdad (2026-12-11): ver ``decidir_la_cifra``.
+    anclados = [jurado_o_posesion(texto) for texto in textos]
     numero = anotar(
         "el número",
-        decidir(
+        decidir_la_cifra(
             "el número",
             leido.numero,
             visto.numero,
-            textos,
+            [a.numero for a in anclados if a is not None],
             otra=otra.numero,
-            mismo=lambda a, b: _cifras(a).lstrip("0") == _cifras(b).lstrip("0"),
+            sin_ceros=True,
         ),
     )
     cedula = anotar(
         "la cédula",
-        decidir("la cédula", leido.cedula, visto.cedula, textos, otra=otra.cedula, mismo=lambda a, b: _cifras(a) == _cifras(b)),
+        decidir_la_cifra(
+            "la cédula", leido.cedula, visto.cedula, [a.cedula for a in anclados if a is not None], otra=otra.cedula
+        ),
     )
     fecha = leido.fecha
     if visto.fecha is not None:

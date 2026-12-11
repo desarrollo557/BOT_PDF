@@ -2739,6 +2739,9 @@ class InventariarActa:
             if visto is None:
                 sin_mirar += 1
                 lectura.razonado.append("no se pudo comprobar con el papel: revíselo en el papel")
+                # Sin la IA mirando la hoja, el número y la cédula no tienen una
+                # segunda clase de lector que los confirme: vacíos (2026-12-11).
+                self._numeros_sin_evidencia(lectura)
                 continue
             acta = lectura.acta
             leido = leido_de(lectura)
@@ -2768,6 +2771,20 @@ class InventariarActa:
                 ),
             )
         )
+
+    @staticmethod
+    def _numeros_sin_evidencia(lectura: _Lectura) -> None:
+        """El número y la cédula que sólo dijo el OCR: sin evidencia de otra clase de lector, quedan vacíos."""
+        acta = lectura.acta
+        cambios: dict[str, None] = {}
+        for campo, como in (("numero", "el número"), ("cedula", "la cédula")):
+            if valor := getattr(acta, campo, None):
+                cambios[campo] = None
+                lectura.razonado.append(
+                    f"{como}: sólo el OCR leyó «{valor}» y nadie más lo confirma: queda vacío, revíselo en el papel"
+                )
+        if cambios:
+            lectura.acta = replace(acta, **cambios)
 
     def _releer_con_tinta_clara(self, source: PageSource, lecturas: list[_Lectura]) -> None:
         """La hoja de cada acta a la que le falta algo, leída otra vez con la tinta oscurecida.
@@ -6932,7 +6949,9 @@ def _fila_de_grado(
         elif acta.fecha is None:
             avisos.append(f"no se pudo leer la fecha del {'examen' if acta.examen else 'grado'}")
         avisos.extend(acta.dudas)
-        avisos.extend(lectura.razonado)
+        # Lo que el verificador del papel dejó en duda está en las dos: una vez
+        # basta (106 de 431 filas de UPD3859677 lo decían dos veces, 2026-12-11).
+        avisos.extend(nota for nota in lectura.razonado if nota not in avisos)
         if lectura.deducido:
             avisos.append(lectura.deducido)
     if ilegibles:

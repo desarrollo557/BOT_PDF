@@ -19,6 +19,7 @@ from resolutions.domain.diligencia_en_el_papel import (
     cargo_del_papel,
     comprobar_la_diligencia,
     decidir,
+    decidir_la_cifra,
     leer_lo_visto,
 )
 from resolutions.domain.esqueleto_de_nombres import (
@@ -119,12 +120,8 @@ class TestElCargoRealEnElNombre:
 
     def test_sin_oficio_es_cargo_ilegible(self):
         assert cargo_con_sentido("LECCIONES Y PRINCIPIOS") is None
-        assert nombre_de_la_posesion("HUGO PARDO", "LECCIONES Y PRINCIPIOS", "02-12-1947") == (
-            "HUGO PARDO - POSESION - CARGO ILEGIBLE - 02-12-1947"
-        )
-        assert nombre_de_la_posesion("HUGO PARDO", "PREPARADOR POR CANCUSO", "19-05-1948") == (
-            "HUGO PARDO - POSESION - PREPARADOR - 19-05-1948"
-        )
+        assert nombre_de_la_posesion("HUGO PARDO", "LECCIONES Y PRINCIPIOS") == "HUGO PARDO - POSESION - CARGO ILEGIBLE"
+        assert nombre_de_la_posesion("HUGO PARDO", "PREPARADOR POR CANCUSO") == "HUGO PARDO - POSESION - PREPARADOR"
 
 
 class TestCadaCampoContraElPapel:
@@ -214,10 +211,19 @@ class TestCadaCampoContraElPapel:
         assert dispares.datos.nombre == "HUGO PAEDO RUIZ"
 
     def test_la_fecha_y_la_cedula_del_papel(self):
-        hecho = comprobar_la_diligencia(_leido(fecha=date(1947, 12, 2), cedula="1234561"), _lleno(), segunda=_lleno())
+        # El OCR leyó basura, no otra lectura del mismo número: valen las dos miradas de la IA.
+        hecho = comprobar_la_diligencia(_leido(fecha=date(1947, 12, 2), cedula="22222"), _lleno(), segunda=_lleno())
         assert hecho.datos.fecha == date(1947, 12, 26)
         assert hecho.datos.cedula == "1234567"
         assert {"la fecha", "la cédula"} <= hecho.confirmados
+
+    def test_una_cifra_en_disputa_deja_la_cedula_vacia(self):
+        # «No quiero números equivocados» (el operador, 2026-12-11): una cifra
+        # que el OCR lee de otra manera está en disputa; sin las tres clases, vacía.
+        hecho = comprobar_la_diligencia(_leido(cedula="1234561"), _lleno(), segunda=_lleno())
+        assert hecho.datos.cedula is None
+        assert "la cédula" not in hecho.confirmados
+        assert any("cifras en disputa" in duda and "«1234561»" in duda for duda in hecho.dudas)
 
 
 class TestDecidir:
@@ -279,3 +285,36 @@ class TestElPasoDelInventario:
         )
         InventariarActa(lector_del_papel=ia)._comprobar_con_el_papel(_HojaFalsa(), [lectura])
         assert not ia.pedidos
+
+
+class TestLaCifraConEvidencia:
+    """``decidir_la_cifra``: UPD3859677 pág. 174 (2026-12-11), con cifras inventadas del mismo patrón."""
+
+    def test_tres_lecturas_tres_numeros_queda_vacia(self):
+        # El OCR, la IA y otra lectura, tres números distintos: el papel decía otro.
+        decision = decidir_la_cifra("la cédula", "5548310", "524831", ["5548310", "5248314"], otra="5248314")
+        assert decision.valor is None and decision.en_duda
+        assert "«5548310»" in decision.nota and "«5248314»" in decision.nota
+
+    def test_un_parecido_no_es_evidencia(self):
+        assert decidir_la_cifra("la cédula", "5568310", "5568314").valor is None
+
+    def test_dos_clases_sin_disputa(self):
+        decision = decidir_la_cifra("la cédula", "5568314", "5568314", ["5568314"])
+        assert decision.valor == "5568314" and decision.confirmado and decision.nota is None
+
+    def test_dos_lecturas_del_ocr_son_una_sola_clase(self):
+        assert decidir_la_cifra("la cédula", "5568314", None, ["5568314", "5568314"]).valor is None
+
+    def test_las_tres_clases_valen_aunque_otro_ocr_dispute(self):
+        decision = decidir_la_cifra("el número", "171", "121", ["151", "121"], otra="121", sin_ceros=True)
+        assert decision.valor == "121" and decision.confirmado
+        assert "«171»" in decision.nota
+
+    def test_dos_clases_con_disputa_queda_vacio(self):
+        decision = decidir_la_cifra("el número", "171", "121", ["171"], otra="121", sin_ceros=True)
+        assert decision.valor is None and "cifras en disputa" in decision.nota
+
+    def test_renglon_en_blanco_sin_lectura(self):
+        decision = decidir_la_cifra("la cédula", None, "")
+        assert decision.valor is None and not decision.en_duda

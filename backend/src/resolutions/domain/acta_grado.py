@@ -78,7 +78,7 @@ _FECHA = re.compile(
     # El punto de los miles, también como lo deja la capa sucia: «1*967»
     # (UPD3859700 hoja 92, 2026-12-04).
     # El siglo impreso y las dos cifras a mano: «de 19 60» (UPD3859688 pág. 182,
-    # JOSE FLOREZ, 2026-12-11: salía sin fecha y la IA, que leía 23-12-1960,
+    # 2026-12-11: salía sin fecha y la IA, que leía 23-12-1960,
     # se descartaba porque el texto no la confirmaba).
     r"(?:DEL?\s+)?(?:A\S?O\s+)?(?:[A-Z ]{0,70}?)\(?\s*(?P<anio>(?:19|20)\s?\d\d|[12]\s*[.,*']\s*\d\s*\d\s*\d)\b"
 )
@@ -5096,9 +5096,10 @@ def _persona_que_nombra(nombre: str | None, *, nombre_seguro: bool = True) -> st
 
 
 def _nombre_de_la_posesion_de_la_fila(fila: Mapping[str, object], titulo: str, datos: Mapping[str, object]) -> str:
-    """«NOMBRE - POSESION - CARGO CORTO - DD-MM-AAAA»: el esqueleto único (el operador, 2026-12-10).
+    """«NOMBRE - POSESION No. N - CARGO CORTO»: el esqueleto único (el operador, 2026-12-10).
 
-    La fecha siempre, la del papel o la que razonó el agente de fechas; la
+    Sin la fecha desde el 2026-12-11 («quita la fecha de la cadena de
+    parámetros»): va en las columnas de fechas del FUID, no en el nombre. La
     persona que no se deja leer, «NOMBRE ILEGIBLE»; la diligencia en blanco,
     «SIN DILIGENCIAR» en su lugar. Ver ``esqueleto_de_nombres``.
     """
@@ -5109,7 +5110,7 @@ def _nombre_de_la_posesion_de_la_fila(fila: Mapping[str, object], titulo: str, d
     numero = _leido(fila.get("numero"))
     if numero and (numero.upper() == ANULADA or not numero.strip("0")):
         numero = None
-    nombre = nombre_de_la_posesion(persona, titulo, _leido(fila.get("fecha")), numero=numero, en_blanco=en_blanco)
+    nombre = nombre_de_la_posesion(persona, titulo, numero=numero, en_blanco=en_blanco)
     acta = _leido(fila.get("acta"))
     return f"{nombre} - {ANULADA}" if acta and str(acta).rstrip().endswith(ANULADA) else nombre
 

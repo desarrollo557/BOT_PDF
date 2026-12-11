@@ -5,12 +5,19 @@ El operador, 2026-12-10, con la lista de 280 posesiones de Medicina delante:
 estandarizar todos los nombres que agrega el bot, para tener una estructura
 uniforme». Eligió:
 
-* la fecha **siempre** al final, la del papel, y nunca sólo para desempatar;
+* la fecha **siempre** al final, la del papel, y nunca sólo para desempatar
+  -- menos en la posesión, que desde el 2026-12-11 no la lleva (abajo) --;
 * para la posesión, «POSESION» y el cargo corto, cortado en palabra entera;
 * sin persona legible, «NOMBRE ILEGIBLE» en su lugar, para que la estructura
   no se corra; el formulario en blanco sigue diciendo «SIN DILIGENCIAR»;
 * para todas las habilidades menos las actas de grado, que conservan
   «NOMBRE - ESPECIALIDAD».
+
+La posesión sin la fecha (el operador, 2026-12-11, con «… - POSESION NO. 168 -
+PRACTICANTE EXTERNO - 15-06-1948» delante: «quita la fecha de la cadena de
+parámetros»): «QUIÉN - POSESION No. N - CARGO». La fecha sigue
+en las columnas de fechas del FUID; en el nombre la distinguen la persona y el
+número de la diligencia.
 
 El consecutivo «NN_» lo pone quien escribe el PDF, delante de esto. Los bloques
 no cambian de lugar: lo que falta lo dice su bloque («NOMBRE ILEGIBLE», «CARGO
@@ -252,12 +259,11 @@ def cargo_corto(cargo: str | None) -> str | None:
 def nombre_de_la_posesion(
     persona: str | None,
     cargo: str | None,
-    fecha: str | None,
     *,
     numero: str | None = None,
     en_blanco: bool = False,
 ) -> str:
-    """«HUGO PARDO RUIZ - POSESION - PROFESOR TITULAR DE FISIOLOGIA - 04-08-1921».
+    """«HUGO PARDO RUIZ - POSESION No. 5 - PROFESOR TITULAR DE FISIOLOGIA», sin la fecha (2026-12-11).
 
     ``persona`` es la ya validada: ``None`` si el papel no la deja leer, y
     entonces su bloque dice «NOMBRE ILEGIBLE». La diligencia en blanco dice
@@ -266,8 +272,7 @@ def nombre_de_la_posesion(
     """
     quien = SIN_DILIGENCIAR if en_blanco else (persona or NOMBRE_ILEGIBLE)
     que_es = f"{POSESION} No. {numero}" if numero else POSESION
-    dia = str(fecha or "").strip()
-    return " - ".join([quien, que_es, cargo_corto(cargo) or CARGO_ILEGIBLE, dia if dia and dia != "N/A" else SIN_FECHA])
+    return " - ".join([quien, que_es, cargo_corto(cargo) or CARGO_ILEGIBLE])
 
 
 _QUE_ES_LA_POSESION = re.compile(r"^POSESION(?: NO\.? ?\S+)?$")
@@ -276,4 +281,5 @@ _QUE_ES_LA_POSESION = re.compile(r"^POSESION(?: NO\.? ?\S+)?$")
 def es_nombre_de_posesion(nombre: str | None) -> bool:
     """Si el nombre (sin su «NN_» ni su «.pdf») tiene el esqueleto de la posesión."""
     partes = [p.strip() for p in str(nombre or "").upper().split(" - ")]
-    return len(partes) >= 4 and bool(_QUE_ES_LA_POSESION.match(partes[1]))
+    # Tres bloques desde el 2026-12-11; los de antes, con la fecha, son cuatro.
+    return len(partes) >= 3 and bool(_QUE_ES_LA_POSESION.match(partes[1]))

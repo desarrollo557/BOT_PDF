@@ -65,6 +65,7 @@ from .acta_grado import (
 from .esqueleto_de_nombres import (
     CARGO_ILEGIBLE,
     NOMBRE_ILEGIBLE,
+    POSESION,
     SIN_FECHA,
     es_nombre_de_posesion,
 )
@@ -369,9 +370,13 @@ def lo_distingue_su_papel(nombre: str | None) -> bool:
     """
     partes = _partes(nombre or "")
     if es_nombre_de_posesion(nombre):
-        # «NOMBRE ILEGIBLE - POSESION - PROFESOR - 21-09-1925»: el día en que
-        # alguien tomó su cargo la distingue; sin persona ni día, no.
-        return partes[-1] != SIN_FECHA or partes[0] != NOMBRE_ILEGIBLE
+        # La persona o el número de la diligencia la distinguen; el nombre sin
+        # fecha desde el 2026-12-11, y en los de antes, también su día.
+        return (
+            partes[0] != NOMBRE_ILEGIBLE
+            or partes[1].upper() != POSESION
+            or bool(_FECHA_COMPLETA.match(partes[-1]))
+        )
     return _propio_con_lo_del_papel(partes)
 
 
@@ -388,7 +393,8 @@ def _faltas_de_la_posesion(partes: Sequence[str]) -> list[FaltaAlEstandar]:
     if len(partes) > 2 and partes[2] == CARGO_ILEGIBLE:
         faltas.append(FaltaAlEstandar(SIN_TITULO, "el cargo no se leyó en el papel: «CARGO ILEGIBLE»"))
     if partes[-1] == SIN_FECHA and partes[0] != SIN_DILIGENCIAR:
-        # El formulario en blanco no tiene día: no le falta.
+        # Los nombres de antes del 2026-12-11, que llevaban la fecha; el
+        # formulario en blanco no tiene día: no le falta.
         faltas.append(FaltaAlEstandar(SIN_FECHA_EN_EL_NOMBRE, "ni el papel ni las vecinas dieron la fecha: «SIN FECHA»"))
     return faltas
 
@@ -453,8 +459,7 @@ def al_estandar_del_libro(
         from .esqueleto_de_nombres import nombre_de_la_posesion
 
         cargo = next((p for p in resto_plano if p.startswith(TITULOS_QUE_NO_SON_DE_GRADO)), None)
-        fecha = next((p for p in [*resto_plano, *map(_plano, (d for d in del_papel if d))] if _FECHA_COMPLETA.match(p)), None)
-        candidatos.append(nombre_de_la_posesion(partes[0], cargo, fecha))
+        candidatos.append(nombre_de_la_posesion(partes[0], cargo))
     if _es_alumno(cabeza, conocidas) and not cabeza.startswith(COLECTIVA):
         candidatos.append(" - ".join([partes[0], *(resto if titulos else [*([tipo] if tipo else []), *resto])]))
     if examen and alumnos and not no_de_grado and (not dice_grado or cabeza.startswith(COLECTIVA)):
