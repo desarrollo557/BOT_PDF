@@ -175,6 +175,7 @@ from ..domain.certeza_de_campos import Campo
 from ..domain.certeza_de_campos import mismo_valor as mismo_valor_del_dato
 from ..domain.diligencia_en_el_papel import (
     PEDIDO_DE_LA_DILIGENCIA,
+    PEDIDO_DEL_RENGLON_DEL_CARGO,
     DatosDeLaDiligencia,
     LoVistoEnElPapel,
     cedulas_que_no_casan,
@@ -367,6 +368,10 @@ DPI_DE_LA_HOJA_DEL_PAPEL = 180
 #: ampliado, donde la primera no dejó dos fuentes.
 FRANJA_DEL_CUERPO_DE_LA_DILIGENCIA = Band(0.0, 0.18, 1.0, 0.75)
 DPI_DEL_CUERPO_DEL_PAPEL = 300
+#: La tercera mirada: sólo el renglón del cargo -- con el del nombre encima y el
+#: de «nombrado en» debajo, que el escáner corre la hoja --, donde el OCR
+#: contradice el cargo de la IA (UPD3859677, 2026-12-11).
+FRANJA_DEL_RENGLON_DEL_CARGO = Band(0.0, 0.27, 1.0, 0.45)
 #: Las franjas de la lista de un acta colectiva, releídas con zoom para sus
 #: cédulas (``_cedulas_de_las_colectivas_con_zoom``, 2026-11-13).
 DPI_DE_LA_FRANJA_DE_LA_LISTA = 400
@@ -2782,7 +2787,12 @@ class InventariarActa:
             ProgressEvent(stage=Stage.VERIFYING, detail=f"comprobando con el papel {len(por_mirar)} diligencia(s)")
         )
 
-        def mirar(lectura: _Lectura, franja: Band | None = None, dpi: int = DPI_DE_LA_HOJA_DEL_PAPEL) -> LoVistoEnElPapel | None:
+        def mirar(
+            lectura: _Lectura,
+            franja: Band | None = None,
+            dpi: int = DPI_DE_LA_HOJA_DEL_PAPEL,
+            pedido: str = PEDIDO_DE_LA_DILIGENCIA,
+        ) -> LoVistoEnElPapel | None:
             self._control.check()
             pagina = lectura.tramo.desde + (lectura.acta.pagina or 1) - 1
             try:
@@ -2795,7 +2805,7 @@ class InventariarActa:
                 logger.debug("no se pudo renderizar la hoja %s para comprobarla", pagina, exc_info=True)
                 return None
             try:
-                return leer_lo_visto(self._lector_del_papel.resumir(PEDIDO_DE_LA_DILIGENCIA, imagen=imagen))
+                return leer_lo_visto(self._lector_del_papel.resumir(pedido, imagen=imagen))
             except Cancelled:
                 raise
             except ResumenNoDisponible:
@@ -2834,6 +2844,38 @@ class InventariarActa:
                     strict=True,
                 )
             )
+            hechos = {
+                indice: comprobar_la_diligencia(leido_de(lectura), visto, textos_de(lectura), segundas.get(indice))
+                for indice, (lectura, visto) in enumerate(zip(por_mirar, vistos, strict=True))
+                if visto is not None
+            }
+            # Y donde el OCR contradice el cargo de la IA, una tercera mirada,
+            # sólo al renglón del cargo y ampliada: la IA leía «Profesor» donde
+            # la mano escribe «Interno» (UPD3859677, 2026-12-11).
+            en_disputa = [indice for indice, hecho in hechos.items() if hecho.cargo_en_disputa]
+            renglones = dict(
+                zip(
+                    en_disputa,
+                    mapear(
+                        pool,
+                        lambda indice: mirar(
+                            por_mirar[indice],
+                            FRANJA_DEL_RENGLON_DEL_CARGO,
+                            DPI_DEL_CUERPO_DEL_PAPEL,
+                            PEDIDO_DEL_RENGLON_DEL_CARGO,
+                        ),
+                        en_disputa,
+                        self._control,
+                    ),
+                    strict=True,
+                )
+            )
+        for indice, renglon in renglones.items():
+            if renglon is not None:
+                lectura = por_mirar[indice]
+                hechos[indice] = comprobar_la_diligencia(
+                    leido_de(lectura), vistos[indice], textos_de(lectura), segundas.get(indice), renglon
+                )
         confirmados = corregidos = en_duda = sin_mirar = 0
         for indice, (lectura, visto) in enumerate(zip(por_mirar, vistos, strict=True)):
             if visto is None:
@@ -2845,7 +2887,7 @@ class InventariarActa:
                 continue
             acta = lectura.acta
             leido = leido_de(lectura)
-            hecho = comprobar_la_diligencia(leido, visto, textos_de(lectura), segundas.get(indice))
+            hecho = hechos[indice]
             nuevo = hecho.datos
             lectura.acta = replace(
                 acta,

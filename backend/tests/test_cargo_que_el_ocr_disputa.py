@@ -19,8 +19,12 @@ from __future__ import annotations
 import json
 from datetime import date
 
+from resolutions.application.acta_consejo import InventariarActa, _Lectura
+from resolutions.domain.acta_consejo import ActaDeConsejo, TramoDeActa
 from resolutions.domain.diligencia_en_el_papel import (
+    PEDIDO_DEL_RENGLON_DEL_CARGO,
     DatosDeLaDiligencia,
+    cargo_por_el_renglon,
     comprobar_la_diligencia,
     leer_lo_visto,
     renglon_del_cargo,
@@ -145,3 +149,110 @@ class TestLaIANoConfirmaSolaLoQueElOCRContradice:
         )
         assert hecho.datos.titulo == "POSESION DEL CARGO DE INTERNO"
         assert "el cargo" in hecho.confirmados
+
+
+class TestLaTerceraMiradaAlRenglon:
+    """Donde el OCR contradice a la IA, se mira sólo el renglón del cargo, ampliado.
+
+    Medido con la IA de verdad (2026-12-11): ampliado, el renglón de la 61 dice
+    «Interno en Neuropsiquiatría» -- la materia, inventada --, y en otras sigue
+    «Profesor» o cambia «Interno» por «Externo». Vale sólo lo que el OCR respalda.
+    """
+
+    def test_lo_que_el_ocr_respalda_queda_sin_la_materia_inventada(self):
+        assert cargo_por_el_renglon("Interno en Neuropsiquiatría", "INTESTINIO", "PROFESOR") == "INTERNO"
+        assert cargo_por_el_renglon("Interno por concurso", "ANTENNO", "PROFESOR") == "INTERNO"
+
+    def test_lo_que_el_ocr_no_respalda_no_vale(self):
+        # «Externo» donde el OCR lee «ANTENNO» (0,57): la IA cambió una palabra por otra.
+        assert cargo_por_el_renglon("Externo por concurso", "ANTENNO", "PROFESOR") is None
+        assert cargo_por_el_renglon("Profesor por concurso", "FRATERNO", "PROFESOR") is None
+        assert cargo_por_el_renglon("?", "ANTENNO", "PROFESOR") is None
+        assert cargo_por_el_renglon(None, "ANTENNO", "PROFESOR") is None
+
+    def test_la_61_con_su_renglon_sale_interno_y_a_revision(self):
+        hecho = comprobar_la_diligencia(
+            _leido(),
+            _visto("Profesor en Propiedad"),
+            [_hoja("Intestinio en Prophiedad")],
+            segunda=_visto("Profesor en Propiedad"),
+            renglon=_visto("Interno en Neuropsiquiatría"),
+        )
+        assert hecho.datos.titulo == "POSESION DEL CARGO DE INTERNO"
+        assert "el cargo" not in hecho.confirmados
+        assert any("queda «INTERNO»" in d for d in hecho.dudas)
+
+    def test_si_el_renglon_dice_lo_mismo_sigue_sin_cargo(self):
+        hecho = comprobar_la_diligencia(
+            _leido(),
+            _visto("Profesor"),
+            [_hoja("Fraterno por concurso")],
+            segunda=_visto("Profesor"),
+            renglon=_visto("Profesor por concurso"),
+        )
+        assert hecho.datos.titulo == "DILIGENCIA DE POSESION"
+        assert any("mirado sólo el renglón" in d for d in hecho.dudas)
+
+    def test_la_disputa_se_anuncia_para_mirar_el_renglon(self):
+        hecho = comprobar_la_diligencia(
+            _leido(), _visto("Profesor"), [_hoja("Antenno por concurso")], segunda=_visto("Profesor")
+        )
+        assert hecho.cargo_en_disputa == "ANTENNO"
+        sin = comprobar_la_diligencia(_leido(), _visto("Interno"), [_hoja("Interno por concurso")])
+        assert sin.cargo_en_disputa is None
+
+
+class _IAQueMira:
+    """La IA falsa: al renglón del cargo contesta una cosa y a la hoja, otra."""
+
+    def __init__(self, hoja: str, renglon: str):
+        self.hoja, self.renglon = hoja, renglon
+        self.pedidos: list[str] = []
+
+    def resumir(self, texto, imagen=None):
+        self.pedidos.append(texto)
+        return self.renglon if texto == PEDIDO_DEL_RENGLON_DEL_CARGO else self.hoja
+
+
+class _Hoja:
+    page_count = 1
+
+    def render(self, pagina, franja, dpi, formato="png"):
+        return b"jpeg"
+
+
+def _respuesta(cargo: str) -> str:
+    return json.dumps({"numero": "61", "dia": "16", "mes": "Junio", "anio": "1947", "nombre": "Hugo Pardo Ruiz",
+                       "cargo": cargo, "nombrado_en": "", "cedula": "1234567", "en_blanco": False})
+
+
+def _lectura(renglon_del_ocr: str) -> _Lectura:
+    return _Lectura(
+        tramo=TramoDeActa(1, 1),
+        acta=ActaDeConsejo(rotulo="ACTA DE GRADO", titulo="DILIGENCIA DE POSESION", nombre="HUGO PARDO RUIZ", numero="61"),
+        foliadas=[1],
+        textos=[(_hoja(renglon_del_ocr), 1.0)],
+    )
+
+
+class TestElPasoDelInventario:
+    def test_solo_la_hoja_en_disputa_se_mira_otra_vez(self):
+        ia = _IAQueMira(_respuesta("Profesor en Propiedad"), _respuesta("Interno en Neuropsiquiatría"))
+        lectura = _lectura("Intestinio en Prophiedad")
+        InventariarActa(lector_del_papel=ia)._comprobar_con_el_papel(_Hoja(), [lectura])
+        assert ia.pedidos.count(PEDIDO_DEL_RENGLON_DEL_CARGO) == 1
+        assert lectura.acta.titulo == "POSESION DEL CARGO DE INTERNO"
+        assert any("queda «INTERNO»" in d for d in lectura.acta.dudas)
+
+    def test_sin_disputa_no_se_gasta_la_tercera(self):
+        ia = _IAQueMira(_respuesta("Interno"), _respuesta("Interno"))
+        lectura = _lectura("Interno por concurso")
+        InventariarActa(lector_del_papel=ia)._comprobar_con_el_papel(_Hoja(), [lectura])
+        assert PEDIDO_DEL_RENGLON_DEL_CARGO not in ia.pedidos
+        assert lectura.acta.titulo == "POSESION DEL CARGO DE INTERNO"
+
+    def test_si_la_tercera_no_contesta_sigue_sin_cargo(self):
+        ia = _IAQueMira(_respuesta("Profesor"), "")
+        lectura = _lectura("Antenno por concurso")
+        InventariarActa(lector_del_papel=ia)._comprobar_con_el_papel(_Hoja(), [lectura])
+        assert lectura.acta.titulo == "DILIGENCIA DE POSESION"

@@ -67,6 +67,13 @@ Los datos:
 Responde SOLO con JSON, sin comentarios:
 {"numero":"","dia":"","mes":"","anio":"","nombre":"","cargo":"","nombrado_en":"","cedula":"","en_blanco":false}"""
 
+#: La tercera mirada, sólo al renglón del cargo y ampliado, donde el OCR
+#: contradice a la IA (2026-12-11). Siempre el mismo, para que la caché sirva.
+PEDIDO_DEL_RENGLON_DEL_CARGO = (
+    "En esta franja de la diligencia, copia en \"cargo\" letra por letra lo escrito a mano en el renglón que "
+    "sigue a «tomar posesión del cargo de», antes de «con sueldo». Deja vacíos los demás datos."
+)
+
 #: Lo que la IA dice cuando hay tinta pero no se entiende.
 ILEGIBLE = "?"
 #: Desde qué parecido lo del papel es otra lectura de lo mismo y no otra cosa.
@@ -175,6 +182,34 @@ def renglon_que_disputa(cargo: str | None, textos: Sequence[str]) -> str | None:
         if any(_se_parecen(suya, leida) for suya in del_cargo for leida in renglon.split()):
             return None
     return renglones[0]
+
+
+def cargo_por_el_renglon(de_cerca: str | None, renglon: str, disputado: str | None) -> str | None:
+    """El cargo que la tercera mirada lee en el renglón y el OCR respalda; ``None`` si no lo respalda.
+
+    Mirado sólo el renglón, la IA tampoco distingue siempre «Interno» de
+    «Externo» a mano: vale lo suyo sólo hasta la última palabra que se parece
+    (0,6) a una del ``renglon`` del OCR -- «Interno en Neuropsiquiatría» frente a
+    «INTESTINIO» es «INTERNO» --, si es un cargo y no es otra vez el ``disputado``
+    (UPD3859677, 2026-12-11).
+    """
+    limpio = cargo_del_papel(_sin_lo_ilegible(de_cerca)[0])
+    if not limpio:
+        return None
+    palabras = limpio.split()
+    leidas = renglon.split()
+    respaldadas = [
+        indice
+        for indice, palabra in enumerate(palabras)
+        if len(palabra) >= 4
+        and any(difflib.SequenceMatcher(None, palabra, leida).ratio() >= PARECIDO_DE_LO_MISMO for leida in leidas)
+    ]
+    if not respaldadas:
+        return None
+    cargo = " ".join(palabras[: respaldadas[-1] + 1])
+    if not es_cargo_con_sentido(cargo) or (disputado and _norma(cargo) == _norma(disputado)):
+        return None
+    return cargo
 
 
 def _sin_lo_ilegible(valor: str | None) -> tuple[str | None, bool]:
@@ -541,6 +576,9 @@ class Comprobacion:
     dudas: tuple[str, ...] = field(default_factory=tuple)
     #: Las cifras que cada lector dijo del número de la diligencia (``Decision.leidos``).
     numeros_leidos: tuple[str, ...] = ()
+    #: El renglón del cargo que leyó el OCR, si contradice el cargo de la IA:
+    #: entonces se mira sólo ese renglón, ampliado (``cargo_por_el_renglon``).
+    cargo_en_disputa: str | None = None
 
 
 def numeros_por_la_serie(numeros: Sequence[str | None], leidos: Sequence[Sequence[str]]) -> list[tuple[int, str, str]]:
@@ -639,8 +677,13 @@ def comprobar_la_diligencia(
     visto: LoVistoEnElPapel,
     textos: Sequence[str] = (),
     segunda: LoVistoEnElPapel | None = None,
+    renglon: LoVistoEnElPapel | None = None,
 ) -> Comprobacion:
-    """Cada parámetro de la diligencia contra lo que la IA copió del papel, y contra la ``segunda`` mirada si la hubo."""
+    """Cada parámetro de la diligencia contra lo que la IA copió del papel, y contra la ``segunda`` mirada si la hubo.
+
+    ``renglon``: la tercera mirada, sólo al renglón del cargo, cuando el OCR
+    contradice el cargo de la IA (``Comprobacion.cargo_en_disputa``).
+    """
     otra = segunda or LoVistoEnElPapel()
     notas: list[str] = []
     dudas: list[str] = []
@@ -687,13 +730,25 @@ def comprobar_la_diligencia(
     # lector, contradice en su renglón: el cargo no se inventa (2026-12-11).
     disputa = renglon_que_disputa(del_cargo.valor, textos)
     if disputa:
-        del_cargo = Decision(
-            None,
-            False,
-            f"el cargo: la IA lee «{del_cargo.valor}» y el OCR, en el renglón del cargo, «{disputa}», "
-            "que no se le parece: el nombre va sin cargo, revíselo en el papel",
-            True,
-        )
+        disputado = del_cargo.valor
+        antes = f"el cargo: la IA lee «{disputado}» y el OCR, en el renglón del cargo, «{disputa}», que no se le parece"
+        de_cerca = renglon.cargo if renglon is not None else None
+        por_el_renglon = cargo_por_el_renglon(de_cerca, disputa, disputado)
+        if por_el_renglon:
+            # Dos lectores distintos -- la IA mirando sólo el renglón y el OCR --
+            # dicen lo mismo; parecido no es igual: a Revisión.
+            del_cargo = Decision(
+                por_el_renglon,
+                False,
+                f"{antes}; mirado sólo el renglón, ampliado, dice «{de_cerca}» y el OCR lo respalda: "
+                f"queda «{por_el_renglon}», revíselo en el papel",
+                True,
+            )
+        else:
+            visto_de_cerca = f"; mirado sólo el renglón, «{de_cerca}»" if de_cerca else ""
+            del_cargo = Decision(
+                None, False, f"{antes}{visto_de_cerca}: el nombre va sin cargo, revíselo en el papel", True
+            )
     cargo = anotar("el cargo", del_cargo)
     # Los números, sólo con evidencia que sea verdad (2026-12-11): ver ``decidir_la_cifra``.
     anclados = [jurado_o_posesion(texto) for texto in textos]
@@ -748,4 +803,5 @@ def comprobar_la_diligencia(
         tuple(notas),
         tuple(dudas),
         numeros_leidos=del_numero.leidos,
+        cargo_en_disputa=disputa or None,
     )
