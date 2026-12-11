@@ -449,8 +449,15 @@ class TestElInventario:
         salidas = [f"UPD3859802/{s.orden:02d}_{s.nombre}.pdf" for s in outcome.sesiones]
         filas = resultado_de_cada_acta(outcome.filas, salidas, pidio_dividir=True)
         fuid = filas_del_fuid([asdict(fila) for fila in filas])
-        (nury,) = [f for f in fuid if f.asunto.startswith("NURY VARELA ESCUDERO")]
-        assert f"04_{nury.asunto}.pdf" in [s.rsplit("/", 1)[-1] for s in salidas]
+        from resolutions.domain.acta_grado import asunto_del_graduado_en_el_fuid
+
+        (nury,) = [f for f in fuid if "NURY VARELA ESCUDERO" in f.asunto]
+        assert nury.asunto.startswith("ACTA DE GRADO")
+        assert any(
+            asunto_del_graduado_en_el_fuid(s.rsplit("/", 1)[-1][3:-4], nury.consecutivo_inicial) == nury.asunto
+            for s in salidas
+            if s.rsplit("/", 1)[-1].startswith("04_")
+        )
 
     def test_tantas_filas_como_pdf(self):
         """«Es una fila por PDF, una fila por archivo» (el operador, 2026-12-10).
@@ -464,7 +471,12 @@ class TestElInventario:
         filas = resultado_de_cada_acta(outcome.filas, salidas, pidio_dividir=True)
         fuid = filas_del_fuid([asdict(fila) for fila in filas])
         assert len(fuid) == len(salidas)
-        assert [fila.asunto for fila in fuid] == [s.nombre for s in outcome.sesiones]
+        from resolutions.domain.acta_grado import asunto_del_graduado_en_el_fuid
+
+        assert [fila.asunto for fila in fuid] == [
+            asunto_del_graduado_en_el_fuid(s.nombre, fila.consecutivo_inicial)
+            for s, fila in zip(outcome.sesiones, fuid, strict=True)
+        ]
 
     def test_sin_nombre_el_numero_del_acta(self):
         from resolutions.adapters.fuid_actas_de_grado import (

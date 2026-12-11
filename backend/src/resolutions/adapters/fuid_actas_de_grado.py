@@ -64,14 +64,17 @@ from ..application.fuid import FuidRow
 from ..application.inventory_document import template_for
 from ..domain.acta_grado import (
     asunto_del_acta_de_grado,
+    asunto_del_graduado_en_el_fuid,
     es_acta_de_examen,
     es_encabezado_con_fila,
     es_encabezado_de_lista,
+    es_un_titulo,
     fecha_de_la_lista,
     fechas_extremas_de_la_lista,
     nombre_de_lo_que_no_es_un_graduado,
 )
 from ..domain.doctype import DocumentType
+from ..domain.esqueleto_de_nombres import asunto_de_la_posesion, es_nombre_de_posesion
 from .fuid_inventory import FuidInventory
 
 #: Lo que se escribe donde no se pudo leer un dato que el FUID pide.
@@ -196,6 +199,12 @@ def _numero_del_acta(fila: Mapping[str, object]) -> str:
     return _leido(fila.get("numero")) or VACIO
 
 
+#: Los exámenes que no gradúan: su asunto sigue siendo «NOMBRE - QUINTO
+#: PREPARATORIO» (el operador, 2026-12-11: «examen preparatorio o anual»).
+_EXAMEN_QUE_NO_GRADUA = re.compile(
+    r"PREPARATORIO|ANUAL|SUPLETORIO|REVISION|HABILITACION|SUFICIENCIA|ADMISION|OPOSICION|\bCURSO\b|\bANO\b"
+)
+
 #: El tipo del acta de grado de varios, el mismo que abre el nombre de su PDF.
 ACTA_DE_GRADO_COLECTIVA = "ACTA DE GRADO COLECTIVA"
 
@@ -283,6 +292,9 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
         # la carpeta no sume la misma hoja treinta veces (UPD3859802,
         # 2026-11-12). Su nota dice en qué fila están.
         folios = paginas = 0
+    # El acta de grado de una persona: su asunto lleva delante «ACTA DE GRADO»
+    # y su número impreso (el operador, 2026-12-11; ``asunto_del_graduado_en_el_fuid``).
+    de_un_graduado = False
     if fila.get("del_acta_entera"):
         # El acta de varios: una fila por PDF (el operador, 2026-12-07 con
         # UPD3859682 y 2026-12-10 para todos los libros). El asunto es el nombre
@@ -315,6 +327,11 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
         numero = _leido(fila.get("numero"))
         asunto = _como_su_pdf(fila)
         desde_hasta = (numero or VACIO, cedula)
+        # El examen que confiere el título es el acta de grado de la persona
+        # -- el «examen final de Grado» de 1958 --; el preparatorio, no.
+        de_un_graduado = any(
+            es_un_titulo(parte) and not _EXAMEN_QUE_NO_GRADUA.search(_plano(parte)) for parte in asunto.split(" - ")[1:]
+        )
     elif acta.endswith(ANULADA) and not fila.get("acta_colectiva"):
         # El acta individual anulada, a máquina, con su graduado: el mismo texto
         # que su PDF, «PEDRO PEREZ GOMEZ - ODONTOLOGO - ANULADA». Antes iba por
@@ -322,6 +339,7 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
         # ODONTOLOGO», que no casa con su PDF (2026-11-28).
         asunto = asunto_del_acta_de_grado(fila)
         desde_hasta = (_numero_del_acta(fila).removesuffix(f" {ANULADA}"), cedula)
+        de_un_graduado = True
     elif acta.endswith(ANULADA):
         # El acta anulada no gradúa a nadie (UPD3859802, 2026-11-13): su fila
         # es la del acta, que lo dice, y no la de un graduado en blanco. Con el
@@ -352,6 +370,7 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
             asunto = asunto_en_su_colectiva(asunto_del_acta_de_grado(fila))
         else:
             asunto = _como_su_pdf(fila)
+            de_un_graduado = True
         desde_hasta = (_numero_del_acta(fila), cedula)
     if del_pdf := nombre_del_pdf(fila):
         # Una fila por PDF y con su nombre (el operador, 2026-12-10): la fila que
@@ -359,6 +378,17 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
         # varios sin alumno legible decía «ACTA FOLIO 1 - EXAMEN DE REVISION -
         # 11-02-1926» y su PDF «EXAMEN DE REVISION VARIOS ESTUDIANTES - 11-02-1926».
         asunto = del_pdf
+    if de_un_graduado and not es_nombre_de_posesion(asunto):
+        asunto = asunto_del_graduado_en_el_fuid(asunto, desde_hasta[0])
+    if es_nombre_de_posesion(asunto):
+        # La posesión (el operador, 2026-12-11): «POSESION <persona> CARGO
+        # <cargo>»; desde, el número de la diligencia; hasta, la cédula. Lo que
+        # el papel no trae, vacío.
+        numero = _leido(fila.get("numero"))
+        if numero and (numero.upper() == ANULADA or not numero.strip("0")):
+            numero = None
+        asunto = asunto_de_la_posesion(asunto)
+        desde_hasta = (numero or VACIO, cedula)
     return FuidRow(
         orden=0,
         asunto=asunto,

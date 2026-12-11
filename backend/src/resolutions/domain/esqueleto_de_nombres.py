@@ -278,6 +278,38 @@ def nombre_de_la_posesion(
 _QUE_ES_LA_POSESION = re.compile(r"^POSESION(?: NO\.? ?\S+)?$")
 
 
+def asunto_de_la_posesion(nombre: str) -> str:
+    """El asunto de la posesión en el FUID, de su nombre: «POSESION PEDRO PEREZ CARGO PREPARADOR DE QUIMICA».
+
+    El operador, 2026-12-11, con «CALIXTO MANOTAS - POSESION NO. 1 -
+    PREPARADOR» delante: «Asunto: POSESION <persona> CARGO <cargo>», el número
+    de la diligencia en «desde» y la cédula en «hasta». El nombre del PDF no
+    cambia: sale de él para que el FUID y la carpeta digan la misma persona y
+    el mismo cargo. La diligencia en blanco, «POSESION SIN DILIGENCIAR»; la
+    anulada, con «ANULADA» al final.
+    """
+    partes = [p.strip() for p in str(nombre).split(" - ")]
+    anulada = len(partes) > 3 and partes[-1].upper() == "ANULADA"
+    if anulada:
+        partes = partes[:-1]
+    quien, cargo = partes[0], " - ".join(partes[2:])
+    if quien.upper() == SIN_DILIGENCIAR:
+        asunto = f"{POSESION} {SIN_DILIGENCIAR}"
+    else:
+        asunto = f"{POSESION} {quien} CARGO {cargo}" if cargo else f"{POSESION} {quien}"
+    return f"{asunto} ANULADA" if anulada else asunto
+
+
+#: Los asuntos del FUID que dictó el operador el 2026-12-11 para la persona de
+#: un acta de grado o de una posesión: un solo bloque, sin « - ».
+_ASUNTO_DE_UNA_PERSONA = re.compile(r"^(?:ACTA DE GRADO(?: No\. \S+)?|POSESION) (?!.* - )\S")
+
+
+def es_asunto_de_una_persona(asunto: str | None) -> bool:
+    """Si el asunto del FUID es «ACTA DE GRADO [No. N] NOMBRE» o «POSESION NOMBRE CARGO …»: no es un nombre de PDF."""
+    return bool(_ASUNTO_DE_UNA_PERSONA.match(str(asunto or "")))
+
+
 def es_nombre_de_posesion(nombre: str | None) -> bool:
     """Si el nombre (sin su «NN_» ni su «.pdf») tiene el esqueleto de la posesión."""
     partes = [p.strip() for p in str(nombre or "").upper().split(" - ")]

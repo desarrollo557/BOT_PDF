@@ -41,7 +41,7 @@ def _fila(**cambios):
 class TestElFormularioSinNumero:
     def test_el_examen_final_de_grado_no_lleva_el_folio_en_desde(self):
         hecha = fila_del_fuid(_fila(acta="ACTA DE EXAMEN FINAL DE GRADO"))
-        assert hecha.asunto == "HUGO PARDO RUIZ - DOCTOR EN MEDICINA Y CIRUGIA"
+        assert hecha.asunto == "ACTA DE GRADO HUGO PARDO RUIZ"
         assert (hecha.consecutivo_inicial, hecha.consecutivo_final) == ("", "")
         assert hecha.fecha_inicial == hecha.fecha_final == "25/03/1958"
 

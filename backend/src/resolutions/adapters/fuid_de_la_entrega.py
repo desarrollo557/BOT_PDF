@@ -503,6 +503,7 @@ def _asunto_al_reglamento(fila: Mapping[str, object], convertida: FuidRow) -> Fu
     PDF, que en la Universidad se llama igual que su asunto.
     """
     from ..domain.acta_grado import lo_que_es_el_papel
+    from ..domain.esqueleto_de_nombres import es_asunto_de_una_persona
     from ..domain.estandar_de_nombres import (
         CONECTOR_AL_FINAL,
         MAS_DE_UNA_PERSONA,
@@ -514,6 +515,10 @@ def _asunto_al_reglamento(fila: Mapping[str, object], convertida: FuidRow) -> Fu
 
     asunto = convertida.asunto
     if str(fila.get("tipo") or "") in _SIN_EL_REGLAMENTO or asunto.strip() in ("", NO_LEIDO):
+        return convertida
+    if es_asunto_de_una_persona(asunto):
+        # «ACTA DE GRADO No. 2 NOMBRE», «POSESION NOMBRE CARGO …»: la forma del
+        # FUID que dictó el operador el 2026-12-11, no la de un nombre de PDF.
         return convertida
     reglas = {falta.regla for falta in faltas_de_la_forma(asunto)}
     if MAS_DE_UNA_PERSONA in reglas:
