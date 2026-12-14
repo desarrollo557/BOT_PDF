@@ -28,6 +28,17 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-spa tzdata \
     && rm -rf /var/lib/apt/lists/*
 
+# El modelo de español «estándar» (18 MB), el mismo que usa Windows, en lugar
+# del «rápido» (2 MB) que trae Debian. Medido el 2026-12-14 con Tesseract 5.5 en
+# los dos: el modelo, no la versión, es lo que cambia la lectura (similitud 0,32
+# entre los dos modelos en una hoja a mano) y la velocidad (~3,2 s contra
+# ~2,2 s por página). Calidad primero: el mismo modelo en todas partes. La
+# huella fija el archivo: si cambia, la imagen no se construye.
+ADD --checksum=sha256:0b0fcbb4665189e01ab8019e591f014dd7260460de072543edd4b2cb4ede7c96 \
+    https://github.com/tesseract-ocr/tessdata/raw/4.1.0/spa.traineddata \
+    /usr/share/tesseract-ocr/5/tessdata/spa.traineddata
+RUN chmod 644 /usr/share/tesseract-ocr/5/tessdata/spa.traineddata
+
 WORKDIR /app
 
 # El servicio como paquete Python, con sus plantillas (pyproject: package-data) y
