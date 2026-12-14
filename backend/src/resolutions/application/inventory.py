@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ..domain.grouping import GroupingResult
+from ..domain.naming import es_del_orden
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,9 +236,8 @@ def _filas_de_actas_divididas(report: dict) -> list[dict[str, object]] | None:
     filas: list[dict[str, object]] = []
     for sesion in report.get("sesiones") or []:
         orden = int(sesion.get("orden") or 0)
-        prefijo = f"{orden:02d}_"
         salida = next(
-            (ruta for ruta in salidas if ruta.rsplit("/", 1)[-1].startswith(prefijo)), None
+            (ruta for ruta in salidas if es_del_orden(ruta.rsplit("/", 1)[-1], orden)), None
         )
         if salida is None:
             continue

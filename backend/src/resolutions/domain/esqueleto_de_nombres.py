@@ -38,6 +38,9 @@ CARGO_ILEGIBLE = "CARGO ILEGIBLE"
 SIN_FECHA = "SIN FECHA"
 #: Qué es: la diligencia de posesión de un cargo.
 POSESION = "POSESION"
+#: La diligencia cuyo número no se leyó ni lo dio la serie: lo dice su bloque,
+#: como en las resoluciones («RESOLUCION SIN NUMERO-1962»), y va a Revisión.
+SIN_NUMERO = "SIN NUMERO"
 #: El formulario que el papel dejó en blanco: no es de nadie.
 SIN_DILIGENCIAR = "SIN DILIGENCIAR"
 
@@ -123,6 +126,9 @@ MATERIAS = (
     "EMBRIOLOGIA", "SEMIOLOGIA", "TISIOLOGIA", "ODONTOLOGIA", "MICROBIOLOGIA", "BIOQUIMICA", "DISECCION",
     "LABORATORIO", "ANFITEATRO", "HOSPITAL", "SERVICIO", "CONSULTORIO", "SALA", "PENSIONADOS", "EMERGENCIA",
     "ENFERMERIA", "ESCRITURA", "ORTOGRAFIA", "MORAL", "INSTITUTO", "BIBLIOTECA", "FACULTAD", "ESCUELA",
+    # Las que trajo el libro de posesiones 1947-1951 (UPD3859677, 2026-12-14).
+    "CARDIOLOGIA", "ORGANICA", "INORGANICA", "QUIRURGICA", "PROPEDEUTICA", "HUMANA", "HEMATOLOGIA",
+    "TRAUMATOLOGIA", "ORTOPEDIA", "OTORRINOLARINGOLOGIA", "NEUMOLOGIA", "ANESTESIA",
 )
 #: Lo que nunca sigue al oficio: «PRACTICANTE EL TENO», «PRACTICANTE Y PATINO».
 _ARTICULOS = frozenset({"EL", "LA", "LOS", "LAS", "Y", "E", "O"})
@@ -253,7 +259,115 @@ def cargo_corto(cargo: str | None) -> str | None:
         palabras.pop()
     while palabras and palabras[-1] in _NO_CIERRA:
         palabras.pop()
-    return cargo_con_sentido(" ".join(palabras))
+    return cargo_uniforme(cargo_con_sentido(" ".join(palabras)))
+
+
+#: Las abreviaturas que no son el principio de una sola materia: «STA CLARA».
+_ABREVIATURAS_DEL_CARGO = {"STA": "SANTA", "ORG": "ORGANICA", "INORG": "INORGANICA"}
+#: El lugar que va siempre con «DEL»: «PRACTICANTE DE / AL / EN HOSPITAL» es
+#: «PRACTICANTE DEL HOSPITAL». Los demás conservan el «DE» o «DEL» del papel
+#: («AYUDANTE DE LABORATORIO»); si el papel no lo trae, «DE», o «DE LA» si es
+#: un lugar en femenino.
+_CON_DEL = frozenset({"HOSPITAL"})
+_CON_DE_LA = frozenset({"SALA", "FACULTAD", "ESCUELA", "BIBLIOTECA"})
+#: Los lugares en masculino, los únicos que admiten el «DEL» del papel: ante
+#: una materia es «DE» («DEL PROP» es «DE PROPEDEUTICA»).
+_EN_MASCULINO = frozenset({"HOSPITAL", "LABORATORIO", "SERVICIO", "INSTITUTO", "CONSULTORIO", "ANFITEATRO"})
+#: Lo que el papel pone entre el oficio y su materia en lugar de «de»:
+#: «PREPARADOR EN FARMACOLOGIA», «PRACTICANTE AL HOSPITAL», «… DEL CURSO FISIOLOGIA».
+_EN_LUGAR_DE_DE = frozenset({"DE", "DEL", "EN", "AL"})
+_RELLENO_SIN_DE = frozenset({"CURSO", "CATEDRA", "ASIGNATURA", "CLASE"})
+#: Desde qué parecido una palabra rota detrás de «de» es la materia mal leída:
+#: más alto que el del oficio, porque una materia rara no está en la lista.
+#: «CARDIOTOLOGIA» da 0,92 con CARDIOLOGIA; «HEMATOLOGIA», que es otra materia,
+#: 0,87 con DERMATOLOGIA (UPD3859677, 2026-12-14).
+PARECIDO_DE_LA_MATERIA = 0.9
+
+
+def _materia_completa(palabra: str) -> str:
+    """La materia de la abreviatura -- «ANAT», «HIST», «EMBRIOL», «STA» --, si es el principio de una sola."""
+    if palabra in _ABREVIATURAS_DEL_CARGO:
+        return _ABREVIATURAS_DEL_CARGO[palabra]
+    if len(palabra) < 4 or palabra in MATERIAS or _OFICIO.fullmatch(palabra) or _CALIFICATIVO.fullmatch(palabra):
+        return palabra
+    suyas = [materia for materia in MATERIAS if materia.startswith(palabra)]
+    return suyas[0] if len(suyas) == 1 else palabra
+
+
+def _materia_reparada(palabra: str) -> str | None:
+    """La materia que el lector deformó tras «de» -- «FILOLOGIA» por FISIOLOGIA --, si es una sola y muy parecida."""
+    if len(palabra) < 6 or palabra in MATERIAS:
+        return None
+    parecidos = sorted(((difflib.SequenceMatcher(None, palabra, m).ratio(), m) for m in MATERIAS), reverse=True)
+    mejor, materia = parecidos[0]
+    segundo = parecidos[1][0] if len(parecidos) > 1 else 0.0
+    return materia if mejor >= PARECIDO_DE_LA_MATERIA and mejor - segundo >= _VENTAJA_DEL_OFICIO else None
+
+
+def _enlace_de(materia: str, del_papel: str | None = None) -> list[str]:
+    """El enlace entre el oficio y su materia: el del papel si es «DE» o «DEL», salvo «DEL HOSPITAL»."""
+    if materia in _CON_DEL:
+        return ["DEL"]
+    if del_papel == "DEL" and materia in _EN_MASCULINO:
+        return ["DEL"]
+    if del_papel == "DE" or (del_papel == "DEL" and materia not in _CON_DE_LA):
+        return ["DE"]
+    if materia in _CON_DE_LA:
+        return ["DE", "LA"]
+    return ["DE"]
+
+
+def cargo_uniforme(cargo: str | None) -> str | None:
+    """El cargo con una sola forma en todo el libro: sin abreviaturas y con su «de» (el operador, 2026-12-14).
+
+    Lo que el papel dice no cambia; cambia cómo se escribe:
+
+    * las abreviaturas, enteras: «DIRECTOR DE ANAT» → «DIRECTOR DE ANATOMIA»,
+      «HIST Y EMBRIOL» → «HISTOLOGIA Y EMBRIOLOGIA», «STA CLARA» → «SANTA CLARA»;
+    * la materia tras el oficio, siempre con su enlace: «PREPARADOR ANATOMIA» y
+      «PREPARADOR EN FARMACOLOGIA» → «PREPARADOR DE …»; «PRACTICANTE DE
+      HOSPITAL» y «… AL HOSPITAL» → «PRACTICANTE DEL HOSPITAL»; «PREPARADOR DEL
+      CURSO FISIOLOGIA» → «PREPARADOR DE FISIOLOGIA»;
+    * el calificativo, sin enlace: «PRACTICANTE DE EXTERNO» → «PRACTICANTE EXTERNO»;
+    * la materia rota tras «de», si una sola está muy cerca: «FILOLOGIA» → FISIOLOGIA.
+
+    El oficio no se toca: «INTERNO», «PRACTICANTE» y «PRACTICANTE INTERNO» son
+    lo que dice cada hoja (el cargo es el oficio real, 2026-12-11).
+    """
+    if not cargo:
+        return cargo
+    palabras = [_materia_completa(p) for p in cargo.split()]
+    # La cabeza: el ordinal, el oficio y sus calificativos u otros oficios.
+    cabeza = 1 if palabras and _ORDINAL.fullmatch(palabras[0]) else 0
+    if cabeza < len(palabras) and _OFICIO.fullmatch(palabras[cabeza]):
+        cabeza += 1
+        while cabeza < len(palabras) and (
+            _CALIFICATIVO.fullmatch(palabras[cabeza]) or _ORDINAL.fullmatch(palabras[cabeza])
+        ):
+            cabeza += 1
+        resto = palabras[cabeza:]
+        # «DE EXTERNO»: el calificativo no lleva enlace.
+        if len(resto) >= 2 and resto[0] in _EN_LUGAR_DE_DE and _CALIFICATIVO.fullmatch(resto[1]):
+            resto = resto[1:]
+        # El enlace del papel y el relleno («DEL CURSO»), fuera: se pone el de la materia.
+        sin_enlace = resto
+        del_papel = None
+        if sin_enlace and sin_enlace[0] in _EN_LUGAR_DE_DE:
+            del_papel = sin_enlace[0]
+            sin_enlace = sin_enlace[1:]
+            if len(sin_enlace) >= 2 and sin_enlace[0] in _RELLENO_SIN_DE and sin_enlace[1] not in _EN_LUGAR_DE_DE:
+                # «DEL CURSO FISIOLOGIA»: el relleno se va y el enlace es «DE».
+                sin_enlace, del_papel = sin_enlace[1:], "DE"
+        if sin_enlace and sin_enlace is not resto and (reparada := _materia_reparada(sin_enlace[0])):
+            sin_enlace = [reparada, *sin_enlace[1:]]
+        if sin_enlace and sin_enlace[0] in MATERIAS:
+            resto = [*_enlace_de(sin_enlace[0], del_papel), *sin_enlace]
+        palabras = [*palabras[:cabeza], *resto]
+    while palabras and len(" ".join(palabras)) > LARGO_DEL_CARGO:
+        palabras.pop()
+    while palabras and palabras[-1] in _NO_CIERRA:
+        palabras.pop()
+    return " ".join(palabras) or None
 
 
 def nombre_de_la_posesion(
@@ -268,14 +382,16 @@ def nombre_de_la_posesion(
     ``persona`` es la ya validada: ``None`` si el papel no la deja leer, y
     entonces su bloque dice «NOMBRE ILEGIBLE». La diligencia en blanco dice
     «SIN DILIGENCIAR» en ese lugar: no es de nadie. El número de la diligencia,
-    si el papel lo trae, va con lo que es: «POSESION No. 5».
+    si el papel lo trae, va con lo que es: «POSESION No. 5»; si no, «POSESION
+    SIN NUMERO» (el operador, 2026-12-14: «173_NOMBRE - POSESION -
+    PRACTICANTE EXTERNO» se saltaba el número sin decirlo).
     """
     quien = SIN_DILIGENCIAR if en_blanco else (persona or NOMBRE_ILEGIBLE)
-    que_es = f"{POSESION} No. {numero}" if numero else POSESION
+    que_es = f"{POSESION} No. {numero}" if numero else f"{POSESION} {SIN_NUMERO}"
     return " - ".join([quien, que_es, cargo_corto(cargo) or CARGO_ILEGIBLE])
 
 
-_QUE_ES_LA_POSESION = re.compile(r"^POSESION(?: NO\.? ?\S+)?$")
+_QUE_ES_LA_POSESION = re.compile(r"^POSESION(?: SIN NUMERO| NO\.? ?\S+)?$")
 
 
 def asunto_de_la_posesion(nombre: str) -> str:

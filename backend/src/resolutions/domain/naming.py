@@ -23,6 +23,21 @@ SEPARATOR = "__"
 PREFIX_SEPARATOR = "_"
 RESOLUTION_PREFIX = "RESOLUCION"
 
+
+def orden_con_su_ancho(orden: int, total: int) -> str:
+    """El orden del PDF en su carpeta con las cifras del más alto: «05» de 80, «005» de 430 (2026-12-14).
+
+    El operador, ante los 430 PDF de un libro de posesiones: «09_», «100_»,
+    «10_» se ordenaban así fuera del Explorador. Con el mismo ancho para todos
+    -- dos cifras como siempre, tres desde el 100 -- se ordenan solos.
+    """
+    return f"{orden:0{max(2, len(str(max(total, orden))))}d}"
+
+
+def es_del_orden(nombre: str, orden: int) -> bool:
+    """Si el archivo empieza por ese orden, con el ancho que sea: «05_…» y «005_…» son el 5."""
+    return re.match(rf"0*{orden}{re.escape(PREFIX_SEPARATOR)}", nombre) is not None
+
 #: Y la palabra para lo que se cortó de una caja revuelta y nadie reconoció. La
 #: clasificación corre después del corte y contesta a la mayoría, pero no a
 #: todas: un tercio de la caja medida no lleva rótulo legible. Para ésas,

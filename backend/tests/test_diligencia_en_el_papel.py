@@ -116,14 +116,14 @@ class TestElCargoRealEnElNombre:
         assert cargo_corto("PRACTICANTE INTENUO DEL HOSPITAL SANTA CLARA") == "PRACTICANTE INTERNO DEL HOSPITAL SANTA CLARA"
 
     def test_la_materia_tras_el_oficio_se_queda(self):
-        assert cargo_corto("PREPARADOR ANATOMIA PATOLOGICA") == "PREPARADOR ANATOMIA PATOLOGICA"
+        assert cargo_corto("PREPARADOR ANATOMIA PATOLOGICA") == "PREPARADOR DE ANATOMIA PATOLOGICA"  # con su «de» (2026-12-14)
         assert cargo_corto("PREPARADOR POR CONCURSO DE HISTOLOGIA") == "PREPARADOR DE HISTOLOGIA"
         assert cargo_corto("PROFESOR TITULAR DEL CURSO DE HISTOLOGIA") == "PROFESOR TITULAR DE HISTOLOGIA"
 
     def test_sin_oficio_es_cargo_ilegible(self):
         assert cargo_con_sentido("LECCIONES Y PRINCIPIOS") is None
-        assert nombre_de_la_posesion("HUGO PARDO", "LECCIONES Y PRINCIPIOS") == "HUGO PARDO - POSESION - CARGO ILEGIBLE"
-        assert nombre_de_la_posesion("HUGO PARDO", "PREPARADOR POR CANCUSO") == "HUGO PARDO - POSESION - PREPARADOR"
+        assert nombre_de_la_posesion("HUGO PARDO", "LECCIONES Y PRINCIPIOS") == "HUGO PARDO - POSESION SIN NUMERO - CARGO ILEGIBLE"
+        assert nombre_de_la_posesion("HUGO PARDO", "PREPARADOR POR CANCUSO") == "HUGO PARDO - POSESION SIN NUMERO - PREPARADOR"
 
 
 class TestCadaCampoContraElPapel:

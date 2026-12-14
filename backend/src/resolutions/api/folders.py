@@ -6585,13 +6585,16 @@ class FolderRunner:
         el orden de las filas del FUID.
         """
         from ..application.acta_consejo import puesto_en_su_carpeta
+        from ..domain.naming import orden_con_su_ancho
 
         report = job.report or {}
         viejo = Path(str(report.get("nombre_del_pdf") or "")).name.strip()
         if not viejo or not re.match(r"^\d+_", viejo):
             return filas
         hermanos = run.pdfs_de_la_carpeta.get(str(origin.parent), set())
-        nuevo = re.sub(r"^\d+_", f"{puesto_en_su_carpeta(origin.name, hermanos):02d}_", viejo, count=1)
+        # Con el ancho del más alto de la carpeta: «005_» si trae cien o más (2026-12-14).
+        puesto = orden_con_su_ancho(puesto_en_su_carpeta(origin.name, hermanos), len({*hermanos, origin.name}))
+        nuevo = re.sub(r"^\d+_", f"{puesto}_", viejo, count=1)
         if nuevo == viejo:
             return filas
         report["nombre_del_pdf"] = nuevo

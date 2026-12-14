@@ -264,6 +264,12 @@ from ..domain.graduado import (
 )
 from ..domain.graduado import cedula as cedula_leida
 from ..domain.grouping import GroupingResult, PageGroup
+from ..domain.libro_de_posesiones import (
+    numeros_que_rompen_la_serie,
+    numeros_repetidos,
+    una_forma_por_persona,
+)
+from ..domain.naming import es_del_orden, orden_con_su_ancho
 from ..domain.nombre_con_identificador import con_identificador
 from ..domain.nombres import (
     alumnos_de_varios,
@@ -1510,13 +1516,16 @@ def reparto_de_las_actas(outcome: ActaOutcome, *, cada_hoja_una_vez: bool = Fals
             for pagina in sesion.compartidas:
                 duenas.setdefault(pagina, sesion.orden)
     grupos = []
+    # Todos con el ancho del más alto: «005_» en un libro de 430 (2026-12-14).
+    mas_alto = max((sesion.orden for sesion in outcome.sesiones), default=0)
     for sesion in outcome.sesiones:
         paginas = [p for p in sesion.paginas if duenas.get(p, sesion.orden) == sesion.orden]
         if not paginas:
             continue
+        orden = orden_con_su_ancho(sesion.orden, mas_alto)
         grupos.append(
             PageGroup(
-                code=ResolutionCode(value=f"{sesion.orden:02d}", raw=f"{sesion.orden:02d}"),
+                code=ResolutionCode(value=orden, raw=orden),
                 # En el orden del PDF: el del folio impreso en el libro colectivo.
                 page_numbers=paginas,
                 kind=sesion.nombre,
@@ -1625,8 +1634,9 @@ def resultado_de_cada_acta(
             resultados.append(replace(fila, resultado=SE_ENTREGA_ENTERO))
             continue
         if salidas:
-            prefijo = f"{orden:02d}_"
-            pdf = next((ruta.rsplit("/", 1)[-1] for ruta in salidas if ruta.rsplit("/", 1)[-1].startswith(prefijo)), None)
+            pdf = next(
+                (ruta.rsplit("/", 1)[-1] for ruta in salidas if es_del_orden(ruta.rsplit("/", 1)[-1], orden)), None
+            )
             texto = f"Dividido en {pdf}" if pdf else "Dividido: su PDF no se pudo escribir"
             if pdf and fila.tipo == _tipo_de_calificaciones():
                 # Lo lee el FUID de las calificaciones, como el de su libro.
@@ -2229,6 +2239,9 @@ class InventariarActa:
             # Y la última del nombre: ningún apellido que no existe y que, con
             # su «z» final, es uno conocido -- «FERNANDER» -- (2026-12-11).
             self._apellidos_reparados(lecturas)
+            # Y el libro de posesiones uniforme: una persona, una sola forma
+            # (el operador, 2026-12-14).
+            self._personas_del_libro(lecturas)
             self._report(
                 ProgressEvent(
                     stage=Stage.IDENTIFYING,
@@ -3458,6 +3471,42 @@ class InventariarActa:
             lectura = diligencias[indice]
             lectura.acta = replace(lectura.acta, numero=numero)
             lectura.razonado.append(nota)
+        # Y el que se leyó con un trazo cambiado -- «1» por la 5, «937» por la
+        # 237 --, cuando sus vecinas, seguidas, dicen cuál le toca (el operador,
+        # 2026-12-14). Va a Revisión con lo leído.
+        for indice, numero, nota in numeros_que_rompen_la_serie([lectura.acta.numero for lectura in diligencias]):
+            _con_la_duda(diligencias[indice], nota, numero=numero)
+        # Y dos con el mismo número: no se decide cuál está mal; se dice en las dos.
+        for indice, nota in numeros_repetidos([lectura.acta.numero for lectura in diligencias]):
+            _con_la_duda(diligencias[indice], nota)
+
+    def _personas_del_libro(self, lecturas: list[_Lectura]) -> None:
+        """Una persona, una sola forma en todo el libro de posesiones (``una_forma_por_persona``, 2026-12-14).
+
+        «ALFEDRO PINZUELA» en una hoja y «ALFREDO PINZUELA» en otra: queda la
+        forma confirmada o la de más palabras conocidas, y va a Revisión como
+        corregida, con lo leído.
+        """
+        from ..domain.padron import IndiceDelPadron
+
+        diligencias = [lectura for lectura in lecturas if es_diligencia(lectura.acta.titulo)]
+        if len(diligencias) < 2:
+            return
+        conocidas = nombres_conocidos() | IndiceDelPadron(list(getattr(self._padron, "personas", []) or [])).palabras
+        for indice, forma, nota in una_forma_por_persona(
+            [(lectura.acta.nombre, lectura.acta.cedula, lectura.nombre_mirado is True) for lectura in diligencias],
+            conocidas,
+        ):
+            lectura = diligencias[indice]
+            antes = lectura.acta.nombre
+            lectura.revision_del_nombre = {
+                **(lectura.revision_del_nombre or {"pagina_de_la_ficha": lectura.tramo.desde, "lecturas": [antes]}),
+                "estado": ESTADO_DE_LA_FILA[NOMBRE_CORREGIDO],
+                "leido": antes,
+                "motivo": nota,
+            }
+            lectura.acta = replace(lectura.acta, nombre=forma)
+            _con_la_duda(lectura, nota)
 
     @staticmethod
     def _cedulas_del_libro(lecturas: list[_Lectura]) -> None:
@@ -7310,6 +7359,13 @@ def _con_las_anuladas(
                 fila, anulada=True, observaciones="; ".join(p for p in (nota, fila.observaciones) if p)
             )
     return hechas
+
+
+def _con_la_duda(lectura: _Lectura, nota: str, *, numero: str | None = None) -> None:
+    """La lectura con lo que hay que mirar en el papel: en sus dudas (a Revisión) y en lo razonado; y su número, si cambia."""
+    dudas = lectura.acta.dudas if nota in lectura.acta.dudas else (*lectura.acta.dudas, nota)
+    lectura.acta = replace(lectura.acta, dudas=dudas, **({"numero": numero} if numero is not None else {}))
+    lectura.razonado.append(nota)
 
 
 def _con_el_numero_de_la_serie(filas: list[FilaDeActa]) -> list[FilaDeActa]:
