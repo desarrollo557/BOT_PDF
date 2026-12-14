@@ -150,7 +150,8 @@ def llevar_lo_hallado(lecturas: Sequence[Any], parametros: Mapping[int, Sequence
         if acta.fecha is None and not getattr(lectura, "fecha_parcial", None) and not getattr(
             lectura, "fecha_descartada", None
         ):
-            _llevar_la_fecha(lectura, sesion, _hallados(parametros, lectura, "fecha"), anios, resultado)
+            vecinas = (_vecina_con_fecha(lecturas, sesion, -1), _vecina_con_fecha(lecturas, sesion, 1))
+            _llevar_la_fecha(lectura, sesion, _hallados(parametros, lectura, "fecha"), anios, resultado, vecinas)
         if not getattr(lectura.acta, "cedula", None):
             _llevar_la_cedula(lectura, sesion, _hallados(parametros, lectura, "cedula"), resultado)
     return resultado
@@ -324,7 +325,14 @@ def el_anio_de_la_punta(lecturas: Sequence[Any], resultado: LoHallado | None = N
     return resultado
 
 
-def _llevar_la_fecha(lectura: Any, sesion: int, hallados: list, anios: tuple[int, int] | None, resultado: LoHallado) -> None:
+def _llevar_la_fecha(
+    lectura: Any,
+    sesion: int,
+    hallados: list,
+    anios: tuple[int, int] | None,
+    resultado: LoHallado,
+    vecinas: tuple[date | None, date | None] = (None, None),
+) -> None:
     if not hallados:
         return
     valores = {str(hallado.get("valor")) for _pagina, hallado in hallados}
@@ -334,6 +342,24 @@ def _llevar_la_fecha(lectura: Any, sesion: int, hallados: list, anios: tuple[int
     fecha = next(iter(fechas)) if len(valores) == 1 and len(fechas) == 1 else None
     if fecha is not None and anios is not None and not anios[0] <= fecha.year <= anios[1]:
         fecha = None
+    if fecha is None and (por_el_orden := _la_unica_en_el_orden(valores, *vecinas)) is not None:
+        # La segunda fuente es el orden del libro (el operador, 2026-12-14,
+        # ante las actas de consejo «FOLIO N» de UPD3859693): de lo que halló
+        # el buscador, sólo una cabe entre las actas de antes y de después.
+        antes, despues = vecinas
+        assert antes is not None and despues is not None
+        texto = por_el_orden.strftime("%d-%m-%Y")
+        nota = (
+            f"la fecha {texto} la halló el buscador en la hoja {pagina} («{_cita(hallado)}»); otra lectura no la "
+            f"confirma, pero es la única de las halladas que cabe entre las actas vecinas "
+            f"({antes:%d-%m-%Y} y {despues:%d-%m-%Y}): revísela en el papel"
+        )
+        lectura.acta = replace(
+            lectura.acta, fecha=por_el_orden, **({"dudas": (*lectura.acta.dudas, nota)} if hasattr(lectura.acta, "dudas") else {})
+        )
+        resultado.llevados.append(Llevado(sesion, "fecha", texto, pagina, _cita(hallado)))
+        lectura.razonado.append(nota)
+        return
     if fecha is None:
         resultado.en_duda.append(Llevado(sesion, "fecha", ", ".join(sorted(valores)), pagina, _cita(hallado)))
         lectura.razonado.append(
@@ -348,6 +374,14 @@ def _llevar_la_fecha(lectura: Any, sesion: int, hallados: list, anios: tuple[int
         f"la fecha {texto} la halló el buscador en la hoja {pagina} («{_cita(hallado)}») "
         "y la confirmó la lectura de la frase"
     )
+
+
+def _la_unica_en_el_orden(valores: set[str], antes: date | None, despues: date | None) -> date | None:
+    """La única fecha hallada que cae entre las de las actas vecinas; ``None`` si ninguna o varias."""
+    if antes is None or despues is None or antes > despues:
+        return None
+    dentro = {fecha for valor in valores if (fecha := _fecha_del_valor(valor)) is not None and antes <= fecha <= despues}
+    return next(iter(dentro)) if len(dentro) == 1 else None
 
 
 def _llevar_la_cedula(lectura: Any, sesion: int, hallados: list, resultado: LoHallado) -> None:

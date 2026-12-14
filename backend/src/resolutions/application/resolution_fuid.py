@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 from collections.abc import Callable, Collection, Iterator, Sequence
 
 from ..domain.asunto_de_la_resolucion import (
@@ -27,7 +28,6 @@ from ..domain.grouping import PageGroup
 from ..domain.hoja_compartida import texto_de_su_tramo
 from ..domain.serie_del_legajo import es_de_las_previas
 from ..domain.title import lo_que_resuelve
-from ..domain.titulo_impreso import nombre_por_su_origen
 from .fuid import NO_APLICA, VACIO, FuidRow, Ubicacion
 
 logger = logging.getLogger(__name__)
@@ -46,20 +46,13 @@ def asunto(group: PageGroup, resuelve: str | None = None, *, nombre_del_archivo:
 
     Las hojas de antes de la primera resolución (``es_de_las_previas``) no son
     una resolución: su asunto es el título que imprimen -- «SOLICITUD DE
-    EXAMEN» -- y, si no imprimen ninguno, de dónde salieron y qué páginas
-    son (``nombre_por_su_origen``). Nunca un nombre genérico (2026-11-27).
-    Y si el título que imprimen no las distingue -- «UNIVERSIDAD DE
-    CARTAGENA», «CONSTANCIA» --, también sus páginas (``con_identificador``,
-    2026-11-28): sólo las páginas, que no cambian aunque el revisor de fechas
-    corrija la fecha después de escribir el PDF.
+    EXAMEN» -- o, si no imprimen ninguno o sólo el membrete, «PORTADA»
+    (``nombre_de_las_previas``, 2026-12-14). Nunca con sus páginas: nada
+    lleva «PAGINAS» en el nombre (2026-12-11).
     """
-    from ..domain.nombre_con_identificador import con_identificador
-
     if es_de_las_previas(group.code.value):
-        titulo = (group.title or group.code.raw or "").strip()
-        previas = (titulo or nombre_por_su_origen(nombre_del_archivo, group.page_numbers)).upper()
-        paginas = (group.page_numbers[0], group.page_numbers[-1]) if group.page_numbers else None
-        return con_identificador(previas, paginas=paginas)
+        crudo = group.code.raw if not es_de_las_previas(group.code.raw or "") else ""
+        return nombre_de_las_previas(group.title or crudo)
     rotulo = f"RESOLUCION {group.code.value}".upper()
     if resuelve:
         return f"{rotulo} - {resuelve}"
@@ -67,6 +60,35 @@ def asunto(group: PageGroup, resuelve: str | None = None, *, nombre_del_archivo:
     # …», el estándar único de la UdeC (2026-11-27), en la misma ortografía.
     titulo = en_ortografia_normal((group.title or "").strip())
     return f"{rotulo} - {titulo}" if titulo else rotulo
+
+
+#: Lo que imprime el membrete y no dice qué es el papel: «UNIVERSIDAD DE CARTAGENA».
+_SOLO_EL_MEMBRETE = re.compile(
+    r"^(?:(?:REPUBLICA|COLOMBIA|UNIVERSIDAD|FACULTAD|DE|DEL|LA|EL|Y|CARTAGENA|BOLIVAR|MEDICINA|CONSEJO|DIRECTIVO"
+    r"|SECRETARIA|DECANATURA|RECTORIA)\s*)+$"
+)
+#: Lo que son las hojas de antes de la primera resolución si no imprimen un título.
+PORTADA = "PORTADA"
+
+
+def _plano(texto: str) -> str:
+    sin_tildes = unicodedata.normalize("NFD", texto or "")
+    return "".join(c for c in sin_tildes if unicodedata.category(c) != "Mn").upper()
+
+
+def nombre_de_las_previas(titulo: str | None) -> str:
+    """El nombre de las hojas de antes de la primera resolución: su título impreso, o «PORTADA».
+
+    El operador, 2026-12-14: «01_UPD3859691 RESOLUCION N 1 AL 24 1951 1963
+    PAGINAS 1-3» -- el nombre de la carpeta con sus páginas -- no sigue el
+    estándar, y desde el 2026-12-11 nada lleva «PAGINAS» en el nombre. Son
+    una sola por legajo y van primero: su título impreso -- «SOLICITUD DE
+    EXAMEN» -- las nombra; sin título, o con sólo el membrete, son su portada.
+    """
+    limpio = " ".join(re.sub(r"[^A-Z0-9 ]", " ", _plano(titulo or "")).split())
+    if not limpio or _SOLO_EL_MEMBRETE.match(limpio):
+        return PORTADA
+    return limpio
 
 
 def nombre_del_pdf(group: PageGroup, *, nombre_del_archivo: str = "") -> str:

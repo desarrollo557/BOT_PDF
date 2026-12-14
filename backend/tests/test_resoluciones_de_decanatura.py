@@ -320,8 +320,8 @@ class TestLasHojasPrevias:
         filas = filas_de_resoluciones(
             agrupacion.groups, nombre_del_archivo="1992-2002- tomo 2.pdf", texto_de=lambda n: paginas[n - 1]
         )
-        # Su título solo no la distingue: con sus páginas (2026-11-28).
-        assert filas[0].asunto == "SOLICITUD DE EXAMEN - PAGINAS 1-1"
+        # Su título impreso, sin sus páginas: nada de PAGINAS en el nombre (2026-12-14).
+        assert filas[0].asunto == "SOLICITUD DE EXAMEN"
         assert (filas[0].consecutivo_inicial, filas[0].consecutivo_final) == ("", "")
         assert stats.previas == {1: "su propio documento: SOLICITUD DE EXAMEN"}
 

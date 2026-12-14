@@ -111,3 +111,107 @@ def juzgar_el_orden(fechas: Sequence[date | None], holgura: timedelta = HOLGURA)
         else:
             salida[i] = Juicio(en_orden=False, propuesta=opciones[posicion][elegidas[posicion]][0])
     return salida
+
+
+# -- la cifra mal leída, por el orden del libro (2026-12-14) ---------------------------
+
+#: Cuántas actas de cada lado se miran para saber entre qué fechas va una: la
+#: de al lado, o la de dos más allá si la de al lado no tiene fecha.
+VECINAS_DEL_ORDEN = 2
+
+
+def _una_cifra_cambiada(cifras: str) -> list[str]:
+    """Cada texto que sale de cambiar una sola cifra de ``cifras``."""
+    return [cifras[:i] + otra + cifras[i + 1 :] for i, propia in enumerate(cifras) for otra in "0123456789" if otra != propia]
+
+
+def _vecinas(fechas: Sequence[date | None], indice: int) -> tuple[date | None, date | None]:
+    antes = next(
+        (fechas[j] for j in range(indice - 1, max(-1, indice - 1 - VECINAS_DEL_ORDEN), -1) if fechas[j] is not None), None
+    )
+    despues = next(
+        (fechas[j] for j in range(indice + 1, min(len(fechas), indice + 1 + VECINAS_DEL_ORDEN)) if fechas[j] is not None),
+        None,
+    )
+    return antes, despues
+
+
+def fechas_que_rompen_el_orden(
+    fechas: Sequence[date | None],
+    parciales: Sequence[tuple[int, int] | None] = (),
+    holgura: timedelta = HOLGURA,
+) -> list[tuple[int, date | tuple[int, int] | None, str]]:
+    """Las fechas del libro que caen fuera de sus vecinas, con la única que cabe cambiando una cifra.
+
+    El operador, 2026-12-14, ante las actas de consejo de UPD3859693: el
+    16-02-1936 entre el 28-09-1933 y el 13-04-1934, el 25-03-1944 entre dos de
+    1942, el 05-06-1933 entre el 03-01 y el 06-01 de 1933. El año o el mes
+    escritos a mano se leen con una cifra cambiada, y el libro va en orden.
+
+    ``fechas``: la de cada acta en el orden del libro (``None`` si no tiene);
+    ``parciales``: el (mes, año) de la que sólo dice eso («09-1936»). Para
+    cada una, sus vecinas -- la más cercana con fecha entera a cada lado, a no
+    más de ``VECINAS_DEL_ORDEN`` -- tienen que ir en orden entre sí; si la
+    fecha cae fuera de ellas, más allá de ``holgura``, se buscan las que salen
+    de cambiarle una sola cifra y caen dentro. Si es una sola, se cambia y se
+    dice; si no hay ninguna o hay varias, no se cambia: la nota la manda a
+    Revisión. Con las fechas como se leyeron: un cambio no arrastra al
+    siguiente.
+
+    Devuelve (índice, la nueva -- fecha o (mes, año) -- o ``None``, nota).
+    """
+    parciales = list(parciales) or [None] * len(fechas)
+    cambios: list[tuple[int, date | tuple[int, int] | None, str]] = []
+    for indice in range(len(fechas)):
+        fecha, parcial = fechas[indice], parciales[indice]
+        if fecha is None and parcial is None:
+            continue
+        antes, despues = _vecinas(fechas, indice)
+        if antes is None or despues is None or antes > despues:
+            continue
+        entre = f"entre el {antes:%d-%m-%Y} y el {despues:%d-%m-%Y} de sus vecinas"
+        if fecha is not None:
+            if antes - holgura <= fecha <= despues + holgura:
+                continue
+            leida = f"{fecha:%d-%m-%Y}"
+            posibles: list[date | tuple[int, int]] = []
+            for cifras in _una_cifra_cambiada(fecha.strftime("%d%m%Y")):
+                try:
+                    otra = date(int(cifras[4:]), int(cifras[2:4]), int(cifras[:2]))
+                except ValueError:
+                    continue
+                if antes <= otra <= despues:
+                    posibles.append(otra)
+        else:
+            assert parcial is not None
+            mes, anio = parcial
+            if (antes.year, antes.month) <= (anio, mes) <= (despues.year, despues.month):
+                continue
+            leida = f"{mes:02d}-{anio}"
+            posibles = []
+            for cifras in _una_cifra_cambiada(f"{mes:02d}{anio}"):
+                otro_mes, otro_anio = int(cifras[:2]), int(cifras[2:])
+                if 1 <= otro_mes <= 12 and (antes.year, antes.month) <= (otro_anio, otro_mes) <= (despues.year, despues.month):
+                    posibles.append((otro_mes, otro_anio))
+        if len(posibles) == 1:
+            nueva = posibles[0]
+            dicha = f"{nueva:%d-%m-%Y}" if isinstance(nueva, date) else f"{nueva[0]:02d}-{nueva[1]}"
+            cambios.append(
+                (
+                    indice,
+                    nueva,
+                    f"la fecha se leyó {leida}, fuera del orden del libro ({entre}); cambiando una sola cifra "
+                    f"sólo cabe el {dicha}: revísela en el papel",
+                )
+            )
+        else:
+            cambios.append(
+                (
+                    indice,
+                    None,
+                    f"la fecha {leida} cae fuera del orden del libro ({entre}) y "
+                    f"{'ninguna fecha con una cifra cambiada cabe' if not posibles else 'caben varias con una cifra cambiada'}: "
+                    "revísela en el papel",
+                )
+            )
+    return cambios

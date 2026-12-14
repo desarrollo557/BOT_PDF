@@ -463,6 +463,31 @@ def _partido_por_las_puntas(
     return replace(result, groups=grupos), partidas
 
 
+def _con_el_anio_que_falta(result: GroupingResult, textos: dict[int, str]) -> tuple[GroupingResult, dict[int, str]]:
+    """Cada resolución que salió sin año, con el de su papel o el de su serie (``codigos_con_su_anio``).
+
+    Lo que cambia va a Revisión con su motivo, por la hoja que la abre.
+    """
+    from ..domain.serie_del_legajo import anio_de_su_papel, codigos_con_su_anio
+
+    grupos = list(result.groups)
+    anios = [
+        anio_de_su_papel([textos.get(pagina, "") for pagina in grupo.page_numbers])
+        if re.fullmatch(r"\d+( BIS)?", grupo.code.value or "")
+        else None
+        for grupo in grupos
+    ]
+    cambios = codigos_con_su_anio([grupo.code.value for grupo in grupos], anios)
+    if not cambios:
+        return result, {}
+    motivos: dict[int, str] = {}
+    for indice, valor, nota in cambios:
+        grupo = grupos[indice]
+        grupos[indice] = replace(grupo, code=ResolutionCode(value=valor, raw=grupo.code.raw))
+        motivos[min(grupo.page_numbers)] = nota
+    return replace(result, groups=grupos), motivos
+
+
 class ProcessDocument:
     """Read a PDF, decide who owns every page, and write one file per resolution."""
 
@@ -538,7 +563,9 @@ class ProcessDocument:
             # El consecutivo de las resoluciones (el operador, 2026-12-02): en un
             # libro que va seguido, la que rompe el orden va anexa a la anterior.
             result, por_el_consecutivo = anexadas_por_el_consecutivo(result)
-            por_las_puntas = {**por_las_puntas, **por_el_consecutivo}
+            # Y el número que el corte dejó sin su año: «0005» es la «005-1962» (2026-12-14).
+            result, por_el_anio = _con_el_anio_que_falta(result, leidas)
+            por_las_puntas = {**por_las_puntas, **por_el_consecutivo, **por_el_anio}
             result = self._describir_el_legajo(result, source)
             result = self._certeza_del_legajo(result, source)
 

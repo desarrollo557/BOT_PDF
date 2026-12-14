@@ -105,6 +105,7 @@ from ..domain.acta_grado import (
     casa_con_el_orden,
     cedulas_con_zoom,
     completar_acta,
+    con_la_fecha_al_final,
     con_la_franja,
     datos_de_la_ia,
     dia_de_la_ceremonia,
@@ -161,6 +162,7 @@ from ..domain.acta_grado import (
     sin_quien_firma,
     sospechosas_de_anuladas,
     titulo_del_examen,
+    titulos_del_examen,
     voto_de_tres_lecturas,
 )
 from ..domain.acta_grado import (
@@ -284,7 +286,7 @@ from ..domain.nombres import (
     sin_perder_conocidas,
     zona_del_nombre,
 )
-from ..domain.orden_de_las_fechas import juzgar_el_orden
+from ..domain.orden_de_las_fechas import fechas_que_rompen_el_orden, juzgar_el_orden
 from ..domain.orden_por_el_folio import tramos_seguidos
 from ..domain.piezas_de_acta import (
     ACTA,
@@ -1145,16 +1147,25 @@ def dos_personas_pegadas(palabras: Sequence[str]) -> bool:
     una palabra que es nombre de pila y apellido a la vez -- «MARTIN», «DAVID»
     -- no decide.
     """
+    return _corte_entre_dos_personas(palabras) is not None
+
+
+def _corte_entre_dos_personas(palabras: Sequence[str]) -> int | None:
+    """Dónde empieza la segunda persona de ``dos_personas_pegadas``; ``None`` si son una."""
     de_pila, apellidos = _nombres_del_archivo()
     solo_de_pila = [p in de_pila and p not in apellidos for p in palabras]
     solo_apellido = [p in apellidos and p not in de_pila for p in palabras]
     if not palabras or not solo_de_pila[0]:
-        return False
-    return any(
-        solo_de_pila[otra]
-        and solo_apellido[otra - 1]
-        and any(solo_apellido[despues] for despues in range(otra + 1, len(palabras)))
-        for otra in range(2, len(palabras))
+        return None
+    return next(
+        (
+            otra
+            for otra in range(2, len(palabras))
+            if solo_de_pila[otra]
+            and solo_apellido[otra - 1]
+            and any(solo_apellido[despues] for despues in range(otra + 1, len(palabras)))
+        ),
+        None,
     )
 
 
@@ -1209,13 +1220,25 @@ def tipo_del_documento_de_varios(fila: FilaDeActa) -> str:
     del que imprimía su título («ACTA DE GRADO ESPECIAL», «ACTA DE GRADO
     COLECTIVO»), que en este libro también llevan actas de un solo alumno.
     """
-    from ..domain.acta_grado import examen_del_libro
+    from ..domain.acta_grado import (
+        es_titulo_de_la_persona,
+        examen_del_libro,
+        tipo_y_materia_del_examen,
+    )
 
     titulo = _leido(fila.titulo)
+    # El examen con su nombre oficial y sin su materia: «EXAMEN SUPLETORIO DE
+    # FISIOLOGIA HUMANA» rompía el bloque y salía «EXAMEN SUPLETORIO - NOMBRE»,
+    # sin «VARIOS ESTUDIANTES» (UPD3859689 hoja 40, 2026-12-14).
+    if (examen := tipo_y_materia_del_examen(titulo)) is not None:
+        return examen[0]
     if titulo and re.search(r"PREPARATORI|\bEXAMEN\b|SUPLETORI|HABILITACION|REVALIDACION", titulo):
         return titulo
     libro = re.split(r"[\\/]", str(fila.archivo or ""))[-1]
     if es_acta_de_examen(fila.acta):
+        if titulo and not es_titulo_de_la_persona(titulo):
+            # Una materia -- «QUIMICA GENERAL» -- no es el tipo del examen: el del libro.
+            return examen_del_libro(libro) or titulo
         return titulo or examen_del_libro(libro) or "EXAMEN DE GRADO"
     return examen_del_libro(libro) or ACTA_DE_GRADO_DE_VARIOS
 
@@ -2239,9 +2262,10 @@ class InventariarActa:
             # Y la última del nombre: ningún apellido que no existe y que, con
             # su «z» final, es uno conocido -- «FERNANDER» -- (2026-12-11).
             self._apellidos_reparados(lecturas)
-            # Y el libro de posesiones uniforme: una persona, una sola forma
-            # (el operador, 2026-12-14).
+            # Y el libro uniforme: una persona, una sola forma (el operador,
+            # 2026-12-14), y cada fecha en el orden del libro.
             self._personas_del_libro(lecturas)
+            self._fechas_del_orden_del_libro(lecturas)
             self._report(
                 ProgressEvent(
                     stage=Stage.IDENTIFYING,
@@ -3481,15 +3505,22 @@ class InventariarActa:
             _con_la_duda(diligencias[indice], nota)
 
     def _personas_del_libro(self, lecturas: list[_Lectura]) -> None:
-        """Una persona, una sola forma en todo el libro de posesiones (``una_forma_por_persona``, 2026-12-14).
+        """Una persona, una sola forma en todo el libro de actas (``una_forma_por_persona``, 2026-12-14).
 
         «ALFEDRO PINZUELA» en una hoja y «ALFREDO PINZUELA» en otra: queda la
         forma confirmada o la de más palabras conocidas, y va a Revisión como
-        corregida, con lo leído.
+        corregida, con lo leído. Primero en el libro de posesiones; el mismo
+        día, a pedido del operador, en todo libro de actas de personas: los
+        exámenes de UPD3859689 traían nueve personas con dos formas, como
+        «JOSE RUIZ» y «TOSE RUIZ». El acta de varios alumnos no: no lleva el nombre de uno.
         """
         from ..domain.padron import IndiceDelPadron
 
-        diligencias = [lectura for lectura in lecturas if es_diligencia(lectura.acta.titulo)]
+        diligencias = [
+            lectura
+            for lectura in lecturas
+            if lectura.acta.nombre and not lectura.tramo.ceremonia and not lectura.colectiva
+        ]
         if len(diligencias) < 2:
             return
         conocidas = nombres_conocidos() | IndiceDelPadron(list(getattr(self._padron, "personas", []) or [])).palabras
@@ -3506,6 +3537,33 @@ class InventariarActa:
                 "motivo": nota,
             }
             lectura.acta = replace(lectura.acta, nombre=forma)
+            _con_la_duda(lectura, nota)
+
+    @staticmethod
+    def _fechas_del_orden_del_libro(lecturas: list[_Lectura]) -> None:
+        """La fecha del acta de consejo que rompe el orden del libro, con la única que cabe cambiando una cifra.
+
+        El operador, 2026-12-14, ante UPD3859693: el año o el mes escritos a
+        mano se leen con una cifra cambiada -- el 16-02-1936 entre dos de 1934,
+        el «09-1936» entre dos de 1934 -- y el libro va en orden
+        (``fechas_que_rompen_el_orden``). También la que sólo dice el mes y el
+        año. Lo que se cambia, y lo que no se puede cambiar, va a Revisión.
+        Sólo las actas de consejo: el libro de grado tiene su relectura
+        (``_fechas_fuera_del_orden``).
+        """
+        actas = [lectura for lectura in lecturas if lectura.acta.rotulo == "ACTA" and not lectura.tramo.ceremonia]
+        if len(actas) < 3:
+            return
+        parciales: list[tuple[int, int] | None] = []
+        for lectura in actas:
+            hallada = re.fullmatch(r"(\d{2})-(\d{4})", lectura.fecha_parcial or "")
+            parciales.append((int(hallada.group(1)), int(hallada.group(2))) if hallada else None)
+        for indice, nueva, nota in fechas_que_rompen_el_orden([lectura.acta.fecha for lectura in actas], parciales):
+            lectura = actas[indice]
+            if isinstance(nueva, date):
+                lectura.acta = replace(lectura.acta, fecha=nueva, dia_impreso=None)
+            elif nueva is not None:
+                lectura.fecha_parcial = f"{nueva[0]:02d}-{nueva[1]}"
             _con_la_duda(lectura, nota)
 
     @staticmethod
@@ -5857,6 +5915,13 @@ class InventariarActa:
             actual = getattr(acta, campo)
             if campo == "titulo" and actual is not None and not es_un_titulo(actual):
                 actual = None  # «FAIMA», «FECHA»: un pedazo de otro renglón, no un título
+            if campo == "titulo" and actual is not None:
+                # El OCR leyó el examen y la IA su materia: las dos tienen razón (2026-12-14).
+                juntos, _, nota_del_examen = titulos_del_examen(actual, getattr(de_la_ia, campo))
+                if nota_del_examen:
+                    cambios[campo] = juntos
+                    lectura.razonado.append(nota_del_examen)
+                    continue
             apoyos = sum(
                 1
                 for otra in gratuitas
@@ -6702,6 +6767,7 @@ def _las_de_varios_alumnos(lecturas: list[_Lectura], paginas: Sequence[str] = ()
             for alumno in alumnos
             if es_alumno_de_la_lista(alumno)
         ]
+        alumnos = _sin_personas_pegadas(lectura, alumnos)
         if len(alumnos) < 2:
             alumnos = []
         if not alumnos:
@@ -6741,6 +6807,29 @@ def _las_de_varios_alumnos(lecturas: list[_Lectura], paginas: Sequence[str] = ()
             lectura.graduados = [
                 GraduadoDelActa(orden=orden, nombre=nombre, puesto=orden) for orden, nombre in enumerate(alumnos, start=1)
             ]
+
+
+def _sin_personas_pegadas(lectura: _Lectura, alumnos: list[str]) -> list[str]:
+    """La lista de alumnos con cada persona en su renglón: la que la lectura juntó con otra, partida.
+
+    «TELMO LARA RAFAEL PINO» son dos alumnos (UPD3859689 hoja 229,
+    2026-12-14), y el primero nombra el PDF del acta. Se parten
+    (``dos_personas_pegadas``) y va a Revisión: el corte se razonó, no se leyó.
+    """
+    partidos: list[str] = []
+    for alumno in alumnos:
+        palabras = alumno.split()
+        if (corte := _corte_entre_dos_personas(palabras)) is None:
+            partidos.append(alumno)
+            continue
+        dos = (" ".join(palabras[:corte]), " ".join(palabras[corte:]))
+        partidos.extend(dos)
+        _con_la_duda(
+            lectura,
+            f"el alumno «{alumno}» son dos personas juntas en la lectura: «{dos[0]}» y «{dos[1]}»; "
+            "revíselo en el papel",
+        )
+    return partidos
 
 
 def _alumnos_de_sus_otras_hojas(lectura: _Lectura, paginas: Sequence[str]) -> list[str]:
@@ -7511,9 +7600,10 @@ def _con_el_estandar(
         anios=anios,
         del_papel=[_lo_del_papel(primera_de.get(sesion.orden), (textos or {}).get(sesion.orden, "")) for sesion in sesiones],
     )
+    # La fecha al final, tras la materia (el operador, 2026-12-14).
     nuevas = [
-        replace(sesion, nombre=nombre) if nombre != sesion.nombre else sesion
-        for sesion, nombre in zip(sesiones, asegurada.nombres, strict=True)
+        replace(sesion, nombre=nombre) if (nombre := con_la_fecha_al_final(dado)) != sesion.nombre else sesion
+        for sesion, dado in zip(sesiones, asegurada.nombres, strict=True)
     ]
     motivos_de: dict[int, list[str]] = {}
     for sesion, antes, es_de_grado in zip(nuevas, sesiones, de_grado, strict=True):

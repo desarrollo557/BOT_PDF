@@ -457,13 +457,18 @@ class TestDiplomas:
 
 
 class TestResoluciones:
-    def test_las_hojas_previas_con_un_titulo_simple_llevan_sus_paginas(self):
+    def test_las_hojas_previas_van_con_su_titulo_sin_paginas(self):
+        # Nada de PAGINAS en el nombre (2026-12-11); sin título, «PORTADA» (2026-12-14).
         from resolutions.application.resolution_fuid import asunto
         from resolutions.domain.grouping import PageGroup
         from resolutions.domain.resolution_code import ResolutionCode
 
         previas = PageGroup(code=ResolutionCode.parse("PREVIAS-1"), page_numbers=[1, 2], title="CONSTANCIA")
-        assert asunto(previas) == "CONSTANCIA - PAGINAS 1-2"
+        assert asunto(previas) == "CONSTANCIA"
+        sin_titulo = PageGroup(code=ResolutionCode.parse("PREVIAS-1"), page_numbers=[1, 2])
+        assert asunto(sin_titulo, nombre_del_archivo="UPD1 RESOLUCION N 1 AL 24.pdf") == "PORTADA"
+        membrete = PageGroup(code=ResolutionCode.parse("PREVIAS-1"), page_numbers=[1], title="UNIVERSIDAD DE CARTAGENA")
+        assert asunto(membrete) == "PORTADA"
         resolucion = PageGroup(code=ResolutionCode.parse("007-1998"), page_numbers=[3, 4])
         assert asunto(resolucion) == "RESOLUCION 007-1998"
 

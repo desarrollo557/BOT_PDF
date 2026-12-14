@@ -3136,6 +3136,104 @@ _ASIGNATURA_DEL_EXAMEN = re.compile(
 )
 
 
+#: El examen dicho sin la palabra «EXAMEN»: «HABILITACION EN EL CURSO DE HIGIENE».
+_EXAMEN_SIN_LA_PALABRA = re.compile(r"^(SUPLETORIO|HABILITACION|REVALIDACION|REVISION|ADMISION|SUFICIENCIA)\b")
+#: Lo que el papel pone entre el examen y su materia: «DE», «EN EL CURSO DE», «DE LA ASIGNATURA DE».
+_ENTRE_EL_EXAMEN_Y_SU_MATERIA = frozenset({"DE", "DEL", "EN", "EL", "LA", "CURSO", "ASIGNATURA", "CATEDRA", "MATERIA"})
+#: Las palabras de un título profesional, de la persona que lo recibe: lo que
+#: no es una materia. «QUIMICA GENERAL» es una materia; «QUIMICO FARMACEUTICO», un título.
+_TITULO_DE_LA_PERSONA = re.compile(
+    r"\b(?:DOCTOR|DOCTORA|LICENCIAD[OA]|ESPECIALISTA|MAGISTER|INGENIER[OA]|ABOGAD[OA]|ODONTOLOG[OA]|"
+    r"ENFERMER[OA]|BACTERIOLOG[OA]|QUIMIC[OA]\s+FARMACEUTIC[OA]|FARMACEUTIC[OA]|PROFESIONAL|TECNOLOG[OA]|TECNICO)\b"
+)
+
+
+def tipo_y_materia_del_examen(titulo: str | None) -> tuple[str, str | None] | None:
+    """El examen oficial y su materia, de lo que se leyó como título; ``None`` si no dice un examen de éstos.
+
+    El operador, 2026-12-14, ante UPD3859689: el mismo examen salía escrito de
+    varias formas -- «EXAMEN SUPLETORIO DE FISIOLOGIA HUMANA», «HABILITACION
+    EN EL CURSO DE HIGIENE» -- y la materia, pegada al tipo, rompía el bloque
+    de varios estudiantes. Aquí el tipo con su nombre oficial y la materia
+    aparte: («EXAMEN DE HABILITACION», «HIGIENE»). Sólo los exámenes que no
+    gradúan y no son el anual: el anual y el preparatorio tienen su forma.
+    """
+    plano = " ".join(re.sub(r"[^A-Z ]", " ", _plano(titulo or "")).split())
+    if not plano:
+        return None
+    if (hallado := _OTRO_EXAMEN.search(plano)) is not None:
+        tipo = _el_otro_examen(hallado)
+        if tipo == EXAMEN_ANUAL:
+            return None
+        resto = plano[hallado.end() :].split()
+    elif (sin_la_palabra := _EXAMEN_SIN_LA_PALABRA.match(plano)) is not None:
+        cual = sin_la_palabra.group(1)
+        tipo = "EXAMEN SUPLETORIO" if cual == "SUPLETORIO" else f"EXAMEN DE {cual}"
+        resto = plano[sin_la_palabra.end() :].split()
+    else:
+        return None
+    while resto and resto[0] in _ENTRE_EL_EXAMEN_Y_SU_MATERIA:
+        resto = resto[1:]
+    materia = " ".join(resto)
+    return tipo, (materia if len(materia) >= 3 else None)
+
+
+def es_titulo_de_la_persona(titulo: str | None) -> bool:
+    """Si lo leído es el título que recibe una persona -- «DOCTOR EN MEDICINA» -- y no una materia."""
+    return bool(_TITULO_DE_LA_PERSONA.search(_plano(titulo or "")))
+
+
+def titulos_del_examen(del_ocr: str | None, de_la_ia: str | None) -> tuple[str | None, str | None, str | None]:
+    """Los dos títulos leídos de un acta de examen, puestos de acuerdo si uno es el examen y el otro su materia.
+
+    UPD3859689 (2026-12-14): el OCR leyó «EXAMEN SUPLETORIO» y la IA «QUIMICA
+    GENERAL»; se dejaba lo de la IA, y el PDF perdía el examen y al alumno
+    («41_EXAMEN SUPLETORIO - 08-02-1946»). Si el OCR leyó un examen y la IA
+    una materia -- ni un examen ni el título de una persona --, las dos tienen
+    razón: es ese examen, de esa materia. Devuelve (del OCR, de la IA, nota);
+    con nota, los dos títulos son el mismo y la nota lo dice. Un examen contra
+    un título de grado sí se disputa: no se toca.
+    """
+    del_examen = tipo_y_materia_del_examen(del_ocr)
+    if del_examen is None or not de_la_ia or tipo_y_materia_del_examen(de_la_ia) is not None:
+        return del_ocr, de_la_ia, None
+    if es_titulo_de_la_persona(de_la_ia):
+        return del_ocr, de_la_ia, None
+    materia = " ".join(re.sub(r"[^A-Z ]", " ", _plano(de_la_ia)).split())
+    if len(materia) < 3:
+        return del_ocr, de_la_ia, None
+    juntos = f"{del_examen[0]} DE {materia}"
+    return juntos, juntos, (
+        f"el título: el OCR leyó {del_ocr} y la IA {de_la_ia}, que es su materia: queda «{juntos}»"
+    )
+
+
+#: La fecha como va en un nombre: «05-02-1946», o el mes y el año, «09-1936».
+_FECHA_EN_EL_NOMBRE = re.compile(r"^(?:\d{2}-)?\d{2}-\d{4}$")
+
+
+def con_la_fecha_al_final(nombre: str) -> str:
+    """El nombre con la fecha al final, tras la materia: «QUIÉN - QUÉ ES - DETALLE - FECHA».
+
+    «145_EXAMEN SUPLETORIO - 05-02-1946 - MEDICINA LEGAL» (UPD3859689,
+    2026-12-14): el agente del estándar añade lo que distingue al PDF en el
+    orden en que lo encuentra, y la materia quedaba detrás de la fecha. Sólo se
+    mueve si lo que la sigue es una materia: detrás del título de una persona
+    -- «ACTA DE GRADO COLECTIVA - 22-12-1966 - DOCTOR EN MEDICINA», sin alumno
+    legible -- la fecha está en el lugar de quién, y «ANULADA» va siempre al final.
+    """
+    partes = nombre.split(" - ")
+    fechas = [i for i, parte in enumerate(partes) if _FECHA_EN_EL_NOMBRE.match(parte.strip())]
+    if len(fechas) != 1 or fechas[0] in (0, len(partes) - 1):
+        return nombre
+    i = fechas[0]
+    detras = [parte for parte in partes[i + 1 :] if parte.strip().upper() != ANULADA]
+    if not detras or any(es_titulo_de_la_persona(parte) or re.search(r"\d", parte) for parte in detras):
+        return nombre
+    anulada = [parte for parte in partes[i + 1 :] if parte.strip().upper() == ANULADA]
+    return " - ".join([*partes[:i], *detras, partes[i], *anulada])
+
+
 def asignatura_del_examen(texto: str | None) -> str | None:
     """La asignatura que el acta de examen dice examinar, «BIOLOGIA GENERAL»; ``None`` si no la dice.
 
@@ -4528,7 +4626,14 @@ def especialidad_del_examen(titulo: str | None) -> str | None:
     if not titulo:
         return None
     preparatorio = _EL_PREPARATORIO.match(titulo)
-    return f"{preparatorio.group(1)} PREPARATORIO" if preparatorio else titulo
+    if preparatorio:
+        return f"{preparatorio.group(1)} PREPARATORIO"
+    # El examen con su nombre oficial y su materia en su bloque: «HABILITACION
+    # EN EL CURSO DE HIGIENE» es «EXAMEN DE HABILITACION - HIGIENE» (2026-12-14).
+    if (examen := tipo_y_materia_del_examen(titulo)) is not None:
+        tipo, materia = examen
+        return f"{tipo} - {materia}" if materia else tipo
+    return titulo
 
 
 def asunto_del_examen(
@@ -5146,7 +5251,10 @@ _NUMERO_IMPRESO_EN_EL_ENCABEZADO = re.compile(r"\bNo\.\s*(\S.*)$")
 #: Los exámenes que no gradúan: siguen «NOMBRE - QUINTO PREPARATORIO» (el
 #: operador, 2026-12-11: «examen preparatorio o anual»).
 EXAMEN_QUE_NO_GRADUA = re.compile(
-    r"PREPARATORIO|ANUAL|SUPLETORIO|REVISION|HABILITACION|SUFICIENCIA|ADMISION|OPOSICION|\bCURSO\b|\bANO\b"
+    # La revalidación tampoco gradúa: revalida una asignatura (el operador,
+    # 2026-12-14: «162_ACTA DE GRADO JORGE … - EXAMEN DE REVALIDACION»).
+    r"PREPARATORIO|ANUAL|SUPLETORIO|REVISION|HABILITACION|REVALIDACION|SUFICIENCIA|ADMISION|OPOSICION"
+    r"|\bCURSO\b|\bANO\b"
 )
 #: Lo que abre el nombre del acta de grado de una persona desde el 2026-12-14.
 ACTA_DE_GRADO = "ACTA DE GRADO"

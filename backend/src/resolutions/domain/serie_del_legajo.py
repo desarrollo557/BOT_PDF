@@ -834,3 +834,72 @@ def _una_mala_lectura(leido: int, esperado: int) -> bool:
     return damerau_levenshtein(f"{leido:03d}", f"{esperado:03d}", ceiling=CIFRAS_DE_UNA_MALA_LECTURA) <= (
         CIFRAS_DE_UNA_MALA_LECTURA
     )
+
+
+# -- el número que se quedó sin su año (2026-12-14) ----------------------------------
+
+#: El número del legajo sin su año: «0005», «0005 BIS».
+_SOLO_EL_NUMERO = re.compile(r"^(\d+)( BIS)?$")
+#: El número completo: «005-1962», «002 BIS-1963».
+_EL_NUMERO_CON_SU_ANIO = re.compile(r"^(\d+)( BIS)?-(\d{4})$")
+
+
+def codigos_con_su_anio(codigos: Sequence[str], anios_del_papel: Sequence[int | None]) -> list[tuple[int, str, str]]:
+    """El número que salió sin su año, con el de la serie: «0005» entre la 004-1962 y la 002-1963 es la «005-1962».
+
+    El operador, 2026-12-14, ante UPD3859691: «RESOLUCION 0005», «0006»,
+    «0005 BIS» y «0019» salían sin año y con cuatro cifras, entre las
+    «004-1962» y «020-1963» del mismo libro. Las partió el corte por las
+    puntas después de que la serie pusiera los años, y heredaron el número
+    tal cual de su encabezado. Aquí, con todos los códigos ya puestos: el año
+    de su papel (``anios_del_papel``) o, si no lo dice, el de la serie
+    (``anios_de_la_serie``); la BIS, el de la resolución que la precede. Y el
+    número con tres cifras, como las demás. Si nada lo sostiene, se queda.
+    Sólo en el legajo que escribe sus números con el año -- la mayoría y dos
+    por lo menos --: el que numera sin año, «00073», «00410 BIS», va así.
+
+    Devuelve (índice, código, nota) de cada uno que cambia.
+    """
+    con_su_anio = sum(1 for codigo in codigos if _EL_NUMERO_CON_SU_ANIO.match(codigo or ""))
+    sin_su_anio = sum(1 for codigo in codigos if _SOLO_EL_NUMERO.match(codigo or ""))
+    if con_su_anio < 2 or con_su_anio <= sin_su_anio:
+        return []
+    numeros: list[int | None] = []
+    anios: list[int | None] = []
+    for codigo, del_papel in zip(codigos, anios_del_papel, strict=True):
+        if (completo := _EL_NUMERO_CON_SU_ANIO.match(codigo or "")) is not None:
+            numeros.append(None if completo.group(2) else int(completo.group(1)))
+            anios.append(int(completo.group(3)))
+        elif (solo := _SOLO_EL_NUMERO.match(codigo or "")) is not None:
+            numeros.append(None if solo.group(2) else int(solo.group(1)))
+            anios.append(del_papel)
+        else:
+            numeros.append(None)
+            anios.append(None)
+    por_la_serie = anios_de_la_serie(numeros, anios)
+    usados = set(codigos)
+    cambios: list[tuple[int, str, str]] = []
+    ultimo: int | None = None
+    for indice, codigo in enumerate(codigos):
+        solo = _SOLO_EL_NUMERO.match(codigo or "")
+        anio = anios[indice] if solo and solo.group(2) else por_la_serie[indice][0]
+        if solo is not None and solo.group(2) and anio is None:
+            anio = ultimo  # la BIS va tras su resolución: su año
+        if solo is not None and anio is not None:
+            nuevo = f"{int(solo.group(1)):03d}{solo.group(2) or ''}-{anio}"
+            if nuevo not in usados:
+                usados.add(nuevo)
+                de_donde = "su papel" if anios_del_papel[indice] == anio else "la serie del legajo"
+                cambios.append(
+                    (
+                        indice,
+                        nuevo,
+                        f"el número «{codigo}» salió sin su año; el año {anio} lo dice {de_donde}: "
+                        f"va como «{nuevo}», revíselo en el papel",
+                    )
+                )
+        if (con_anio := _EL_NUMERO_CON_SU_ANIO.match(codigo or "")) is not None:
+            ultimo = int(con_anio.group(3))
+        elif anio is not None:
+            ultimo = anio
+    return cambios
