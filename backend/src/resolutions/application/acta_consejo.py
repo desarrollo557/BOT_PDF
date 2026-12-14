@@ -82,6 +82,7 @@ from ..domain.acta_grado import (
     DEDUCIDO,
     FRANJAS_DE_LA_LISTA,
     HOLGURA_DEL_ORDEN_DEL_LIBRO,
+    NOMBRE_SIN_EVIDENCIA,
     PORTADA_DEL_LIBRO,
     ROTULO_DE_CALIFICACIONES,
     ROTULO_DE_CEREMONIA,
@@ -137,6 +138,7 @@ from ..domain.acta_grado import (
     necesita_zoom,
     nombre_a_la_perfeccion,
     nombre_completo_en_la_tabla,
+    nombre_con_evidencia,
     nombre_de_la_colectiva,
     nombre_de_lo_que_no_es_un_graduado,
     nombre_del_acta_de_grado,
@@ -172,6 +174,9 @@ from ..domain.acta_grado import (
 )
 from ..domain.acta_grado import (
     SIN_DECIR as EXAMEN_SIN_DECIR,
+)
+from ..domain.acta_grado import (
+    con_alguna_palabra_conocida as _con_alguna_palabra_conocida,
 )
 from ..domain.aprendizaje import libro_de
 from ..domain.certeza_de_campos import Campo
@@ -1814,6 +1819,14 @@ class _Lectura:
     #: lectura traía, buscado a propósito (``_el_nombre_obligatorio``,
     #: 2026-12-01): nombra su PDF y su fila va a la Revisión de nombres.
     nombre_obligatorio: str | None = None
+    #: Los nombres y apellidos del padrón de la Universidad, que también son
+    #: evidencia de que lo leído es una persona (``nombre_con_evidencia``,
+    #: 2026-12-14). No los del propio libro: ahí entra lo que el bot leyó.
+    palabras_del_padron: frozenset[str] = frozenset()
+    #: Si el nombre lo trajo la relectura de la hoja con la tinta realzada: una
+    #: lectura de la misma imagen difícil, que no dice que sea una persona
+    #: («CEL ZAC», 2026-12-14). Pide evidencia (``nombre_con_evidencia``).
+    nombre_de_la_relectura: bool = False
     #: Los alumnos que nombra el acta de varios -- «por los alumnos A, B, C y
     #: D» -- (``_las_de_varios_alumnos``, 2026-12-01): no lleva el nombre de
     #: ninguno, ni se le busca uno.
@@ -3595,6 +3608,8 @@ class InventariarActa:
                     ]
                     if nuevos:
                         llenadas += 1
+                        if antes.nombre is None and lectura.acta.nombre is not None:
+                            lectura.nombre_de_la_relectura = True
                         verbo = "se leyó" if len(nuevos) == 1 else "se leyeron"
                         lectura.razonado.append(
                             f"{_enumerar(nuevos)} {verbo} en una segunda lectura de la hoja con "
@@ -4739,6 +4754,9 @@ class InventariarActa:
         # (UPD3859683 hoja 228, 2026-12-04). Con ellos también se repara el
         # apellido deformado en su «z» final, «FERNANDER» (2026-12-11).
         de_pila_conocidos = nombres_conocidos() | IndiceDelPadron(list(getattr(self._padron, "personas", []) or [])).palabras
+        del_padron = frozenset(de_pila_conocidos - nombres_conocidos())
+        for _indice, lectura in graduados:
+            lectura.palabras_del_padron = del_padron
         revisados = revisar_los_nombres(
             personas, conocidas=conocidas, padron=padron, juez=self._juez_del_nombre, control=self._control,
             avance=avance, vocabulario=de_pila_conocidos,
@@ -6181,38 +6199,9 @@ def nombres_conocidos() -> set[str]:
     return set(de_pila | apellidos)
 
 
-#: Desde cuántas letras una palabra se compara por parecido con la lista: las
-#: cortas se parecen a cualquiera («LEA» a LEAL), así que esas, exactas.
-LETRAS_PARA_EL_PARECIDO = 5
-#: Cuánto se tiene que parecer a un nombre de la lista: «ANTONO» es ANTONIO.
-PARECIDO_A_UN_NOMBRE_CONOCIDO = 0.85
-
-
 def con_alguna_palabra_conocida(nombre: str | None) -> bool:
-    """Si lo leído trae por lo menos un nombre o un apellido de la lista, exacto o mal leído.
-
-    El nombre que no se confirmó sólo nombra el PDF si se parece a una persona
-    también por lo que dice, no sólo por su forma: sin la IA, el OCR de la
-    letra a mano dio «PRE CAZACSAEFF», «AEE LEL» o «PRESIDGPTE DE IESIA» y los
-    35 pasaban por nombres (UPD3859688 con «Solo OCR», 2026-12-10). Ninguno trae
-    una sola palabra de la lista; un nombre de verdad casi siempre trae una.
-    """
-    conocidas = nombres_conocidos()
-    if not conocidas:
-        # Sin la lista no se puede decir que no: no se le quita el nombre a nadie.
-        return True
-    plano = unicodedata.normalize("NFD", (nombre or "").upper().replace("Ñ", "N")).encode("ascii", "ignore").decode()
-    for palabra in re.findall(r"[A-Z]{3,}", plano):
-        if palabra in conocidas:
-            return True
-        if len(palabra) < LETRAS_PARA_EL_PARECIDO:
-            continue
-        for parecida in difflib.get_close_matches(palabra, conocidas, n=3, cutoff=PARECIDO_A_UN_NOMBRE_CONOCIDO):
-            # La máquina cambia letras («SUILLERMO», GUILLERMO; «ANTONO»,
-            # ANTONIO), no le pega una delante: «TOMAR» no es OMAR.
-            if parecida[0] == palabra[0] or len(parecida) == len(palabra):
-                return True
-    return False
+    """Si lo leído trae por lo menos un nombre o un apellido de la lista hispana (``domain.acta_grado``)."""
+    return _con_alguna_palabra_conocida(nombre, nombres_conocidos())
 
 
 def _palabras_del_libro(
@@ -7845,8 +7834,12 @@ def _fila_de_grado(
             not seguro
             and es_nombre_de_persona(nombre)
             # El que las lecturas de la hoja no dan igual, además, trae un nombre
-            # conocido: si no, es el formulario mal leído (2026-12-10).
-            and (not lectura.nombre_dudoso or con_alguna_palabra_conocida(nombre))
+            # conocido, de la lista o del padrón: si no, es el formulario mal
+            # leído (2026-12-10).
+            and (
+                not lectura.nombre_dudoso
+                or _con_alguna_palabra_conocida(nombre, nombres_conocidos() | lectura.palabras_del_padron)
+            )
         ):
             # El acta lleva el nombre de su alumno en el PDF, siempre (el
             # operador, 2026-12-01: «cuando esté dedicado a un solo estudiante,
@@ -7870,6 +7863,34 @@ def _fila_de_grado(
             avisos.append(
                 f"el nombre leído «{nombre}» no es seguro: el PDF y el asunto llevan el número del acta; revíselo en el papel"
             )
+    if (
+        seguro
+        and not ceremonia
+        and nombre
+        # Lo pide el nombre que ya da qué dudar: las lecturas de la hoja no
+        # dicen igual, o lo trajo la relectura con la tinta realzada. El que se
+        # leyó limpio a la primera nombra su PDF aunque no esté en la lista --
+        # «ZOILO URQUIJO TUBARA» a máquina con «Solo OCR» (2026-12-10).
+        and (lectura.nombre_dudoso or lectura.nombre_de_la_relectura)
+        and not nombre_con_evidencia(nombre, nombres_conocidos() | lectura.palabras_del_padron, mirado=lectura.nombre_mirado)
+    ):
+        # Un nombre sin evidencia no nombra el PDF (el operador, 2026-12-14):
+        # tener forma de nombre no basta -- «CEL ZAC», «PALOIA ZAC PESDO» de la
+        # letra a mano con «Solo OCR»; el segundo pasaba por la rama «a máquina»
+        # de ``nombre_a_la_perfeccion``, que no mira si es dudoso --. Va lo que identifica el acta, y la
+        # fila, a la Revisión, con lo leído para corregirlo.
+        seguro = False
+        motivo = (
+            f"{NOMBRE_SIN_EVIDENCIA}: «{nombre}» no trae ningún nombre ni apellido conocido "
+            "y nadie lo confirmó mirando la hoja"
+        )
+        avisos = [aviso for aviso in avisos if "el PDF lo lleva igual" not in aviso]
+        avisos.append(f"{motivo}: el PDF y el asunto llevan lo que identifica el acta; revíselo en el papel")
+        lectura.revision_del_nombre = {
+            **(lectura.revision_del_nombre or {"pagina_de_la_ficha": tramo.desde, "leido": nombre, "lecturas": [nombre]}),
+            "estado": "duda",
+            "motivo": motivo,
+        }
     if lectura.anulada and not ceremonia and not lectura.colectiva:
         # El acta que su vuelto anula (1952-1959, actas 129 a 140): su nombre lo
         # dice al final, «… - ANULADA», como el de la colectiva (2026-11-28).

@@ -4876,6 +4876,69 @@ def nombre_a_la_perfeccion(
     )
 
 
+#: Desde cuántas letras una palabra se compara por parecido con la lista: las
+#: cortas se parecen a cualquiera («LEA» a LEAL), así que esas, exactas.
+LETRAS_PARA_EL_PARECIDO = 5
+#: Cuánto se tiene que parecer a un nombre de la lista: «ANTONO» es ANTONIO.
+PARECIDO_A_UN_NOMBRE_CONOCIDO = 0.85
+
+
+def con_alguna_palabra_conocida(nombre: str | None, conocidas: Collection[str]) -> bool:
+    """Si lo leído trae por lo menos un nombre o un apellido de ``conocidas``, exacto o mal leído.
+
+    El nombre que no se confirmó sólo nombra el PDF si se parece a una persona
+    también por lo que dice, no sólo por su forma: sin la IA, el OCR de la
+    letra a mano dio «PRE CAZACSAEFF», «AEE LEL» o «PRESIDGPTE DE IESIA» y los
+    35 pasaban por nombres (UPD3859688 con «Solo OCR», 2026-12-10). Ninguno trae
+    una sola palabra de la lista; un nombre de verdad casi siempre trae una.
+    Sin la lista no se puede decir que no: no se le quita el nombre a nadie.
+    """
+    if not conocidas:
+        return True
+    plano = unicodedata.normalize("NFD", (nombre or "").upper().replace("Ñ", "N")).encode("ascii", "ignore").decode()
+    for palabra in re.findall(r"[A-Z]{3,}", plano):
+        if palabra in conocidas:
+            return True
+        if len(palabra) < LETRAS_PARA_EL_PARECIDO:
+            continue
+        for parecida in difflib.get_close_matches(palabra, conocidas, n=3, cutoff=PARECIDO_A_UN_NOMBRE_CONOCIDO):
+            # La máquina cambia letras («SUILLERMO», GUILLERMO; «ANTONO»,
+            # ANTONIO), no le pega una delante: «TOMAR» no es OMAR.
+            if parecida[0] == palabra[0] or len(parecida) == len(palabra):
+                return True
+    return False
+
+
+#: Lo que dice la fila cuando el nombre leído no tiene con qué sostenerse.
+NOMBRE_SIN_EVIDENCIA = "nombre sin evidencia"
+
+
+def nombre_con_evidencia(nombre: str | None, conocidas: Collection[str], *, mirado: bool | None = None) -> bool:
+    """Si algo, además de su forma, dice que lo leído es el nombre de una persona.
+
+    El operador, 2026-12-14, ante «CEL ZAC», «PALOIA ZAC PESDO» y
+    «YCEITITULAEID ECRETAIUA DALNS NERS DEL PRESIDATE» en el PDF de un libro de
+    jurado de tesis leído con «Solo OCR»: un nombre sin evidencia no nombra el
+    PDF; va el identificador del papel y la fila, a la Revisión. Tener forma de
+    nombre (``es_nombre_de_persona``) no es evidencia: la letra a mano mal
+    leída la tiene. Lo es que lo haya confirmado quien miró la hoja -- la IA
+    en su franja o el operador (``mirado``) -- o que traiga un nombre o un
+    apellido conocido, de la lista hispana o del padrón
+    (``con_alguna_palabra_conocida``). Dos lecturas iguales no bastan: son de
+    la misma imagen y se equivocan igual («PALOIA M ZAC PESDO» dos veces).
+
+    Se le pide al nombre que ya da qué dudar -- sus lecturas no dicen igual, o
+    lo trajo la relectura con la tinta realzada --: el que se leyó limpio a la
+    primera nombra su PDF aunque no esté en la lista, porque a la lista le
+    faltan muchos de verdad (ZOILO, QUIJANO; 2026-12-10).
+    """
+    if not nombre:
+        return False
+    if mirado:
+        return True
+    return con_alguna_palabra_conocida(nombre, conocidas)
+
+
 #: Cuántas palabras propias, sin los enlaces, tiene por lo menos el nombre de un
 #: acta a máquina: el de pila y los apellidos (Secretaría 3292, 2026-11-29).
 PALABRAS_DE_UN_NOMBRE_A_MAQUINA = 3
