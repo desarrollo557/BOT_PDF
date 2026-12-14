@@ -582,7 +582,29 @@ def recortado(texto: str, cabe: int) -> str:
     nombre volvía a ser simple (2026-11-28). Se recorta por una palabra entera
     lo de delante; si ni así cabe, el corte de siempre. El acta colectiva que
     no cabe deja antes a su segundo alumno que su título (2026-12-07).
+
+    El acta de grado en su forma nueva -- «ACTA DE GRADO NO. 2 NOMBRE -
+    TITULO», la colectiva con su primero pegado al tipo (2026-12-14) -- se
+    recorta en la de siempre, con la persona en su bloque, y vuelve a su
+    forma: el título sale antes que la persona y el número no se pierde.
     """
+    if len(texto) <= cabe:
+        return texto
+    from .acta_grado import nombre_de_la_colectiva, nombre_interno_del_acta_de_grado
+
+    interno = nombre_interno_del_acta_de_grado(texto)
+    if interno != texto:
+        if _plano(texto).startswith("ACTA DE GRADO COLECTIVA"):
+            # « - » en vez de « » entre el tipo y el primero: dos letras más.
+            vuelto = nombre_de_la_colectiva(_recortado(interno, cabe + 2))
+            if len(vuelto) <= cabe:
+                return vuelto
+        elif texto.endswith(interno) and len(prefijo := texto[: -len(interno)]) + LETRAS_MINIMAS_DE_LA_CABEZA < cabe:
+            return prefijo + _recortado(interno, cabe - len(prefijo))
+    return _recortado(texto, cabe)
+
+
+def _recortado(texto: str, cabe: int) -> str:
     if len(texto) <= cabe:
         return texto
     texto = _sin_el_segundo_alumno(texto, cabe)

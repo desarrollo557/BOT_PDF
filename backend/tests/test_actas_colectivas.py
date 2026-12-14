@@ -397,12 +397,13 @@ class TestElInventario:
         assert [(s.desde, s.hasta) for s in outcome.sesiones] == [(1, 2), (2, 3), (3, 4), (5, 6)]
         # El PDF del acta de varios: «ACTA DE GRADO COLECTIVA», su número, los
         # dos primeros graduados -- nunca más -- y su título (el operador,
-        # 2026-12-03: «cuando exista más de 3, coloca como límite siempre a 2»).
+        # 2026-12-03: «cuando exista más de 3, coloca como límite siempre a 2»);
+        # el primero pegado al número, sin guion (2026-12-14).
         assert [s.nombre for s in outcome.sesiones[:3]] == [
-            "ACTA DE GRADO COLECTIVA No. 01 - KAROLAY ACEVEDO JIMENEZ - YANIS ISABEL ALVAREZ SALGADO - ENFERMERA",
-            "ACTA DE GRADO COLECTIVA No. 02 - JUAN CARLOS BECERRA SALINAS - JOSE ALEXANDER DEL ROSARIO BERMUDEZ PINEDA"
+            "ACTA DE GRADO COLECTIVA No. 01 KAROLAY ACEVEDO JIMENEZ - YANIS ISABEL ALVAREZ SALGADO - ENFERMERA",
+            "ACTA DE GRADO COLECTIVA No. 02 JUAN CARLOS BECERRA SALINAS - JOSE ALEXANDER DEL ROSARIO BERMUDEZ PINEDA"
             " - ESPECIALISTA EN SALUD OCUPACIONAL",
-            "ACTA DE GRADO COLECTIVA No. 05408120 A 05408124 - CASTILLO CASTILLA FREDDY - RAMIREZ PARRA DANNY RAFAEL - ENFERMERA",
+            "ACTA DE GRADO COLECTIVA No. 05408120 A 05408124 CASTILLO CASTILLA FREDDY - RAMIREZ PARRA DANNY RAFAEL - ENFERMERA",
         ]
         assert all(s.literal for s in outcome.sesiones)
         # Una fila por PDF (el operador, 2026-12-10): la del acta entera, y su
@@ -424,7 +425,7 @@ class TestElInventario:
         (individual,) = [f for f in outcome.filas if f.sesion == 4]
         assert individual.nombre == "NURY VARELA ESCUDERO"
         assert individual.acta_colectiva == "" and individual.cedula == "45481150"
-        assert outcome.sesiones[3].nombre.startswith("NURY VARELA ESCUDERO")
+        assert outcome.sesiones[3].nombre.startswith("ACTA DE GRADO NO. 07 NURY VARELA ESCUDERO - ")
 
     def test_sin_la_ia_de_texto_la_lista_se_lee_por_regla(self):
         outcome, _ia = _inventariar(lector=None)

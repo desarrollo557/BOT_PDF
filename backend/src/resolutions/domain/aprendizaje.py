@@ -432,10 +432,14 @@ def con_el_dato_cambiado(texto: str | None, campo: str, viejo: str | None, nuevo
                 return texto.replace(forma, despues.strftime(f"%d{separador}%m{separador}%Y"), 1)
         return None
     if campo == NUMERO:
-        patron = re.compile(_ROTULO_DEL_NUMERO + re.escape(str(viejo).strip()) + r"(?![\w/])", re.IGNORECASE)
-        if not patron.search(texto):
-            return None
-        return patron.sub(lambda hallado: hallado.group(1) + str(nuevo).strip(), texto, count=1)
+        # En el nombre del PDF la «/» va como «-»: «ACTA DE GRADO NO. 01-05 …»
+        # (el acta de grado con su número, 2026-12-14).
+        antes, despues = str(viejo).strip(), str(nuevo).strip()
+        for buscado, puesto in ((antes, despues), (antes.replace("/", "-"), despues.replace("/", "-"))):
+            patron = re.compile(_ROTULO_DEL_NUMERO + re.escape(buscado) + r"(?![\w/-])", re.IGNORECASE)
+            if patron.search(texto):
+                return patron.sub(lambda hallado, puesto=puesto: hallado.group(1) + puesto, texto, count=1)
+        return None
     return None
 
 

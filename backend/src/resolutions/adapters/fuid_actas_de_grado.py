@@ -63,15 +63,18 @@ from pathlib import Path
 from ..application.fuid import FuidRow
 from ..application.inventory_document import template_for
 from ..domain.acta_grado import (
+    EXAMEN_QUE_NO_GRADUA,
     asunto_del_acta_de_grado,
-    asunto_del_graduado_en_el_fuid,
     es_acta_de_examen,
     es_encabezado_con_fila,
     es_encabezado_de_lista,
     es_un_titulo,
     fecha_de_la_lista,
     fechas_extremas_de_la_lista,
+    nombre_de_la_colectiva,
     nombre_de_lo_que_no_es_un_graduado,
+    nombre_del_acta_de_grado,
+    numero_impreso_del_acta,
 )
 from ..domain.doctype import DocumentType
 from ..domain.esqueleto_de_nombres import asunto_de_la_posesion, es_nombre_de_posesion
@@ -183,27 +186,18 @@ def _rango_de_la_colectiva(rotulo: str) -> str | None:
 #: «05408120 A 05408124». No un rótulo con palabras.
 _ES_UN_NUMERO_DE_ACTA = re.compile(r"^\s*[\d/.\-]+(?:\s+BIS)?(?:\s+A\s+[\d/.\-]+(?:\s+BIS)?)?\s*$", re.IGNORECASE)
 
-#: El número tras «No.» en el encabezado del acta: «ACTA DE GRADO No. 01/05».
-_NUMERO_DEL_ENCABEZADO = re.compile(r"\bNo\.\s*(\S.*)$")
-
-
 def _numero_del_acta(fila: Mapping[str, object]) -> str:
     """El número del acta tal como va impreso -- «01/05», «082-2005», «054231116» --, o vacío.
 
     Del encabezado, que lo trae con su «BIS» si lo lleva; si no, del número
     suelto que guardan las filas de antes.
     """
-    encabezado = _NUMERO_DEL_ENCABEZADO.search(str(fila.get("acta") or ""))
-    if encabezado:
-        return encabezado.group(1).strip()
-    return _leido(fila.get("numero")) or VACIO
+    return numero_impreso_del_acta(fila.get("acta"), fila.get("numero")) or VACIO
 
 
 #: Los exámenes que no gradúan: su asunto sigue siendo «NOMBRE - QUINTO
 #: PREPARATORIO» (el operador, 2026-12-11: «examen preparatorio o anual»).
-_EXAMEN_QUE_NO_GRADUA = re.compile(
-    r"PREPARATORIO|ANUAL|SUPLETORIO|REVISION|HABILITACION|SUFICIENCIA|ADMISION|OPOSICION|\bCURSO\b|\bANO\b"
-)
+_EXAMEN_QUE_NO_GRADUA = EXAMEN_QUE_NO_GRADUA
 
 #: El tipo del acta de grado de varios, el mismo que abre el nombre de su PDF.
 ACTA_DE_GRADO_COLECTIVA = "ACTA DE GRADO COLECTIVA"
@@ -293,7 +287,8 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
         # 2026-11-12). Su nota dice en qué fila están.
         folios = paginas = 0
     # El acta de grado de una persona: su asunto lleva delante «ACTA DE GRADO»
-    # y su número impreso (el operador, 2026-12-11; ``asunto_del_graduado_en_el_fuid``).
+    # y su número impreso (el operador, 2026-12-11), con su título al final: el
+    # mismo texto que su PDF (2026-12-14; ``nombre_del_acta_de_grado``).
     de_un_graduado = False
     if fila.get("del_acta_entera"):
         # El acta de varios: una fila por PDF (el operador, 2026-12-07 con
@@ -302,7 +297,11 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
         # número del acta si el papel lo imprime -- la colectiva con rango,
         # «05408120 A 05408124», el primero y en hasta el último --; hasta,
         # vacío si no, porque el acta es de varios y no hay una cédula suya.
-        asunto = nombre_del_pdf(fila) or _nombre_que_tendria_su_pdf(fila) or asunto_del_acta_de_grado(fila)
+        # Sin PDF, el nombre que tendría, con la forma de entrega de la colectiva
+        # (el operador, 2026-12-14; ``nombre_de_la_colectiva``).
+        asunto = nombre_del_pdf(fila) or nombre_de_la_colectiva(
+            _nombre_que_tendria_su_pdf(fila) or asunto_del_acta_de_grado(fila)
+        )
         rango = _rango_de_la_colectiva(str(fila.get("acta_colectiva") or "")) if fila.get("acta_colectiva") else None
         if rango and not _ES_UN_NUMERO_DE_ACTA.match(rango):
             # El rótulo del examen de varios es su tipo -- «EXAMEN SUPLETORIO»,
@@ -379,7 +378,7 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
         # 11-02-1926» y su PDF «EXAMEN DE REVISION VARIOS ESTUDIANTES - 11-02-1926».
         asunto = del_pdf
     if de_un_graduado and not es_nombre_de_posesion(asunto):
-        asunto = asunto_del_graduado_en_el_fuid(asunto, desde_hasta[0])
+        asunto = nombre_del_acta_de_grado(asunto, desde_hasta[0])
     if es_nombre_de_posesion(asunto):
         # La posesión (el operador, 2026-12-11): «POSESION <persona> CARGO
         # <cargo>»; desde, el número de la diligencia; hasta, la cédula. Lo que

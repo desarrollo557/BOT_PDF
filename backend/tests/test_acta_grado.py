@@ -135,20 +135,18 @@ class TestElPdfSeLlamaComoSuAsunto:
         informe = trabajo._acta_consejo_job(payload, grado=True)
 
         nombres = sorted(salida.rsplit("/", 1)[-1] for salida in informe["outputs"])
-        assert "02_MARTHA LUCIA HERRERA VILLAMIZAR - ESPECIALISTA EN GESTION DE LA CALIDAD Y AUDITORIA EN SALUD.pdf" in nombres
-        assert "03_ANDRES FELIPE BALLESTAS MENDOZA - ENFERMERO.pdf" in nombres
-        # Y el asunto de cada fila del FUID sale de su PDF: una fila por PDF,
-        # también la hoja de la ceremonia (2026-12-10); el del graduado, «ACTA
-        # DE GRADO No. N NOMBRE» (el operador, 2026-12-11).
-        from resolutions.domain.acta_grado import asunto_del_graduado_en_el_fuid
-
+        # «ACTA DE GRADO NO. N NOMBRE - TITULO», con el número impreso (el
+        # operador, 2026-12-14); la «/» no vale en un archivo.
+        assert (
+            "02_ACTA DE GRADO NO. 01-05 MARTHA LUCIA HERRERA VILLAMIZAR - ESPECIALISTA EN GESTION DE LA CALIDAD Y AUDITORIA EN SALUD.pdf"
+            in nombres
+        )
+        assert "03_ACTA DE GRADO NO. 054231116 ANDRES FELIPE BALLESTAS MENDOZA - ENFERMERO.pdf" in nombres
+        # Y el asunto de cada fila del FUID es su PDF sin el orden: una fila por
+        # PDF, también la hoja de la ceremonia (2026-12-10).
         filas = filas_del_fuid(informe["inventario_actas"])
         de_los_pdf = [nombre[3:-4] for nombre in nombres]
-        assert len(filas) == len(de_los_pdf)
-        for fila in filas:
-            assert fila.asunto in de_los_pdf or any(
-                asunto_del_graduado_en_el_fuid(pdf, fila.consecutivo_inicial) == fila.asunto for pdf in de_los_pdf
-            )
+        assert sorted(fila.asunto for fila in filas) == sorted(de_los_pdf)
 
 
 class TestElAgenteRevisaElLibro:
@@ -572,10 +570,11 @@ class TestElFuidDeGrado:
         assert listado[0] == 1 and listado[8] == "UPD3859821"
         assert listado[3] == "N/A" and listado[4] == "N/A"  # Ninguna celda en blanco: lo que no se sabe, «N/A» (el operador, 2026-12-11).
         fila = [hoja.cell(15, columna).value for columna in range(1, 17)]
-        # El operador (2026-12-11): el asunto, «ACTA DE GRADO No. N NOMBRE»;
-        # desde, el número del acta tal como va impreso; hasta, la cédula.
+        # El operador (2026-12-14): el asunto, «ACTA DE GRADO NO. N NOMBRE -
+        # TITULO», igual a su PDF; desde, el número del acta tal como va
+        # impreso; hasta, la cédula.
         assert fila[:12] == [
-            2, "N/A", "ACTA DE GRADO No. 01/05 MARTHA LUCIA HERRERA VILLAMIZAR",
+            2, "N/A", "ACTA DE GRADO NO. 01-05 MARTHA LUCIA HERRERA VILLAMIZAR - ESPECIALISTA EN GESTION DE LA CALIDAD Y AUDITORIA EN SALUD",
             "01/05", "39692338", "03/03/2005", "03/03/2005", "00C003292", "UPD3859821", "N/A", "N/A", 1,
         ]
         # Sin la IA el folio manuscrito no se lee: N/A en las dos columnas.
@@ -616,7 +615,7 @@ class TestElFuidDeGrado:
 
         fila = {**{k: "" for k in ("carpeta", "archivo")}, "acta": "N/A", "nombre": "ANA RUIZ", "titulo": "ENFERMERA", "tipo": "ACTA DE GRADO"}
         hecha = filas_del_fuid([fila])[0]
-        assert hecha.asunto == "ACTA DE GRADO ANA RUIZ"
+        assert hecha.asunto == "ACTA DE GRADO ANA RUIZ - ENFERMERA"
         assert (hecha.consecutivo_inicial, hecha.consecutivo_final) == ("", "")
 
     def test_el_numero_va_como_esta_impreso_y_el_de_las_filas_de_antes_tambien(self):
@@ -637,7 +636,7 @@ class TestElFuidDeGrado:
             FilaDeActa,
             nombre_de_la_sesion,
         )
-        from resolutions.domain.acta_grado import asunto_del_graduado_en_el_fuid
+        from resolutions.domain.acta_grado import nombre_del_acta_de_grado
 
         for nombre, titulo, cedula in (
             ("MARTHA LUCIA HERRERA VILLAMIZAR", "ESPECIALISTA EN GESTION DE LA CALIDAD", "39692338"),
@@ -654,7 +653,7 @@ class TestElFuidDeGrado:
 
             convertida = fila_del_fuid(asdict(fila))
             del_pdf = nombre_de_la_sesion(fila)
-            assert convertida.asunto == asunto_del_graduado_en_el_fuid(del_pdf, convertida.consecutivo_inicial)
+            assert convertida.asunto == nombre_del_acta_de_grado(del_pdf, convertida.consecutivo_inicial)
 
 
 class TestElFolioManuscrito:
@@ -1378,7 +1377,7 @@ class TestElFuidDeLosExamenes:
                 titulo="DOCTOR EN MEDICINA Y CIRUGIA", folio_inicial=44, folio_final=45, pagina_final=5,
             )
         )
-        assert fila.asunto == "ACTA DE GRADO RAMON BENITO PEROLFO VIANA"
+        assert fila.asunto == "ACTA DE GRADO RAMON BENITO PEROLFO VIANA - DOCTOR EN MEDICINA Y CIRUGIA"
         assert (fila.consecutivo_inicial, fila.consecutivo_final, fila.folios) == ("", "", 2)
 
     def test_sin_cual_preparatorio_ni_folio(self):
@@ -1400,7 +1399,7 @@ class TestElFuidDeLosExamenes:
                 titulo="DOCTOR EN ODONTOLOGIA", folio_inicial=79, folio_final=79, fecha="20-11-1962",
             )
         )
-        assert fila.asunto == "ACTA DE GRADO No. 132 RODRIGO ANDRES PALACIO RUIZ"
+        assert fila.asunto == "ACTA DE GRADO NO. 132 RODRIGO ANDRES PALACIO RUIZ - DOCTOR EN ODONTOLOGIA"
         assert (fila.consecutivo_inicial, fila.consecutivo_final) == ("132", "")
         assert (fila.fecha_inicial, fila.fecha_final) == ("20/11/1962", "20/11/1962")
 
@@ -1433,7 +1432,7 @@ class TestElFuidDeLosExamenes:
         fila = fila_del_fuid(
             self.fila(acta="ACTA DE GRADO No. 01/05", nombre="MARTHA LUCIA HERRERA", titulo="ENFERMERA", cedula="123456")
         )
-        assert fila.asunto == "ACTA DE GRADO No. 01/05 MARTHA LUCIA HERRERA"
+        assert fila.asunto == "ACTA DE GRADO NO. 01-05 MARTHA LUCIA HERRERA - ENFERMERA"
         assert (fila.consecutivo_inicial, fila.consecutivo_final) == ("01/05", "123456")
 
 

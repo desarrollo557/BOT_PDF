@@ -269,10 +269,11 @@ def con_el_nombre_cambiado(texto: str | None, viejo: str | None, nuevo: str | No
     return None
 
 
-#: La persona en «ACTA DE GRADO [No. N] NOMBRE [ANULADA]» y «POSESION NOMBRE CARGO …».
+#: La persona en «ACTA DE GRADO [NO. N] NOMBRE[ - TITULO][ - ANULADA]» y «POSESION NOMBRE CARGO …».
 _DEL_ASUNTO_DE_UNA_PERSONA = re.compile(
-    r"^(?:ACTA DE GRADO(?: No\. \S+)? (?P<persona>[^-]+?)(?: ANULADA)?"
-    r"|POSESION (?P<poseido>[^-]+?) CARGO .*)$"
+    r"^(?:ACTA DE GRADO(?! COLECTIVA)(?: NO\. \S+)? (?P<persona>[^-\d]+?)(?: ANULADA)?(?: - .*)?"
+    r"|POSESION (?P<poseido>[^-]+?) CARGO .*)$",
+    re.IGNORECASE,
 )
 
 

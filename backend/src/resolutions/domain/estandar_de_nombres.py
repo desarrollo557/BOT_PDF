@@ -61,6 +61,7 @@ from .acta_grado import (
     empieza_por_su_grado,
     es_nombre_de_persona,
     es_un_titulo,
+    nombre_interno_del_acta_de_grado,
 )
 from .esqueleto_de_nombres import (
     CARGO_ILEGIBLE,
@@ -149,7 +150,11 @@ def _plano(texto: str) -> str:
 
 
 def _partes(nombre: str) -> list[str]:
-    return [parte.strip() for parte in _plano(raiz_del_nombre(nombre)).split(" - ") if parte.strip()]
+    # El acta de grado en su forma nueva -- «ACTA DE GRADO NO. 2 NOMBRE - TITULO»,
+    # la colectiva con su primero pegado al tipo (el operador, 2026-12-14) -- se
+    # mide en la de siempre, con la persona en su bloque: no es una forma ajena.
+    raiz = nombre_interno_del_acta_de_grado(raiz_del_nombre(nombre))
+    return [parte.strip() for parte in _plano(raiz).split(" - ") if parte.strip()]
 
 
 def titulo_canonico(titulo: str | None, del_libro: Collection[str]) -> str | None:
@@ -749,7 +754,8 @@ def faltas_del_archivo(
     del libro (``anios``). ``conocidas``, los nombres y apellidos que se saben:
     PAZ o BOLIVAR en un nombre son de una persona.
     """
-    raiz = _MES_DELANTE.sub("", raiz_del_nombre(archivo))
+    # El acta de grado en su forma nueva se mide en la de siempre (``_partes``).
+    raiz = nombre_interno_del_acta_de_grado(_MES_DELANTE.sub("", raiz_del_nombre(archivo)))
     if not raiz:
         return [FaltaAlEstandar(GENERICO, "el PDF no tiene nombre")]
     faltas: list[FaltaAlEstandar] = []

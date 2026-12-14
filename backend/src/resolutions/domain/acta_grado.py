@@ -5078,31 +5078,140 @@ def nombre_de_lo_que_no_es_un_graduado(fila: Mapping[str, object]) -> str:
     return con_identificador(nombre, fecha=fecha, paginas=(fila.get("pagina_inicial"), fila.get("pagina_final")))
 
 
-def asunto_del_graduado_en_el_fuid(asunto: str, numero: str | None = None) -> str:
-    """El asunto del acta de grado de una persona en el FUID: «ACTA DE GRADO No. 2 PEDRO PEREZ».
+#: El número del acta en su encabezado, con lo que lo sigue: «ACTA DE GRADO No. 01/05 BIS».
+_NUMERO_IMPRESO_EN_EL_ENCABEZADO = re.compile(r"\bNo\.\s*(\S.*)$")
+#: Los exámenes que no gradúan: siguen «NOMBRE - QUINTO PREPARATORIO» (el
+#: operador, 2026-12-11: «examen preparatorio o anual»).
+EXAMEN_QUE_NO_GRADUA = re.compile(
+    r"PREPARATORIO|ANUAL|SUPLETORIO|REVISION|HABILITACION|SUFICIENCIA|ADMISION|OPOSICION|\bCURSO\b|\bANO\b"
+)
+#: Lo que abre el nombre del acta de grado de una persona desde el 2026-12-14.
+ACTA_DE_GRADO = "ACTA DE GRADO"
+#: El acta de grado de una persona en su forma nueva: «ACTA DE GRADO NO. 2 PEDRO PEREZ - …».
+_ACTA_DE_GRADO_DE_UNA_PERSONA = re.compile(
+    r"^ACTA DE GRADO(?: NO\. (?P<numero>\S+))? (?P<persona>[^\d\s-][^\d]*?)(?P<resto>(?: - .*)?)$", re.IGNORECASE
+)
+#: La colectiva en su forma nueva: «ACTA DE GRADO COLECTIVA NO. 3 LARA PINO TOMAS - …».
+_COLECTIVA_CON_SU_PRIMERO = re.compile(
+    r"^(?P<tipo>ACTA DE GRADO COLECTIVA(?: NO\. \S+(?: A \S+)?)?) (?P<primero>[^\d\s-][^\d]*?)(?P<resto>(?: - .*)?)$",
+    re.IGNORECASE,
+)
 
-    El operador, 2026-12-11: «cuando exista un acta de grado y esa acta tenga
-    número… 'ACTA DE GRADO + # + NOMBRE'; cuando no tenga número, simplemente
-    'ACTA DE GRADO + NOMBRE'; eso es en el asunto». Sale del asunto de siempre,
-    el nombre de su PDF -- «PEDRO PEREZ - DOCTOR EN MEDICINA» --, que no
-    cambia: la persona es la misma que ve el operador en la carpeta. El número
-    es el impreso (``numero``, el de «desde»); nunca uno deducido. Sin persona
-    legible el asunto sigue siendo lo que identifica el acta, tal cual. La
-    anulada lo dice al final.
+
+def numero_impreso_del_acta(acta: object, numero: object = None) -> str:
+    """El número del acta tal como va impreso -- «01/05», «082-2005», «054231116» --, o vacío.
+
+    Del encabezado, que lo trae con su «BIS» si lo lleva; si no, del número
+    suelto que guardan las filas de antes. Lo usan el nombre del PDF y el
+    «desde» del FUID: los dos dicen el mismo número.
     """
-    partes = [parte.strip() for parte in asunto.split(" - ")]
-    persona = partes[0]
+    encabezado = _NUMERO_IMPRESO_EN_EL_ENCABEZADO.search(str(acta or ""))
+    if encabezado:
+        return encabezado.group(1).strip()
+    return _leido(numero) or ""
+
+
+def nombre_del_acta_de_grado(nombre: str, numero: str | None = None) -> str:
+    """«ACTA DE GRADO NO. 2 PEDRO PEREZ - DOCTOR EN MEDICINA»: el PDF del acta de grado de una persona y su asunto.
+
+    El operador, 2026-12-11, para el asunto del FUID: «'ACTA DE GRADO + # +
+    NOMBRE'; cuando no tenga número, simplemente 'ACTA DE GRADO + NOMBRE'». Y
+    el 2026-12-14, para el PDF: «de ahora las actas de grado se llamarán acta
+    de grado número y el nombre de la persona», con el título al final y el
+    asunto igual al PDF. Sale del nombre de siempre, «PEDRO PEREZ - DOCTOR EN
+    MEDICINA», que es con el que razonan el agente del estándar y el recorte:
+    la forma nueva se pone al final. El número es el impreso (``numero``,
+    ``numero_impreso_del_acta``); nunca uno deducido. Sin persona legible, lo
+    que identifica el acta, tal cual. La anulada lo dice al final. Sólo lo
+    que gradúa (``_es_de_grado``): el examen final que confiere el título sí,
+    el preparatorio, la posesión o el jurado de tesis no. Idempotente: lo que
+    ya tiene la forma nueva no cambia.
+
+    En mayúsculas y sin «/» -- «NO. 01-05» --, como queda el archivo
+    (``naming``), para que el asunto sea idéntico al PDF.
+    """
+    partes = [parte.strip() for parte in nombre.split(" - ")]
+    persona, resto = partes[0], partes[1:]
     if (
         not persona
         or re.search(r"\d", persona)
-        or persona.upper().startswith(("ACTA", "COPIA", "EXAMEN"))
+        or persona.upper().startswith(("ACTA", "COPIA", "EXAMEN", "POSESION"))
         or not es_nombre_de_persona(persona)
     ):
-        return asunto
-    anulada = len(partes) > 1 and partes[-1].upper() == ANULADA
+        return nombre
+    if not _es_de_grado(resto):
+        return nombre
+    # Sin título leído iba «PEDRO PEREZ - ACTA DE GRADO» (``lo_que_es_el_papel``):
+    # delante ya lo dice.
+    resto = [parte for parte in resto if parte.upper() != ACTA_DE_GRADO]
     numero = re.sub(rf"\s*{ANULADA}$", "", (numero or "").strip(), flags=re.IGNORECASE)
-    cabeza = f"ACTA DE GRADO No. {numero}" if numero else "ACTA DE GRADO"
-    return f"{cabeza} {persona} {ANULADA}" if anulada else f"{cabeza} {persona}"
+    if numero.upper() == ANULADA or not numero.strip("0"):
+        numero = ""
+    cabeza = f"{ACTA_DE_GRADO} NO. {numero}" if numero else ACTA_DE_GRADO
+    texto = " - ".join([f"{cabeza} {persona}", *resto])
+    return sin_tildes(_NO_VALE_EN_UN_NOMBRE.sub("-", texto).strip(" .").upper())
+
+
+def _es_de_grado(resto: Sequence[str]) -> bool:
+    """Si lo que va detrás de la persona dice que el papel la gradúa: su título, o «ACTA DE GRADO» sin título leído."""
+    lo_que_dice = [_plano(parte) for parte in resto if _plano(parte) != ANULADA]
+    if any(parte.startswith((*TITULOS_QUE_NO_SON_DE_GRADO, "POSESION")) for parte in lo_que_dice):
+        return False
+    if not lo_que_dice or lo_que_dice == [ACTA_DE_GRADO]:
+        return True
+    return any(es_un_titulo(parte) and not EXAMEN_QUE_NO_GRADUA.search(parte) for parte in lo_que_dice)
+
+
+def asunto_del_graduado_en_el_fuid(asunto: str, numero: str | None = None) -> str:
+    """El asunto del acta de grado de una persona en el FUID: el mismo texto que su PDF (``nombre_del_acta_de_grado``)."""
+    return nombre_del_acta_de_grado(asunto, numero)
+
+
+def nombre_de_la_colectiva(nombre: str) -> str:
+    """«ACTA DE GRADO COLECTIVA NO. 3 LARA PINO TOMAS - VEGA RUIZ ANA - TITULO»: el primero pegado al tipo.
+
+    El operador, 2026-12-14, eligió para la colectiva el mismo formato que el
+    acta de una persona: el tipo con su número y, sin guion, el primer
+    alumno; el segundo y el título detrás. Sin alumno legible -- «ACTA DE
+    GRADO COLECTIVA - 22-12-1966 - TITULO» -- no cambia. Idempotente.
+    """
+    partes = [parte.strip() for parte in nombre.split(" - ")]
+    if len(partes) < 2 or not _plano(partes[0]).startswith(f"{ACTA_DE_GRADO} COLECTIVA"):
+        return nombre
+    if _COLECTIVA_CON_SU_PRIMERO.match(partes[0]):
+        return nombre
+    primero = partes[1]
+    if re.search(r"\d", primero) or es_un_titulo(primero) or not es_nombre_de_persona(primero):
+        return nombre
+    return " - ".join([f"{partes[0]} {primero}", *partes[2:]])
+
+
+def nombre_interno_del_acta_de_grado(nombre: str) -> str:
+    """El nombre del acta de grado en la forma con que razonan el estándar y el recorte: la persona primero.
+
+    «ACTA DE GRADO NO. 2 PEDRO PEREZ - DOCTOR EN MEDICINA» es «PEDRO PEREZ -
+    DOCTOR EN MEDICINA»; «ACTA DE GRADO COLECTIVA NO. 3 LARA PINO TOMAS - …»,
+    «ACTA DE GRADO COLECTIVA NO. 3 - LARA PINO TOMAS - …». Lo demás, igual. Lo
+    usan los que miden el nombre ya escrito (la puerta del estándar, la
+    auditoría): la forma nueva (2026-12-14) no es una falta.
+    """
+    texto = str(nombre or "")
+    if colectiva := _COLECTIVA_CON_SU_PRIMERO.match(texto):
+        return f"{colectiva.group('tipo')} - {colectiva.group('primero')}{colectiva.group('resto')}"
+    if texto.upper().startswith(f"{ACTA_DE_GRADO} COLECTIVA"):
+        return texto
+    if una := _ACTA_DE_GRADO_DE_UNA_PERSONA.match(texto):
+        if not es_nombre_de_persona(una.group("persona")):
+            return texto
+        resto = una.group("resto")
+        return f"{una.group('persona')}{resto}" if resto else f"{una.group('persona')} - {ACTA_DE_GRADO}"
+    return texto
+
+
+def es_nombre_del_acta_de_grado(nombre: str | None) -> bool:
+    """Si el nombre (sin «NN_» ni «.pdf») tiene la forma nueva del acta de grado de una persona o de la colectiva."""
+    texto = str(nombre or "")
+    return nombre_interno_del_acta_de_grado(texto) != texto
 
 
 def asunto_del_acta_de_grado(fila: Mapping[str, object]) -> str:

@@ -306,8 +306,18 @@ _ASUNTO_DE_UNA_PERSONA = re.compile(r"^(?:ACTA DE GRADO(?: No\. \S+)?|POSESION) 
 
 
 def es_asunto_de_una_persona(asunto: str | None) -> bool:
-    """Si el asunto del FUID es «ACTA DE GRADO [No. N] NOMBRE» o «POSESION NOMBRE CARGO …»: no es un nombre de PDF."""
-    return bool(_ASUNTO_DE_UNA_PERSONA.match(str(asunto or "")))
+    """Si el asunto del FUID es «ACTA DE GRADO [NO. N] NOMBRE[ - TITULO]» o «POSESION NOMBRE CARGO …».
+
+    Formas dictadas por el operador (2026-12-11 y, la del acta de grado con su
+    título, igual a su PDF, 2026-12-14): el reglamento de nombres no las
+    «arregla».
+    """
+    from .acta_grado import es_nombre_del_acta_de_grado
+
+    texto = str(asunto or "")
+    if texto.upper().startswith("ACTA DE GRADO COLECTIVA"):
+        return False
+    return bool(_ASUNTO_DE_UNA_PERSONA.match(texto)) or es_nombre_del_acta_de_grado(texto)
 
 
 def es_nombre_de_posesion(nombre: str | None) -> bool:

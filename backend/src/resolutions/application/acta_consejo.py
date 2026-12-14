@@ -137,8 +137,11 @@ from ..domain.acta_grado import (
     necesita_zoom,
     nombre_a_la_perfeccion,
     nombre_completo_en_la_tabla,
+    nombre_de_la_colectiva,
     nombre_de_lo_que_no_es_un_graduado,
+    nombre_del_acta_de_grado,
     numero_en_el_encabezado,
+    numero_impreso_del_acta,
     numero_y_rango,
     numeros_de_la_serie,
     numeros_de_los_graduados,
@@ -2360,6 +2363,9 @@ class InventariarActa:
                 for orden, lectura in enumerate(lecturas, start=1)
             },
         )
+        # El acta de grado con su forma nueva, al final: el agente del estándar
+        # razona con la persona primero (el operador, 2026-12-14).
+        sesiones = _con_el_formato_del_acta_de_grado(sesiones, filas)
 
         primera = lecturas[0]
         return ActaOutcome(
@@ -7482,6 +7488,34 @@ def _con_el_estandar(
         for fila in filas
     ]
     return nuevas, con_nota, asegurada.as_dict()
+
+
+def _con_el_formato_del_acta_de_grado(sesiones: list[SesionDeActa], filas: list[FilaDeActa]) -> list[SesionDeActa]:
+    """Los PDF de las actas de grado con su forma de entrega: «ACTA DE GRADO NO. 2 NOMBRE - TITULO».
+
+    El operador, 2026-12-14: «de ahora las actas de grado se llamarán acta de
+    grado número y el nombre de la persona… y cuando no tenga número, acta de
+    grado y el nombre», con el título al final; la colectiva, igual: «ACTA DE
+    GRADO COLECTIVA NO. 3 PRIMERO - SEGUNDO - TITULO». Se aplica después del
+    agente del estándar, que razona con la persona en su bloque. El número es
+    el impreso, el mismo que va en «desde» del FUID (``numero_impreso_del_acta``).
+    Lo que no gradúa -- el preparatorio, la posesión, el jurado -- no cambia.
+    """
+    primera_de: dict[int, FilaDeActa] = {}
+    for fila in filas:
+        primera_de.setdefault(fila.sesion, fila)
+    nuevas: list[SesionDeActa] = []
+    for sesion in sesiones:
+        fila = primera_de.get(sesion.orden)
+        nombre = sesion.nombre
+        if fila is not None and fila.tipo == TIPO_DE_GRADO:
+            if fila.acta_colectiva:
+                nombre = nombre_de_la_colectiva(nombre)
+            else:
+                numero = _leido(fila.numero) if es_acta_de_examen(fila.acta) else numero_impreso_del_acta(fila.acta, fila.numero)
+                nombre = nombre_del_acta_de_grado(nombre, numero)
+        nuevas.append(replace(sesion, nombre=nombre) if nombre != sesion.nombre else sesion)
+    return nuevas
 
 
 def _lo_del_papel(fila: FilaDeActa | None, texto: str = "") -> list[str]:
