@@ -5,7 +5,7 @@ import errno
 import logging
 import os
 import re
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from pathlib import Path
 
 import pymupdf
@@ -496,6 +496,10 @@ class PyMuPDFAssembler:
         # El asunto de la fila de cada unidad, si su PDF se llama como ella:
         # «01_RESOLUCION 007-1998 - FIJAR LA FECHA….pdf» (``nombre_por_su_asunto``).
         asunto_de: Callable[[PageGroup], str | None] | None = None,
+        # Lo que distingue a los asuntos que se repiten en la entrega, mirados
+        # todos a la vez antes de escribir: la copia, la anulada, la fecha
+        # (``resolution_fuid.nombres_sin_repetir``, 2026-12-15).
+        distinguir: Callable[[Sequence[PageGroup], list[str | None]], list[str | None]] | None = None,
         # La carpeta a la que la corrida copiará estos PDF, como la ve el
         # operador: el nombre tiene que caber también allí (``name_budget``).
         entregado_en: str | None = None,
@@ -522,6 +526,7 @@ class PyMuPDFAssembler:
         self._sin_radicado = sin_radicado
         self._radicado_en = frozenset(radicado_en)
         self._asunto_de = asunto_de
+        self._distinguir = distinguir
         self._entregado_en = entregado_en
         #: Cómo llamó el operador al documento de origen. Las subidas se guardan
         #: con un nombre generado, y un aviso sobre "6ea93142663d.pdf" no dice
@@ -565,12 +570,21 @@ class PyMuPDFAssembler:
             self._control.check()
             origin.preparar(lambda detalle: self._announce(0, total, detalle))
 
+            # Los asuntos de todos antes del primero: el repetido se distingue
+            # mirando a los demás, y el primero de una pareja puede ser la anulada.
+            asuntos: list[str | None] = (
+                [self._asunto_de(group) for group in result.groups]
+                if self._asunto_de is not None
+                else [None] * len(result.groups)
+            )
+            if self._distinguir is not None and self._asunto_de is not None:
+                asuntos = list(self._distinguir(result.groups, asuntos))
             for index, group in enumerate(result.groups, start=1):
                 # Entre un archivo y el siguiente: el anterior ya está cerrado y
                 # el siguiente aún no existe, así que aquí no se deja nada a
                 # medio escribir.
                 self._control.check()
-                asunto = self._asunto_de(group) if self._asunto_de is not None else None
+                asunto = asuntos[index - 1]
                 # La red de la regla de los nombres simples (2026-11-28): lo que
                 # se llama tal cual -- el acta de la Universidad, la resolución
                 # por su asunto -- y todavía no dice nada que lo distinga, lleva

@@ -106,6 +106,104 @@ def nombre_del_pdf(group: PageGroup, *, nombre_del_archivo: str = "") -> str:
     return f"RESOLUCION {group.code.value}".upper()
 
 
+#: Lo que lleva detrás el PDF de la misma hoja escaneada dos veces, y el de la resolución tachada.
+COPIA = "COPIA"
+ANULADA = "ANULADA"
+
+
+def fecha_del_grupo(group: PageGroup, texto_de: Callable[[int], str] | None = None) -> str:
+    """La fecha de la resolución en DD/MM/AAAA, como va a su fila del FUID; N/A si no se leyó.
+
+    La de su fórmula de cierre aunque el OCR la haya dañado, antes que la de la serie.
+    """
+    if texto_de is not None and not es_de_las_previas(group.code.value):
+        return _con_la_formula_de_su_papel(group, texto_de) or fecha_de_la_fila(group)
+    return fecha_de_la_fila(group)
+
+
+def nombres_sin_repetir(
+    groups: Sequence[PageGroup],
+    nombres: Sequence[str | None],
+    *,
+    fecha_de: Callable[[PageGroup], str],
+    misma_hoja: Callable[[int, int], bool] | None = None,
+    anulada: Callable[[int], bool | None] | None = None,
+    documento: str | None = None,
+) -> list[str | None]:
+    """Los nombres de los PDF, con lo que distingue a las resoluciones que repiten número en el legajo.
+
+    El operador, 2026-12-15, ante los 45 números repetidos de la carpeta 13 de
+    Medicina: «corrige los repetidos de las resoluciones anuladas y las copias».
+    En el papel, un número repetido es una de tres cosas, y cada una se dice:
+
+    * **La misma hoja escaneada dos veces** (``misma_hoja`` sobre la primera
+      página de cada una): la segunda, «RESOLUCION 360-1950 - COPIA»
+      (UPD3859690, folio 280 en las dos).
+    * **La anulada y su copia en limpio** (``anulada``, la IA que mira la hoja
+      entera, como en las actas de consejo): la tachada, «… - ANULADA»
+      (UPD3859709, 015-1964).
+    * **Dos resoluciones con el mismo número**: dos órganos con su serie, un
+      número repetido por el secretario (UPD3859716, 038-1946 del 24 de abril
+      y del 2 de mayo). Cada una con su fecha, «RESOLUCION 038-1946 -
+      24-04-1946», si las fechas las distinguen.
+
+    Lo que ni así se distingue queda como estaba y se dice: la puerta del
+    estándar lo lleva a Revisión. Nunca se inventa: sin la IA no hay anulada,
+    y sin fecha leída no hay fecha.
+    """
+    resultado = list(nombres)
+    por_nombre: dict[str, list[int]] = {}
+    for indice, (group, nombre) in enumerate(zip(groups, nombres, strict=True)):
+        if nombre and group.page_numbers and not es_de_las_previas(group.code.value):
+            por_nombre.setdefault(" ".join(nombre.upper().split()), []).append(indice)
+    for indices in (i for i in por_nombre.values() if len(i) > 1):
+        nombre = resultado[indices[0]] or ""
+        originales: list[int] = []
+        for indice in indices:
+            primera = groups[indice].page_numbers[0]
+            if misma_hoja is not None and any(misma_hoja(groups[o].page_numbers[0], primera) for o in originales):
+                resultado[indice] = f"{nombre} - {COPIA}"
+                logger.info("%s: «%s» en la página %s es la misma hoja escaneada otra vez", documento or "documento", nombre, primera)
+                continue
+            originales.append(indice)
+        if len(originales) < 2:
+            continue
+        if _con_su_fecha(originales, groups, resultado, nombre, fecha_de):
+            continue
+        # La fecha no las distingue -- la anulada se reescribe el mismo día --:
+        # sólo entonces se le pregunta a la IA, hoja por hoja.
+        tachadas = {i for i in originales if anulada is not None and anulada(groups[i].page_numbers[0]) is True}
+        if tachadas and len(tachadas) < len(originales):
+            for indice in tachadas:
+                resultado[indice] = f"{nombre} - {ANULADA}"
+            vigentes = [i for i in originales if i not in tachadas]
+            if len(vigentes) < 2 or _con_su_fecha(vigentes, groups, resultado, nombre, fecha_de):
+                continue
+        logger.warning(
+            "%s: «%s» lo llevan resoluciones que ni la hoja ni la fecha distinguen: revíselas en el papel",
+            documento or "documento",
+            nombre,
+        )
+    return resultado
+
+
+def _con_su_fecha(
+    indices: Sequence[int],
+    groups: Sequence[PageGroup],
+    resultado: list[str | None],
+    nombre: str,
+    fecha_de: Callable[[PageGroup], str],
+) -> bool:
+    """Cada una con su fecha, «RESOLUCION 038-1946 - 24-04-1946», si todas se leyeron y son distintas."""
+    fechas = {i: fecha_de(groups[i]).replace("/", "-") for i in indices}
+    leidas = [f for f in fechas.values() if re.fullmatch(r"\d{2}-\d{2}-\d{4}", f)]
+    if len(leidas) < len(indices) or len(set(leidas)) < len(leidas):
+        return False
+    for indice in indices:
+        resultado[indice] = f"{nombre} - {fechas[indice]}"
+    return True
+
+
 def asunto_del_grupo(
     group: PageGroup,
     texto_de: Callable[[int], str] | None,
@@ -250,10 +348,7 @@ def filas_de_resoluciones(
         return VACIO if es_de_las_previas(group.code.value) else group.code.value
 
     def fecha(group: PageGroup) -> str:
-        # La de su fórmula aunque el OCR la haya dañado, antes que la de la serie.
-        if texto_de is not None and not es_de_las_previas(group.code.value):
-            return _con_la_formula_de_su_papel(group, texto_de) or fecha_de_la_fila(group)
-        return fecha_de_la_fila(group)
+        return fecha_del_grupo(group, texto_de)
 
     return [
         FuidRow(

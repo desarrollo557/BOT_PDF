@@ -84,12 +84,17 @@ def fila_de_la_cuarentena(paginas, *, nombre_del_archivo: str, todo_el_libro: bo
 def _partir_y_fichar(payload: dict, task, taller: Taller, fuente) -> dict:
     """La división y el FUID de ``_split_job``, con la fuente de los asuntos abierta."""
     from ...adapters.file_inventory import FileInventoryStore
+    from ...adapters.hojas_iguales import ComparadorDeHojas
     from ...adapters.huellas_pdf import huellas_de
     from ...adapters.pymupdf_assembler import PyMuPDFAssembler
     from ...adapters.pymupdf_source import PyMuPDFDocumentStore
     from ...application.lo_leido import texto_de_la_hoja
     from ...application.process_document import ProcessDocument
-    from ...application.resolution_fuid import nombre_del_pdf
+    from ...application.resolution_fuid import (
+        fecha_del_grupo,
+        nombre_del_pdf,
+        nombres_sin_repetir,
+    )
 
     # El texto de cada hoja: su capa, o -- la escrita a mano, cuya capa es
     # basura -- lo que la cascada leyó de ella con el lector de pago
@@ -97,6 +102,30 @@ def _partir_y_fichar(payload: dict, task, taller: Taller, fuente) -> dict:
     # manuscrita salía sin fecha y sin lo que resuelve.
     def texto_de(pagina: int) -> str:
         return texto_de_la_hoja(fuente, pagina)
+
+    # Las resoluciones que repiten número en el legajo, distinguidas antes de
+    # escribir (el operador, 2026-12-15): la misma hoja escaneada dos veces es
+    # «- COPIA»; la tachada, «- ANULADA», mirada por la IA sólo si la fecha no
+    # las distingue; las demás, con su fecha. El nombre que sale pasa por la
+    # puerta del estándar como cualquier otro.
+    comparador = ComparadorDeHojas(fuente, taller.name)
+    lector_de_anuladas = taller.lector_de_anuladas()
+
+    def anulada(pagina: int) -> bool | None:
+        if lector_de_anuladas is None:
+            return None
+        imagen = lector_de_anuladas.armar_la_hoja(fuente, pagina)
+        return lector_de_anuladas.esta_anulada(imagen, pagina) if imagen is not None else None
+
+    def distinguir(grupos, asuntos):
+        return nombres_sin_repetir(
+            grupos,
+            asuntos,
+            fecha_de=lambda grupo: fecha_del_grupo(grupo, texto_de),
+            misma_hoja=comparador.misma_hoja,
+            anulada=anulada,
+            documento=taller.name,
+        )
 
     # 1. Decidir los grupos: la cascada lee el número de cada página y el
     #    agrupador decide quién manda sobre quién. Lo demás -- describir,
@@ -112,6 +141,7 @@ def _partir_y_fichar(payload: dict, task, taller: Taller, fuente) -> dict:
             # «01_RESOLUCION 007-1998.pdf», sin frases: lo que resuelve va en
             # el asunto de su fila del FUID (el operador, 2026-11-30).
             asunto_de=lambda grupo: nombre_del_pdf(grupo, nombre_del_archivo=taller.name),
+            distinguir=distinguir,
             # Y recortado para caber en la carpeta a la que la corrida lo copia.
             entregado_en=taller.delivered_to,
         ),
