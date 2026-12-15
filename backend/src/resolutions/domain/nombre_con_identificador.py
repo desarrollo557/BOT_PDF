@@ -619,8 +619,26 @@ def _posesion_recortada(texto: str, cabe: int) -> str | None:
     que va detrás del cargo -- «ANULADA», la fecha de los nombres de antes --
     quedan enteros. Si no cabe ni una palabra del cargo, sale el cargo entero.
     """
-    from .esqueleto_de_nombres import es_nombre_de_posesion
+    from .esqueleto_de_nombres import (
+        es_nombre_de_posesion,
+        es_pdf_de_posesion,
+        nombre_interno_de_la_posesion,
+    )
 
+    if es_pdf_de_posesion(texto):
+        # La forma de entrega, «POSESION PERSONA CARGO …[ ANULADA][ - fecha]»
+        # (2026-12-15): se acorta igual, la cola del cargo, y nunca la persona.
+        persona, _, cargo, *detras = nombre_interno_de_la_posesion(texto).split(" - ")
+        anulada = " ANULADA" if detras and detras[0] == "ANULADA" else ""
+        cola = anulada + "".join(f" - {p}" for p in detras if p != "ANULADA")
+        cabeza = f"POSESION {persona}"
+        palabras = cargo.split()
+        while palabras and len(f"{cabeza} CARGO {' '.join(palabras)}{cola}") > cabe:
+            palabras.pop()
+        corto = sin_conector_al_final(" ".join(palabras)) if palabras else ""
+        if corto:
+            return f"{cabeza} CARGO {corto}{cola}"
+        return f"{cabeza}{cola}" if len(f"{cabeza}{cola}") <= cabe else None
     if not es_nombre_de_posesion(texto):
         return None
     persona, que_es, cargo, *detras = texto.split(" - ")

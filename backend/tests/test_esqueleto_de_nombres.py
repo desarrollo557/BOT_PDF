@@ -93,7 +93,8 @@ class TestElAsuntoDeLaPosesionEnElFuid:
         nombre = "PEDRO PEREZ - POSESION No. 1 - PREPARADOR DE BACTERIOLOGIA"
         assert asunto_de_la_posesion(nombre) == "POSESION PEDRO PEREZ CARGO PREPARADOR DE BACTERIOLOGIA"
         assert asunto_de_la_posesion(f"{NOMBRE_ILEGIBLE} - POSESION - {CARGO_ILEGIBLE}") == (
-            f"POSESION {NOMBRE_ILEGIBLE} CARGO {CARGO_ILEGIBLE}"
+            # Sin «CARGO CARGO ILEGIBLE» desde el 2026-12-15.
+            f"POSESION {NOMBRE_ILEGIBLE} CARGO ILEGIBLE"
         )
         assert asunto_de_la_posesion("SIN DILIGENCIAR - POSESION No. 5 - MIEMBRO DEL JURADO") == "POSESION SIN DILIGENCIAR"
         assert asunto_de_la_posesion("PEDRO PEREZ - POSESION No. 2 - PORTERO - ANULADA") == (

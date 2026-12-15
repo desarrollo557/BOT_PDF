@@ -77,7 +77,11 @@ from ..domain.acta_grado import (
     numero_impreso_del_acta,
 )
 from ..domain.doctype import DocumentType
-from ..domain.esqueleto_de_nombres import asunto_de_la_posesion, es_nombre_de_posesion
+from ..domain.esqueleto_de_nombres import (
+    asunto_de_la_posesion,
+    es_nombre_de_posesion,
+    es_pdf_de_posesion,
+)
 from .fuid_inventory import FuidInventory
 
 #: Lo que se escribe donde no se pudo leer un dato que el FUID pide.
@@ -377,16 +381,20 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow | None:
         # varios sin alumno legible decía «ACTA FOLIO 1 - EXAMEN DE REVISION -
         # 11-02-1926» y su PDF «EXAMEN DE REVISION VARIOS ESTUDIANTES - 11-02-1926».
         asunto = del_pdf
-    if de_un_graduado and not es_nombre_de_posesion(asunto):
+    de_posesion = es_nombre_de_posesion(asunto) or es_pdf_de_posesion(asunto)
+    if de_un_graduado and not de_posesion:
         asunto = nombre_del_acta_de_grado(asunto, desde_hasta[0])
-    if es_nombre_de_posesion(asunto):
+    if de_posesion:
         # La posesión (el operador, 2026-12-11): «POSESION <persona> CARGO
         # <cargo>»; desde, el número de la diligencia; hasta, la cédula. Lo que
-        # el papel no trae, vacío.
+        # el papel no trae, vacío. Desde el 2026-12-15 su PDF ya se llama así
+        # -- con la fecha detrás si el nombre se repite en el libro -- y el
+        # asunto es su nombre sin el «NNN_» (``nombre_del_pdf_de_la_posesion``).
         numero = _leido(fila.get("numero"))
         if numero and (numero.upper() == ANULADA or not numero.strip("0")):
             numero = None
-        asunto = asunto_de_la_posesion(asunto)
+        if not es_pdf_de_posesion(asunto):
+            asunto = asunto_de_la_posesion(asunto)
         desde_hasta = (numero or VACIO, cedula)
     return FuidRow(
         orden=0,

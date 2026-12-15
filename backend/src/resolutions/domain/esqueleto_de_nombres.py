@@ -420,8 +420,80 @@ def asunto_de_la_posesion(nombre: str) -> str:
     if quien.upper() == SIN_DILIGENCIAR:
         asunto = f"{POSESION} {SIN_DILIGENCIAR}"
     else:
+        # «CARGO CARGO ILEGIBLE» no: «POSESION PEDRO PEREZ CARGO ILEGIBLE» (2026-12-15).
+        cargo = "ILEGIBLE" if cargo.upper() == CARGO_ILEGIBLE else cargo
         asunto = f"{POSESION} {quien} CARGO {cargo}" if cargo else f"{POSESION} {quien}"
     return f"{asunto} ANULADA" if anulada else asunto
+
+
+#: Una fecha entera del papel, «22-04-1997», la única cola que conserva el PDF de la posesión.
+_FECHA_DE_LA_POSESION = re.compile(r"^\d{2}-\d{2}-\d{4}$")
+
+
+def nombre_del_pdf_de_la_posesion(nombre: str, fecha: str | None = None) -> str:
+    """«POSESION PEDRO PEREZ CARGO PREPARADOR DE BACTERIOLOGIA»: el PDF de la posesión, igual a su asunto del FUID.
+
+    El operador, 2026-12-15: «la estructura de los nombres de posesiones será
+    POSESION + NOMBRE + CARGO», «en el FUID y en el nombre del PDF… entre más
+    uniforme mejor»; el PDF con su «NNN_» delante y el asunto sin él. El número
+    de la diligencia va en «desde» y la fecha en sus columnas, no en el nombre;
+    sólo el nombre que se repite en el libro lleva su ``fecha`` detrás, «… -
+    22-04-1997», para tener un identificador único. Sale del esqueleto de
+    siempre, «PEDRO PEREZ - POSESION No. 5 - PREPARADOR …», con el que razonan
+    el agente del estándar y el recorte: la forma nueva se pone al final. Lo
+    que el agente añadió para distinguirlo -- el número, el folio -- no pasa;
+    la fecha, si no se da otra, sí. Lo que no es una posesión, igual.
+    """
+    if not es_nombre_de_posesion(nombre):
+        return nombre
+    partes = [p.strip() for p in str(nombre).split(" - ")]
+    detras = partes[3:]
+    anulada = any(p.upper() == "ANULADA" for p in detras)
+    if fecha is None:
+        fecha = next((p for p in detras if _FECHA_DE_LA_POSESION.match(p)), None)
+    asunto = asunto_de_la_posesion(" - ".join([*partes[:3], *(["ANULADA"] if anulada else [])]))
+    return f"{asunto} - {fecha}" if fecha else asunto
+
+
+#: El PDF de la posesión en su forma de entrega (2026-12-15).
+_POSESION_DE_ENTREGA = re.compile(
+    # La persona no empieza por «DE»/«DEL» -- «POSESION DEL CARGO DE …» es el
+    # título leído, no esta forma -- y ni ella ni el cargo llevan « - ».
+    r"^POSESION (?P<quien>(?!DEL? )(?:(?! - ).)+?) CARGO (?P<cargo>(?:(?! - ).)+?)"
+    r"(?P<anulada> ANULADA)?(?: - (?P<fecha>\d{2}-\d{2}-\d{4}))?$"
+)
+_EN_BLANCO_DE_ENTREGA = re.compile(r"^POSESION SIN DILIGENCIAR(?P<anulada> ANULADA)?(?: - (?P<fecha>\d{2}-\d{2}-\d{4}))?$")
+
+
+def nombre_interno_de_la_posesion(nombre: str) -> str:
+    """El PDF de la posesión en el esqueleto con que razonan el estándar y el recorte: la persona primero.
+
+    «POSESION PEDRO PEREZ CARGO PORTERO ANULADA - 22-04-1997» es «PEDRO PEREZ -
+    POSESION - PORTERO - ANULADA - 22-04-1997»; la diligencia en blanco,
+    «SIN DILIGENCIAR - POSESION - SIN DILIGENCIAR». Lo demás, igual. Lo usan
+    los que miden el nombre ya escrito (la puerta del estándar, la auditoría,
+    el FUID): la forma nueva (2026-12-15) no es una falta.
+    """
+    texto = str(nombre or "")
+    if blanco := _EN_BLANCO_DE_ENTREGA.match(texto):
+        partes = [SIN_DILIGENCIAR, POSESION, SIN_DILIGENCIAR]
+    elif posesion := _POSESION_DE_ENTREGA.match(texto):
+        cargo = posesion.group("cargo")
+        partes = [posesion.group("quien"), POSESION, CARGO_ILEGIBLE if cargo == "ILEGIBLE" else cargo]
+        blanco = posesion
+    else:
+        return texto
+    if blanco.group("anulada"):
+        partes.append("ANULADA")
+    if blanco.group("fecha"):
+        partes.append(blanco.group("fecha"))
+    return " - ".join(partes)
+
+
+def es_pdf_de_posesion(nombre: str | None) -> bool:
+    """Si el nombre (sin «NN_» ni «.pdf») tiene la forma de entrega de la posesión, «POSESION NOMBRE CARGO …»."""
+    texto = str(nombre or "")
+    return nombre_interno_de_la_posesion(texto) != texto
 
 
 #: Los asuntos del FUID que dictó el operador el 2026-12-11 para la persona de
@@ -441,7 +513,8 @@ def es_asunto_de_una_persona(asunto: str | None) -> bool:
     texto = str(asunto or "")
     if texto.upper().startswith("ACTA DE GRADO COLECTIVA"):
         return False
-    return bool(_ASUNTO_DE_UNA_PERSONA.match(texto)) or es_nombre_del_acta_de_grado(texto)
+    # La posesión repetida en el libro lleva su fecha detrás, «… - 22-04-1997» (2026-12-15).
+    return bool(_ASUNTO_DE_UNA_PERSONA.match(texto)) or es_nombre_del_acta_de_grado(texto) or es_pdf_de_posesion(texto)
 
 
 def es_nombre_de_posesion(nombre: str | None) -> bool:

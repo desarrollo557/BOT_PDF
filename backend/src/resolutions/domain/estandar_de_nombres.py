@@ -68,8 +68,9 @@ from .esqueleto_de_nombres import (
     NOMBRE_ILEGIBLE,
     POSESION,
     SIN_FECHA,
-    es_nombre_de_posesion,
+    nombre_interno_de_la_posesion,
 )
+from .esqueleto_de_nombres import es_nombre_de_posesion as _es_esqueleto_de_posesion
 from .nombre_con_identificador import es_nombre_simple, raiz_del_nombre
 from .nombres import mas_de_una_persona, una_vez
 
@@ -149,11 +150,26 @@ def _plano(texto: str) -> str:
     return " ".join(unicodedata.normalize("NFD", str(texto or "")).encode("ascii", "ignore").decode().upper().split())
 
 
+def _interno(raiz: str) -> str:
+    """La raíz del nombre en la forma con que se mide: el acta de grado y la posesión con la persona en su bloque.
+
+    Sus formas de entrega -- «ACTA DE GRADO NO. 2 NOMBRE - TITULO» (2026-12-14),
+    «POSESION NOMBRE CARGO …» (2026-12-15) -- no son formas ajenas: se miden
+    en la de siempre.
+    """
+    return nombre_interno_de_la_posesion(nombre_interno_del_acta_de_grado(raiz))
+
+
+def es_nombre_de_posesion(nombre: str | None) -> bool:
+    """Si el nombre es de una posesión, en su esqueleto o en su forma de entrega, con o sin su «NN_» y su «.pdf»."""
+    return _es_esqueleto_de_posesion(_interno(raiz_del_nombre(str(nombre or ""))))
+
+
 def _partes(nombre: str) -> list[str]:
     # El acta de grado en su forma nueva -- «ACTA DE GRADO NO. 2 NOMBRE - TITULO»,
     # la colectiva con su primero pegado al tipo (el operador, 2026-12-14) -- se
     # mide en la de siempre, con la persona en su bloque: no es una forma ajena.
-    raiz = nombre_interno_del_acta_de_grado(raiz_del_nombre(nombre))
+    raiz = _interno(raiz_del_nombre(nombre))
     return [parte.strip() for parte in _plano(raiz).split(" - ") if parte.strip()]
 
 
@@ -750,7 +766,7 @@ def faltas_del_archivo(
     PAZ o BOLIVAR en un nombre son de una persona.
     """
     # El acta de grado en su forma nueva se mide en la de siempre (``_partes``).
-    raiz = nombre_interno_del_acta_de_grado(_MES_DELANTE.sub("", raiz_del_nombre(archivo)))
+    raiz = _interno(_MES_DELANTE.sub("", raiz_del_nombre(archivo)))
     if not raiz:
         return [FaltaAlEstandar(GENERICO, "el PDF no tiene nombre")]
     faltas: list[FaltaAlEstandar] = []
@@ -906,7 +922,7 @@ def libro_que_no_numera_sus_posesiones(archivos: Sequence[str]) -> bool:
     del libro de posesiones uniforme, 2026-12-14, lo manda a Revisión pensando
     en el libro que sí numera). Sin posesiones bastantes no se juzga: ``False``.
     """
-    posesiones = [raiz for raiz in map(raiz_del_nombre, archivos) if es_nombre_de_posesion(raiz)]
+    posesiones = [_interno(raiz) for raiz in map(raiz_del_nombre, archivos) if es_nombre_de_posesion(raiz)]
     if len(posesiones) < POSESIONES_PARA_JUZGAR_EL_LIBRO:
         return False
     con_numero = sum(1 for raiz in posesiones if _POSESION_CON_NUMERO.match(_plano(raiz.split(" - ")[1])))

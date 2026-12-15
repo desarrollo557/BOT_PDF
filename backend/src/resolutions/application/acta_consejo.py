@@ -221,6 +221,7 @@ from ..domain.diligencia_en_el_papel import (
     responde_al_esquema,
 )
 from ..domain.doble_lectura import decidir_con_la_ia
+from ..domain.esqueleto_de_nombres import nombre_del_pdf_de_la_posesion
 from ..domain.estandar_de_nombres import titulo_canonico
 from ..domain.etiquetas_del_formato import CARGO as ETIQUETA_CARGO
 from ..domain.etiquetas_del_formato import CEDULA as ETIQUETA_CEDULA
@@ -2416,6 +2417,8 @@ class InventariarActa:
         # El acta de grado con su forma nueva, al final: el agente del estándar
         # razona con la persona primero (el operador, 2026-12-14).
         sesiones = _con_el_formato_del_acta_de_grado(sesiones, filas)
+        # Y la posesión, «POSESION NOMBRE CARGO …», igual a su asunto (2026-12-15).
+        sesiones = _con_el_formato_de_la_posesion(sesiones, filas)
 
         primera = lecturas[0]
         return ActaOutcome(
@@ -7651,6 +7654,39 @@ def _con_el_formato_del_acta_de_grado(sesiones: list[SesionDeActa], filas: list[
                 nombre = nombre_del_acta_de_grado(nombre, numero)
         nuevas.append(replace(sesion, nombre=nombre) if nombre != sesion.nombre else sesion)
     return nuevas
+
+
+def _con_el_formato_de_la_posesion(sesiones: list[SesionDeActa], filas: list[FilaDeActa]) -> list[SesionDeActa]:
+    """Los PDF de las posesiones con su forma de entrega: «POSESION PEDRO PEREZ CARGO PREPARADOR DE QUIMICA».
+
+    El operador, 2026-12-15: «POSESION + NOMBRE + CARGO», el mismo texto en el
+    PDF -- con su «NNN_» delante -- y en el asunto del FUID; el número de la
+    diligencia en «desde» y la fecha en sus columnas. Si dos posesiones del
+    libro quedan con el mismo nombre -- la misma persona en el mismo cargo --,
+    las dos llevan su fecha detrás, «… - 22-04-1997» (``nombre_del_pdf_de_la_posesion``).
+    Se aplica después del agente del estándar, que razona con el esqueleto de
+    siempre, «PERSONA - POSESION No. N - CARGO».
+    """
+    primera_de: dict[int, FilaDeActa] = {}
+    for fila in filas:
+        primera_de.setdefault(fila.sesion, fila)
+    nuevos = [nombre_del_pdf_de_la_posesion(sesion.nombre, fecha="") for sesion in sesiones]
+    veces = Counter(" ".join(nombre.upper().split()) for nombre in nuevos)
+    nuevas: list[SesionDeActa] = []
+    for sesion, nuevo in zip(sesiones, nuevos, strict=True):
+        if nuevo == sesion.nombre:
+            nuevas.append(sesion)
+            continue
+        if veces[" ".join(nuevo.upper().split())] > 1:
+            fila = primera_de.get(sesion.orden)
+            fecha = fila.fecha if fila is not None and _FECHA_ENTERA.match(str(fila.fecha or "")) else None
+            nuevo = nombre_del_pdf_de_la_posesion(sesion.nombre, fecha=fecha)
+        nuevas.append(replace(sesion, nombre=nuevo))
+    return nuevas
+
+
+#: La fecha de una fila de acta, «22-04-1997».
+_FECHA_ENTERA = re.compile(r"^\d{2}-\d{2}-\d{4}$")
 
 
 def _lo_del_papel(fila: FilaDeActa | None, texto: str = "") -> list[str]:
