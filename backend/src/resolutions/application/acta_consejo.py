@@ -346,6 +346,7 @@ from .lo_hallado_al_fuid import (
 from .ports import (
     Band,
     DocumentAssembler,
+    HojasIguales,
     LectorDeAnuladas,
     LectorDeEsquinas,
     LectorDeMarcas,
@@ -2003,6 +2004,9 @@ class InventariarActa:
         #: de cada hoja, antes de cortar (2026-12-03). Sólo con «OCR + IA».
         lector_de_marcas: LectorDeMarcas | None = None,
         lector_de_anuladas: LectorDeAnuladas | None = None,
+        #: Quien compara dos páginas de la fuente: el PDF que se llama como
+        #: otro y es la misma hoja escaneada otra vez lleva «- COPIA» (2026-12-15).
+        hojas_iguales: Callable[[PageSource], HojasIguales] | None = None,
         #: La IA con visión que copia cada renglón de la diligencia de posesión
         #: para comprobar cada parámetro contra el papel (2026-12-10). Sólo con
         #: «OCR + IA»; sin ella, lo leído queda sin comprobar.
@@ -2018,6 +2022,7 @@ class InventariarActa:
         self._ocr_de_cerca = ocr_de_cerca
         self._lector_de_marcas = lector_de_marcas
         self._lector_de_anuladas = lector_de_anuladas
+        self._hojas_iguales = hojas_iguales
         self._motor_de_lectura = motor_de_lectura
         self._modo_certeza = modo_certeza
         self._indices: dict = {}
@@ -2419,6 +2424,10 @@ class InventariarActa:
         sesiones = _con_el_formato_del_acta_de_grado(sesiones, filas)
         # Y la posesión, «POSESION NOMBRE CARGO …», igual a su asunto (2026-12-15).
         sesiones = _con_el_formato_de_la_posesion(sesiones, filas)
+        # Y lo que se llama como otro PDF del libro y es la misma hoja escaneada
+        # dos veces, «- COPIA», con el nombre ya en su forma de entrega (2026-12-15).
+        if self._hojas_iguales is not None:
+            sesiones = con_las_copias(sesiones, self._hojas_iguales(source))
 
         primera = lecturas[0]
         return ActaOutcome(
@@ -7682,6 +7691,44 @@ def _con_el_formato_de_la_posesion(sesiones: list[SesionDeActa], filas: list[Fil
             fecha = fila.fecha if fila is not None and _FECHA_ENTERA.match(str(fila.fecha or "")) else None
             nuevo = nombre_del_pdf_de_la_posesion(sesion.nombre, fecha=fecha)
         nuevas.append(replace(sesion, nombre=nuevo))
+    return nuevas
+
+
+#: Lo que lleva detrás el PDF de la misma hoja escaneada otra vez.
+COPIA = "COPIA"
+
+
+def con_las_copias(sesiones: list[SesionDeActa], hojas: HojasIguales) -> list[SesionDeActa]:
+    """Las sesiones, con «- COPIA» detrás del PDF que se llama como otro y es la misma hoja escaneada otra vez.
+
+    La carpeta 13 de Medicina (2026-12-15): 41 de los 115 PDF de actas que se
+    llamaban como otro eran la misma hoja escaneada dos veces -- «MANUEL
+    PEREZ - CUARTO PREPARATORIO - 12-09-1950» (nombre inventado) en los PDF 90 y 92 de
+    UPD3859699, con la misma letra, las mismas firmas y el mismo folio --. El
+    primero queda como estaba; el que repite la hoja de uno anterior, «- COPIA».
+    Sólo se compara la primera hoja de los que se llaman igual: lo demás no
+    cuesta nada. Lo que no es la misma hoja queda igual y lo dice la puerta del
+    estándar.
+    """
+    por_nombre: dict[str, list[int]] = {}
+    for indice, sesion in enumerate(sesiones):
+        if sesion.piezas:
+            por_nombre.setdefault(" ".join(sesion.nombre.upper().split()), []).append(indice)
+    nuevas = list(sesiones)
+    for indices in (i for i in por_nombre.values() if len(i) > 1):
+        originales: list[int] = []
+        for indice in indices:
+            primera = sesiones[indice].paginas[0]
+            # La hoja compartida con la sesión anterior es la misma página, no
+            # una copia: sólo cuentan dos páginas distintas del libro.
+            if any(
+                sesiones[o].paginas[0] != primera and hojas.misma_hoja(sesiones[o].paginas[0], primera)
+                for o in originales
+            ):
+                nuevas[indice] = replace(sesiones[indice], nombre=f"{sesiones[indice].nombre} - {COPIA}")
+                logger.info("«%s» en la página %s es la misma hoja escaneada otra vez", sesiones[indice].nombre, primera)
+                continue
+            originales.append(indice)
     return nuevas
 
 

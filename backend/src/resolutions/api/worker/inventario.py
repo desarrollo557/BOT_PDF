@@ -174,6 +174,7 @@ def _acta_consejo_job(payload: dict, *, grado: bool = False) -> dict:
     fila por graduado.
     """
     from ...adapters.fuid_de_la_entrega import SUFIJO_JUNTO_AL_TRABAJO as SUFIJO
+    from ...adapters.hojas_iguales import ComparadorDeHojas
     from ...adapters.huellas_pdf import huellas_de
     from ...adapters.pymupdf_assembler import PyMuPDFAssembler
     from ...adapters.pymupdf_source import PyMuPDFPageSource
@@ -236,6 +237,8 @@ def _acta_consejo_job(payload: dict, *, grado: bool = False) -> dict:
             # El acta de consejo anulada a mano, mirada entera sólo si su número
             # se repite en la serie del libro (UPD3859712, 2026-12-03).
             lector_de_anuladas=None if grado else taller.lector_de_anuladas(),
+            # La misma hoja escaneada dos veces, «- COPIA»: sin IA (2026-12-15).
+            hojas_iguales=ComparadorDeHojas,
             progress=taller.progress,
             control=taller.control,
             workers=int(taller.settings.get("page_workers") or 8),

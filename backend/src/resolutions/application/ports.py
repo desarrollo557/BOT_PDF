@@ -356,6 +356,18 @@ class LectorDeEsquinas(Protocol):
 
 
 @runtime_checkable
+class HojasIguales(Protocol):
+    """Quien dice si dos páginas de la fuente son la misma hoja escaneada dos veces (2026-12-15).
+
+    Lo hace ``adapters.hojas_iguales.ComparadorDeHojas``, por el trazo de la tinta.
+    """
+
+    def misma_hoja(self, una: int, otra: int) -> bool:
+        """Si las páginas ``una`` y ``otra`` son la misma hoja escaneada dos veces."""
+        ...
+
+
+@runtime_checkable
 class LectorDeAnuladas(Protocol):
     """Quien mira una hoja entera para ver si está anulada a mano: tachada y con «Anulada» encima (2026-12-03).
 

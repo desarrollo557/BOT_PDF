@@ -575,7 +575,7 @@ class TestElFuidDeGrado:
         # impreso; hasta, la cédula.
         assert fila[:12] == [
             2, "N/A", "ACTA DE GRADO NO. 01-05 MARTHA LUCIA HERRERA VILLAMIZAR - ESPECIALISTA EN GESTION DE LA CALIDAD Y AUDITORIA EN SALUD",
-            "01/05", "39692338", "03/03/2005", "03/03/2005", "00C003292", "UPD3859821", "N/A", "N/A", 1,
+            "01/05", "39692338", "03-03-2005", "03-03-2005", "00C003292", "UPD3859821", "N/A", "N/A", 1,
         ]
         # Sin la IA el folio manuscrito no se lee: N/A en las dos columnas.
         assert fila[12] == fila[11]

@@ -460,9 +460,11 @@ _POSESION_DE_ENTREGA = re.compile(
     # La persona no empieza por «DE»/«DEL» -- «POSESION DEL CARGO DE …» es el
     # título leído, no esta forma -- y ni ella ni el cargo llevan « - ».
     r"^POSESION (?P<quien>(?!DEL? )(?:(?! - ).)+?) CARGO (?P<cargo>(?:(?! - ).)+?)"
-    r"(?P<anulada> ANULADA)?(?: - (?P<fecha>\d{2}-\d{2}-\d{4}))?$"
+    r"(?P<anulada> ANULADA)?(?: - (?P<fecha>\d{2}-\d{2}-\d{4}))?(?P<copia> - COPIA)?$"
 )
-_EN_BLANCO_DE_ENTREGA = re.compile(r"^POSESION SIN DILIGENCIAR(?P<anulada> ANULADA)?(?: - (?P<fecha>\d{2}-\d{2}-\d{4}))?$")
+_EN_BLANCO_DE_ENTREGA = re.compile(
+    r"^POSESION SIN DILIGENCIAR(?P<anulada> ANULADA)?(?: - (?P<fecha>\d{2}-\d{2}-\d{4}))?(?P<copia> - COPIA)?$"
+)
 
 
 def nombre_interno_de_la_posesion(nombre: str) -> str:
@@ -487,6 +489,9 @@ def nombre_interno_de_la_posesion(nombre: str) -> str:
         partes.append("ANULADA")
     if blanco.group("fecha"):
         partes.append(blanco.group("fecha"))
+    # La misma hoja escaneada otra vez (2026-12-15).
+    if blanco.group("copia"):
+        partes.append("COPIA")
     return " - ".join(partes)
 
 
