@@ -592,6 +592,8 @@ def recortado(texto: str, cabe: int) -> str:
         return texto
     from .acta_grado import nombre_de_la_colectiva, nombre_interno_del_acta_de_grado
 
+    if (posesion := _posesion_recortada(texto, cabe)) is not None:
+        return posesion
     interno = nombre_interno_del_acta_de_grado(texto)
     if interno != texto:
         if _plano(texto).startswith("ACTA DE GRADO COLECTIVA"):
@@ -602,6 +604,36 @@ def recortado(texto: str, cabe: int) -> str:
         elif texto.endswith(interno) and len(prefijo := texto[: -len(interno)]) + LETRAS_MINIMAS_DE_LA_CABEZA < cabe:
             return prefijo + _recortado(interno, cabe - len(prefijo))
     return _recortado(texto, cabe)
+
+
+def _posesion_recortada(texto: str, cabe: int) -> str | None:
+    """La posesión que no cabe, con su cargo acortado por palabras enteras; ``None`` si no es una posesión o ni así cabe.
+
+    El esqueleto «PERSONA - POSESION No. N - CARGO» (2026-12-10) no se parte:
+    el recorte general tomaba «POSESION SIN NUMERO» por «lo de en medio que no
+    es una persona» y lo quitaba primero, y en una carpeta honda dejaba a la
+    persona sola. Así salieron 103 posesiones de la carpeta 13 de Medicina
+    («025_PEDRO PEREZ - PRACTICANTE INTERNO DEL HOSPITAL SANTA CLARA»,
+    «060_JUAN GOMEZ»; nombres inventados, auditoría del 2026-12-15).
+    Lo que se acorta es la cola del cargo; la persona, lo que es el papel y lo
+    que va detrás del cargo -- «ANULADA», la fecha de los nombres de antes --
+    quedan enteros. Si no cabe ni una palabra del cargo, sale el cargo entero.
+    """
+    from .esqueleto_de_nombres import es_nombre_de_posesion
+
+    if not es_nombre_de_posesion(texto):
+        return None
+    persona, que_es, cargo, *detras = texto.split(" - ")
+    sitio = cabe - len(" - ".join([persona, que_es, "", *detras]))
+    palabras = cargo.split()
+    while palabras and len(" ".join(palabras)) > sitio:
+        palabras.pop()
+    corto = sin_conector_al_final(" ".join(palabras)) if palabras else ""
+    if corto:
+        return " - ".join([persona, que_es, corto, *detras])
+    # Ni una palabra del cargo cabe: la persona y lo que es su papel, nunca la persona sola.
+    sin_cargo = " - ".join([persona, que_es, *detras])
+    return sin_cargo if len(sin_cargo) <= cabe else None
 
 
 def _recortado(texto: str, cabe: int) -> str:

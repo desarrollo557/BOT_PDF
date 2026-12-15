@@ -91,12 +91,33 @@ def asunto_con_resumen(fila: Mapping[str, object], resumen: str | None = None) -
     )
 
 
+def folios_del_acta(fila: Mapping[str, object]) -> tuple[int | None, int | None]:
+    """«No. de Folios» y «No. de Folios SIAR» del acta: sus hojas, y las páginas de su PDF.
+
+    «Folios SIAR» son las páginas escaneadas (la opción B del operador,
+    2026-10-30), las mismas que dice el acta de grado. El acta de consejo
+    copiaba en las dos los folios de la esquina, y una esquina mal leída
+    -- «folio 6 a 15» en un PDF de 7 páginas -- daba 10 folios donde caben
+    7 (UPD3859712, auditoría de la carpeta 13, 2026-12-15). Más folios que
+    páginas es imposible: entonces, las páginas. Menos sí se deja: el PDF
+    puede traer hojas sin folio. Sin páginas en la fila, lo leído en las dos.
+    """
+    folios = _entero(fila.get("folios"))
+    desde, hasta = _entero(fila.get("pagina_inicial")), _entero(fila.get("pagina_final"))
+    if desde is None or hasta is None or hasta < desde:
+        return folios, folios
+    paginas = hasta - desde + 1
+    if folios is None or folios > paginas:
+        folios = paginas
+    return folios, paginas
+
+
 def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow:
     """La fila del FUID de un acta. El número de orden lo pone quien junta las filas."""
     caja, upd = ubicacion(str(fila.get("carpeta") or ""), str(fila.get("archivo") or ""))
     numero = str(fila.get("numero") or "").strip()
     fecha = _fecha(fila.get("fecha"))
-    folios = _entero(fila.get("folios"))
+    folios, folios_siar = folios_del_acta(fila)
     resumen = _resumen(fila.get("resumen"))
     notas = []
     inicial, final = _entero(fila.get("folio_inicial")), _entero(fila.get("folio_final"))
@@ -119,7 +140,7 @@ def fila_del_fuid(fila: Mapping[str, object]) -> FuidRow:
         tomo="",
         otro="",
         folios=folios if folios else NO_LEIDO,  # type: ignore[arg-type]
-        folios_siar=folios if folios else NO_LEIDO,  # type: ignore[arg-type]
+        folios_siar=folios_siar if folios_siar else NO_LEIDO,  # type: ignore[arg-type]
         soporte="",
         frecuencia="",
         notas="; ".join(notas),

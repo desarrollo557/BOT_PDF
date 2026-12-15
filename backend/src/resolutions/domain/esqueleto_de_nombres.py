@@ -108,6 +108,14 @@ _CALIFICATIVO = re.compile("|".join(_con_su_genero(p) for p in sorted(CALIFICATI
 #: El ordinal delante del oficio o de la materia: «PRIMER VICE», «ANATOMIA 1A».
 _ORDINAL = re.compile(r"PRIMER[OA]?|SEGUND[OA]|TERCER[OA]?|\d{1,2}(?:[OA]|ER)?")
 _ENLACES_DEL_CARGO = frozenset({"DE", "DEL", "LA", "LAS", "LOS", "EL", "Y", "E", "EN", "A", "AL", "O"})
+
+
+def empieza_por_un_oficio(texto: str | None) -> bool:
+    """Si el texto abre con un oficio de la Facultad, con su ordinal delante si lo lleva: «PROFESOR DE …», «PRIMER VICE»."""
+    palabras = str(texto or "").upper().split()
+    if palabras and _ORDINAL.fullmatch(palabras[0]):
+        palabras = palabras[1:]
+    return bool(palabras) and _OFICIO.fullmatch(palabras[0]) is not None
 #: Cómo fue nombrado, que el lector pega al cargo y no es él: «PREPARADOR POR
 #: CONCURSO», deformado «POR CANCUSO», «EN PROPIEDAD», «AD HONOREM» (UPD3859677).
 _COMO_FUE_NOMBRADO = re.compile(

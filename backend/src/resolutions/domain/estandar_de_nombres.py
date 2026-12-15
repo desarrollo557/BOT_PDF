@@ -391,11 +391,6 @@ def lo_distingue_su_papel(nombre: str | None) -> bool:
     return _propio_con_lo_del_papel(partes)
 
 
-def _posesion_que_se_distingue(nombre: str) -> bool:
-    """El esqueleto de la posesión que su persona o su día ya distinguen, aunque la persona sea ilegible."""
-    return es_nombre_de_posesion(nombre) and lo_distingue_su_papel(nombre)
-
-
 def _faltas_de_la_posesion(partes: Sequence[str]) -> list[FaltaAlEstandar]:
     """Lo que el papel no dejó leer en el esqueleto de la posesión: cada bloque vacío, su falta, a Revisión."""
     faltas: list[FaltaAlEstandar] = []
@@ -770,7 +765,13 @@ def faltas_del_archivo(
         cabeza = _plano(_RE_DETRAS.sub("", raiz).replace("-", " "))
     if _prohibida(cabeza, archivo, conocidas):
         faltas.append(FaltaAlEstandar(PROHIBIDO, f"«{cabeza}» no es el nombre de un documento"))
-    elif de_la_universidad and es_nombre_simple(archivo, conocidas) and not _posesion_que_se_distingue(raiz):
+    elif de_la_universidad and es_nombre_simple(archivo, conocidas) and not lo_distingue_su_papel(raiz):
+        # Lo que su papel ya distingue no es genérico: la posesión con su
+        # persona, el acta de un órgano o el examen con el día entero -- «ACTA -
+        # CONSEJO DIRECTIVO - 17-01-1950», «EXAMEN PREPARATORIO - 21-04-1955» --
+        # (2026-12-09). La misma vara que ``pdf_con_nombre_simple``: sólo con la
+        # de la posesión, la auditoría de la carpeta 13 contaba 266 genéricos
+        # que la otra cuenta daba por buenos (2026-12-15).
         faltas.append(FaltaAlEstandar(GENERICO, "nada en el nombre distingue a este PDF de otro"))
     # El margen de error, sobre cada PDF de cualquier ruta (2026-12-11).
     faltas.extend(faltas_del_margen(raiz, conocidas))
@@ -885,6 +886,33 @@ def _paginas_de_relleno(pdfs: Sequence[str]) -> set[int]:
     }
 
 
+#: Desde cuántas posesiones se juzga si el libro numera sus diligencias, y qué
+#: parte de ellas tiene que traer su número para que el que falta sea una mala
+#: lectura y no el papel. Medido el 2026-12-15: UPD3859677, que numera, trae su
+#: número en el 88 %; los cuatro libros de la caja 00C003270, que no numeran, en
+#: el 0 al 6 % (los 7 de 3678 son los miembros de un jurado, su propia serie).
+POSESIONES_PARA_JUZGAR_EL_LIBRO = 10
+PARTE_NUMERADA_DE_UN_LIBRO_QUE_NUMERA = 0.2
+_POSESION_CON_NUMERO = re.compile(r"^POSESION NO\.? ?\S+$")
+
+
+def libro_que_no_numera_sus_posesiones(archivos: Sequence[str]) -> bool:
+    """Si las posesiones de la entrega son de un libro que no numera sus diligencias.
+
+    «En la ciudad de Cartagena, a los diez días del mes de Febrero de 1921,
+    compareció…»: las posesiones de 1921-1936 (UPD3859675) no llevan «Diligencia
+    de Posesión No.»; el número de la esquina es el folio. Allí «POSESION SIN
+    NUMERO» es la verdad del papel, no un número que no se leyó (la decisión D
+    del libro de posesiones uniforme, 2026-12-14, lo manda a Revisión pensando
+    en el libro que sí numera). Sin posesiones bastantes no se juzga: ``False``.
+    """
+    posesiones = [raiz for raiz in map(raiz_del_nombre, archivos) if es_nombre_de_posesion(raiz)]
+    if len(posesiones) < POSESIONES_PARA_JUZGAR_EL_LIBRO:
+        return False
+    con_numero = sum(1 for raiz in posesiones if _POSESION_CON_NUMERO.match(_plano(raiz.split(" - ")[1])))
+    return con_numero < PARTE_NUMERADA_DE_UN_LIBRO_QUE_NUMERA * len(posesiones)
+
+
 def cumplimiento_de_la_entrega(
     archivos: Sequence[str],
     *,
@@ -900,6 +928,7 @@ def cumplimiento_de_la_entrega(
     auditoría de los radicados, con su motivo.
     """
     pdfs = [str(a) for a in archivos if _es_un_pdf(str(a))]
+    sin_numeros = de_la_universidad and libro_que_no_numera_sus_posesiones(pdfs)
     repetido = repetidos(dict(enumerate(pdfs))) if de_la_universidad else set()
     relleno = _paginas_de_relleno(pdfs) if de_la_universidad else set()
     # Los títulos de la entrega: con ellos se ve el cortado, «DOCTOR EN MEDICINA» de «… Y CIRUGIA».
@@ -911,6 +940,10 @@ def cumplimiento_de_la_entrega(
         suyas = faltas_del_archivo(
             archivo, de_la_universidad=de_la_universidad, conocidas=conocidas, del_libro=del_libro, anios=anios
         )
+        if sin_numeros and es_nombre_de_posesion(raiz_del_nombre(archivo)):
+            # «POSESION SIN NUMERO» es lo que dice el papel de un libro que no
+            # numera sus diligencias: no hay número que revisar.
+            suyas = [falta for falta in suyas if falta.regla != SIN_NUMERO_LEGIBLE]
         if orden in repetido:
             suyas.append(FaltaAlEstandar(REPETIDO, "otro PDF de la entrega se llama igual"))
         if orden in relleno:

@@ -5385,6 +5385,18 @@ def es_nombre_del_acta_de_grado(nombre: str | None) -> bool:
     return nombre_interno_del_acta_de_grado(texto) != texto
 
 
+def _es_un_cargo_sin_su_posesion(titulo: str) -> bool:
+    """Si el título leído es un cargo de la Facultad sin su «POSESION DEL CARGO DE»: «PROFESOR DE …», no «MEDICO Y CIRUJANO»."""
+    from .esqueleto_de_nombres import empieza_por_un_oficio
+
+    plano = _plano(titulo).strip()
+    return (
+        not plano.startswith(TITULOS_QUE_NO_SON_DE_GRADO)
+        and not empieza_por_su_grado(plano)
+        and empieza_por_un_oficio(plano)
+    )
+
+
 def asunto_del_acta_de_grado(fila: Mapping[str, object]) -> str:
     """El nombre del PDF de un graduado o de un examen y su asunto en el FUID, de lo que dice su fila.
 
@@ -5408,11 +5420,18 @@ def asunto_del_acta_de_grado(fila: Mapping[str, object]) -> str:
         titulo = _leido(fila.get("titulo")) or examen_del_libro(datos["libro"])
         return asunto_del_examen(_leido(fila.get("nombre")), titulo, folio=fila.get("folio_inicial"), **datos)
     titulo = _leido(fila.get("titulo"))
-    if not titulo and (del_libro := tipo_del_libro(datos["libro"])) in TITULOS_QUE_NO_SON_DE_GRADO:
+    del_libro = tipo_del_libro(datos["libro"])
+    if not titulo and del_libro in TITULOS_QUE_NO_SON_DE_GRADO:
         # La hoja de un libro de posesiones o de jurados cuyo papel no dijo qué
         # es: lo que es el libro, nunca «ACTA DE GRADO - 18-08-1932» en las
         # posesiones de 1921-1936 (UPD3859675, el operador, 2026-12-07).
         titulo = del_libro
+    elif titulo and del_libro == DILIGENCIA_DE_POSESION and _es_un_cargo_sin_su_posesion(str(titulo)):
+        # El cargo leído sin «posesión del cargo de» en un libro de posesiones
+        # es la posesión de ese cargo, no un grado: salía «ACTA DE GRADO PEDRO
+        # PEREZ - PROFESOR DE …» (UPD3859676) y «… - SUSTITUTO DE CLINICA
+        # MEDICA» (UPD3859679; la auditoría de la carpeta 13, 2026-12-15).
+        titulo = f"{POSESION_DEL_CARGO} DE {titulo}"
     if titulo and str(titulo).startswith((POSESION_DEL_CARGO, DILIGENCIA_DE_POSESION)):
         return _nombre_de_la_posesion_de_la_fila(fila, str(titulo), datos)
     return asunto_del_graduado(_leido(fila.get("nombre")), titulo, cedula=_leido(fila.get("cedula")), **datos)
