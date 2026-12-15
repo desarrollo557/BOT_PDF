@@ -411,7 +411,7 @@ def test_el_fuid_de_actas_es_el_formato_original_con_el_resumen_en_el_asunto(tmp
     assert hoja["C15"].value == "ACTA DE CONSEJO DE FACULTAD - EXTRAORDINARIA - 023 - 19-12-2016"
     assert hoja.row_dimensions[15].height == 20
     # Las de siempre siguen donde estaban: fechas extremas y folios.
-    assert (hoja["F14"].value, hoja["L14"].value) == ("13/12/2016", 15)
+    assert (hoja["F14"].value, hoja["L14"].value) == ("13-12-2016", 15)  # con guiones desde el 2026-12-15
 
 
 def test_un_fuid_viejo_como_plantilla_pierde_las_columnas_de_actas(tmp_path):

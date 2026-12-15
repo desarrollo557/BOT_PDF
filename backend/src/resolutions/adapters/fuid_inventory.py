@@ -15,6 +15,7 @@ aplica se escribe N/A**. Una celda vacía en un inventario documental no dice
 from __future__ import annotations
 
 import logging
+import re
 from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,6 +38,27 @@ logger = logging.getLogger(__name__)
 
 #: La columna NOTAS en la fila de ``FuidRow.as_cells``, la última.
 COLUMNA_DE_NOTAS = 15
+#: Las fechas extremas, inicial y final: columnas F y G.
+COLUMNAS_DE_FECHA = (5, 6)
+_FECHA_CON_BARRAS = re.compile(r"^\d{2}/\d{2}/\d{4}$")
+_FECHA_CON_GUIONES = re.compile(r"^\d{2}-\d{2}-\d{4}$")
+
+
+def fecha_del_formato(valor: object) -> object:
+    """La fecha como la pide la cabecera del FUID, «DD-MM-AAAA»: «22/04/1947» es «22-04-1947».
+
+    El operador, 2026-12-15: «sí, fechas con guiones», con la cabecera
+    «FECHAS EXTREMAS (DD-MM-AAAA)» delante. Por dentro las filas siguen con
+    barras -- el revisor de fechas y las fechas del libro las leen así --; el
+    formato se pone aquí, en la única puerta por la que sale una fila al
+    Excel. Lo que no es una fecha entera («N/A», un año) no cambia.
+    """
+    return valor.replace("/", "-") if isinstance(valor, str) and _FECHA_CON_BARRAS.match(valor.strip()) else valor
+
+
+def fecha_interna(valor: object) -> object:
+    """La fecha leída de un FUID ya escrito, con barras como la llevan las filas por dentro: «22-04-1947» es «22/04/1947»."""
+    return valor.replace("-", "/") if isinstance(valor, str) and _FECHA_CON_GUIONES.match(valor.strip()) else valor
 
 
 HOJA = "INVENTARIO"
@@ -237,6 +259,8 @@ class FuidInventory:
                 # NOTAS no lleva las notas de revisión del bot (el operador,
                 # 2026-10-30): lo que no se pudo leer sigue en su cola de revisión.
                 valor = None
+            if indice in COLUMNAS_DE_FECHA:
+                valor = fecha_del_formato(valor)
             if valor is None or (isinstance(valor, str) and not valor.strip()):
                 # Ninguna celda en blanco: lo que no se sabe o el papel no trae,
                 # «N/A» (el operador, 2026-12-11: «no quiero campos blancos en

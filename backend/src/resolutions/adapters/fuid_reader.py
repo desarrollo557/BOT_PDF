@@ -29,6 +29,7 @@ from .fuid_inventory import (
     HOJA,
     MARCA_DE_FIRMAS,
     PRIMERA_FILA,
+    fecha_interna,
 )
 
 #: Las dos filas en que la plantilla escribe los encabezados de columna. El
@@ -238,8 +239,9 @@ def filas_de_fuid(ruta: Path) -> tuple[list[FuidRow], str]:
                 asunto=c[2],
                 consecutivo_inicial=c[3],
                 consecutivo_final=c[4],
-                fecha_inicial=c[5],
-                fecha_final=c[6],
+                # Con guiones en el Excel desde el 2026-12-15; por dentro, con barras.
+                fecha_inicial=fecha_interna(c[5]),
+                fecha_final=fecha_interna(c[6]),
                 caja=c[7],
                 carpeta=c[8],
                 tomo=c[9],
