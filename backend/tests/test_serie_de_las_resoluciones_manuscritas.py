@@ -479,6 +479,41 @@ class TestLaQueFirmaElRectorEncargado:
         assert set(stats.soportes) == {4}
 
 
+_RECTOR_DE_LA_FACULTAD = (
+    "Resolución Nº {numero}\n(Por la cual se hacen unos nombramientos)\n"
+    "El Rector de la Facultad de Medicina y Ciencias Naturales, en uso de sus atribuciones"
+)
+
+
+class TestElRectorDeLaFacultad:
+    """Hasta los años treinta la Facultad la dirigía su rector: sus resoluciones son del libro (2026-12-15).
+
+    UPD3859692 (1928-1937): leído como rector de la Universidad, cada hoja era
+    la respuesta de rectoría a la abierta, y bastó un número mal leído -- «128»
+    en la hoja de la 126 -- para que las siguientes no abrieran con el número
+    que sigue y se soldaran 128 resoluciones en dos PDF.
+    """
+
+    def test_es_una_resolucion_de_facultad(self):
+        assert plantilla_de(_RECTOR_DE_LA_FACULTAD.format(numero=209)).plantilla is Plantilla.RESOLUCION_DE_FACULTAD
+
+    def test_el_rector_de_la_universidad_sigue_siendo_de_rectoria(self):
+        assert plantilla_de(_RECTOR_ENCARGADO.format(numero=63)).plantilla is Plantilla.RESOLUCION_DE_RECTORIA
+
+    def test_un_numero_mal_leido_no_suelda_las_que_siguen(self):
+        textos = {n: _RECTOR_DE_LA_FACULTAD.format(numero=n) for n in (124, 125, 127, 128, 129)}
+        mal_leida = _RECTOR_DE_LA_FACULTAD.format(numero=128)  # la hoja de la 126
+        hojas = [
+            _hoja(1, f"# {textos[124]}", textos[124], (124,)),
+            _hoja(2, f"# {textos[125]}", textos[125], (125,)),
+            _hoja(3, f"# {mal_leida}", mal_leida, (128,)),
+            *(_hoja(i, f"# {textos[n]}", textos[n], (n,)) for i, n in ((4, 127), (5, 128), (6, 129))),
+        ]
+        codigos, stats = _resolver(hojas)
+        assert stats.soportes == {}
+        assert codigos[0:2] == ["124", "125"] and codigos[3:] == ["127", "128", "129"]
+
+
 def _impresa(numero: int, texto: str, procedencia: Provenance) -> PageAnalysis:
     """Una hoja impresa: el número y el texto salen de la misma lectura."""
     return PageAnalysis(

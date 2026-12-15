@@ -377,10 +377,17 @@ def _cifras_del_ocr(token: str) -> str:
 #: detrás de «DECANO» tiene que seguir la frase -- «DE» o una coma --: la firma
 #: «Decano» sola, al pie de la última hoja, no expide nada. «Que el decano de
 #: la FACULTAD…» del CONSIDERANDO no empieza así y no cuenta.
+#:
+#: Y «EL RECTOR DE LA FACULTAD DE MEDICINA…»: hasta los años treinta la
+#: Facultad la dirigía su propio rector, que firmaba las resoluciones de su
+#: libro. Leído como rector de la Universidad, cada hoja era la respuesta de
+#: rectoría a la abierta y 128 resoluciones de 1931-1937 se soldaron en dos PDF
+#: (UPD3859692, 2026-12-15). «El Rector de la Universidad, encargado de la
+#: Facultad» sí es el de la Universidad.
 EMISOR_DE_FACULTAD = re.compile(
     r"^\W{0,4}(?:(?:[A-Z]{1,2}\s+)?DECAN[OA](?:\s*\(E\))?\s*(?:DE\b|,)"
     r"|EL\s+CONSEJO\s+DE\s+(?:LA\s+)?FACULTAD|LA\s+DIRECTORA?\s+DEL?\s+PROGRAMA"
-    r"|EL\s+DIRECTOR\s+DEL?\s+PROGRAMA)"
+    r"|EL\s+DIRECTOR\s+DEL?\s+PROGRAMA|EL\s+RECTOR\s+DE\s+LA\s+FACULTAD\b)"
 )
 #: Cuántos renglones debajo del encabezado puede estar quien la expide.
 RENGLONES_HASTA_EL_EMISOR = 5

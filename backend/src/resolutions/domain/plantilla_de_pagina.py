@@ -86,7 +86,10 @@ RENGLONES_DE_TABLA = 15
 PROPORCION_DE_CIFRAS = 0.5
 
 _ENCABEZADO = re.compile(r"^\W{0,6}RESOLUCI[O0]N\s*N\W{0,3}[O0Rº°]?\W{0,3}\s*\d")
-_RECTOR = re.compile(r"^\W{0,4}(EL|LA)\s+(SENOR\s+|SENORA\s+)?(VICE)?RECTORA?\b")
+#: El rector de la Universidad. «EL RECTOR DE LA FACULTAD», el que dirigía la
+#: Facultad hasta los años treinta, no: es quien expide una de facultad
+#: (``EMISOR_DE_FACULTAD``, UPD3859692, 2026-12-15).
+_RECTOR = re.compile(r"^\W{0,4}(EL|LA)\s+(SENOR\s+|SENORA\s+)?(VICE)?RECTORA?\b(?!\s+DE\s+LA\s+FACULTAD\b)")
 _DECANO = re.compile(
     r"^\W{0,4}((EL|LA)\s+DECAN[OA]|EL\s+CONSEJO\s+DE\s+(LA\s+)?FACULTAD|LA\s+DIRECTORA?\s+DEL?\s+PROGRAMA"
     r"|EL\s+DIRECTOR\s+DEL?\s+PROGRAMA)\b"
